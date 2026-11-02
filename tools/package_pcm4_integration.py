@@ -12,11 +12,14 @@ def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--output',type=Path,required=True)
+    ap.add_argument('--native-dir',type=Path,default=ROOT/'private/remote-qnx')
+    ap.add_argument('--addon',type=Path,default=ROOT/'private/analysis/mu1476-hmi-bridge/pcm4-cluster-addon.jar')
+    ap.add_argument('--build-record',type=Path)
     args=ap.parse_args();out=args.output.resolve()
     private=(ROOT/'private').resolve()
     if private not in out.parents:raise SystemExit('Vendor-derived bundle must stay under ignored private/')
     if out.exists():raise SystemExit('Refusing existing output; choose a new build directory')
-    addon=ROOT/'private/analysis/mu1476-hmi-bridge/pcm4-cluster-addon.jar'
+    addon=args.addon
     with zipfile.ZipFile(addon) as z:
         required=['de/audi/tghu/fwhmi/porsche/DisplayManagerMIB2PorscheHigh.class','local/pcm4/LoadProbe.class']
         for name in required:
@@ -45,10 +48,11 @@ fi
           ('lsd.sh','/mnt/app/eso/hmi/lsd/lsd.sh','755',digest(lsd))]
     target='/mnt/app/root/pcm4-projection/'
     sources={
-      'libpcm4-carplay.so':ROOT/'private/remote-qnx/libpcm4-carplay.so',
-      'pcm4-projection-runtime':ROOT/'private/remote-qnx/pcm4-projection-runtime',
-      'pcm4-verify':ROOT/'private/remote-qnx/pcm4-verify',
+      'libpcm4-carplay.so':args.native_dir/'libpcm4-carplay.so',
+      'pcm4-projection-runtime':args.native_dir/'pcm4-projection-runtime',
+      'pcm4-verify':args.native_dir/'pcm4-verify',
       'control.sh':ROOT/'integration/control.sh',
+      'supervisor.sh':ROOT/'integration/supervisor.sh',
       'pcm4-cluster-addon.jar':addon,
     }
     for name,p in sources.items():
@@ -58,6 +62,10 @@ fi
     (out/'manifest').write_text(''.join('|'.join((name,destination,mode,digest(out/name),old))+'\n' for name,destination,mode,old in rows))
     shutil.copy2(ROOT/'integration/install.sh',out/'install.sh')
     shutil.copy2(ROOT/'integration/README.md',out/'README.md')
+    shutil.copy2(ROOT/'integration/STAGE5_AUTOSTART.md',out/'STAGE5_AUTOSTART.md')
+    shutil.copy2(ROOT/'integration/BACKUP_RESTORE.md',out/'BACKUP_RESTORE.md')
+    shutil.copy2(ROOT/'integration/CONTROL_REQUESTS.md',out/'CONTROL_REQUESTS.md')
+    if args.build_record:shutil.copy2(args.build_record,out/'BUILD_RECORD.json')
     for name in ('LICENSE', 'NOTICE.md'):
         shutil.copy2(ROOT/name,out/name)
     shutil.copy2(ROOT/'controlled-test/ONBOARDING_TEST_GUIDE.md',out/'ONBOARDING_TEST_GUIDE.md')

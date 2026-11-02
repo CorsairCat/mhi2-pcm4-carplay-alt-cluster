@@ -24,16 +24,18 @@ static void block(struct sha *s)
 }
 static void update(struct sha *s,const unsigned char *p,size_t n)
 {size_t z;s->n+=n;while(n){z=64-s->used;if(z>n)z=n;memcpy(s->b+s->used,p,z);s->used+=(unsigned)z;p+=z;n-=z;if(s->used==64){block(s);s->used=0;}}}
-int pcm4_identity_file(const char *path,const char *expected)
+int pcm4_identity_digest(const char *path,char actual[65])
 {
     struct sha s={{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19},0,0,{0}};
-    unsigned char data[4096],pad[128]={0x80},length[8];char actual[65];size_t n;unsigned i;uint64_t bits;FILE *f;
-    if(!path || !expected || strlen(expected)!=64)return -1;
+    unsigned char data[4096],pad[128]={0x80},length[8];size_t n;unsigned i;uint64_t bits;FILE *f;
+    if(!path || !actual)return -1;
     f=fopen(path,"rb");if(!f)return -1;
     while((n=fread(data,1,sizeof(data),f)))update(&s,data,n);
     if(ferror(f)){fclose(f);return -1;}fclose(f);bits=s.n*8;
     for(i=0;i<8;i++)length[7-i]=(unsigned char)(bits>>(8*i));
     update(&s,pad,s.used<56?56-s.used:120-s.used);update(&s,length,8);
     for(i=0;i<8;i++)snprintf(actual+8*i,9,"%08x",s.h[i]);
-    return strcmp(actual,expected)?-1:0;
+    return 0;
 }
+int pcm4_identity_file(const char *path,const char *expected)
+{char actual[65];if(!expected || strlen(expected)!=64 || pcm4_identity_digest(path,actual))return -1;return strcmp(actual,expected)?-1:0;}

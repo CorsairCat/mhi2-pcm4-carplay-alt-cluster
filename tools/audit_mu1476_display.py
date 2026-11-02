@@ -105,7 +105,7 @@ def main():
     parser.add_argument('--report', type=Path, default=ROOT / 'private/analysis/mu1476-display-port/abi-audit.json')
     parser.add_argument('--kd', type=Path, default=ROOT / 'private/analysis/mu1476-aio-mifs50/files/lib/libKD.so')
     parser.add_argument('--nvmedia', type=Path, default=ROOT / 'private/analysis/mu1476-nvmedia/files/armle/usr/lib/libnvmedia.so')
-    parser.add_argument('--tvmr', type=Path, default=ROOT / 'private/analysis/mu1476-tvmr/files/lib/libnvtvmr.so')
+    parser.add_argument('--tvmr', type=Path, default=ROOT / 'private/analysis/mu1476-aio-mifs50/files/lib/libnvtvmr.so')
     parser.add_argument('--nvdc', type=Path, default=ROOT / 'private/analysis/mu1476-nvdc/files/lib/libnvdc.so')
     args = parser.parse_args()
     profile = json.loads((ROOT / 'profiles/pcm4-mu1476-display.json').read_text())

@@ -3,7 +3,7 @@
 Use [ONBOARDING_TEST_GUIDE.md](ONBOARDING_TEST_GUIDE.md) for the complete vehicle
 visit, including the private integration candidate, result checklist and rollback.
 
-Current delivery: compiled ARM/QNX renderer, four compiled mock tests, two
+Current delivery: compiled ARM/QNX renderer, six compiled mock tests, two
 synthetic shared libraries, original two-second sample and collection scripts.
 No phone receiver hook or Java HMI patch is installed by this package. Use
 existing shell access. Unzip on the Mac and copy the extracted folder to the
@@ -18,14 +18,14 @@ sh run-mock-tests.sh > /absolute/removable-media/stage0.txt 2>&1
 echo $?
 ```
 
-Expected: status `0`, four test PASS messages, then the stage PASS message.
+Expected: status `0`, all six test executables pass, then the stage PASS message.
 This checks native C execution, mocked renderer lifecycle, auxiliary conversion,
 handover policy, synthetic CF session/dictionary lifecycle with a temporary
 socket listener, and loading our synthetic libraries. It never loads the vehicle
 NvSS library and cannot prove real H.264 decode or physical display behavior.
 If execution fails (permission denied, missing interpreter/symbol/library,
 assertion or crash), save the full log and stop before a real output test.
-These tests have been cross-compiled; this stage has not been run on QNX yet.
+All six tests passed on the owner's PCM under QNX with r7-menu9 (2026-10-31). Physical graphics/HMI integration remains unvalidated.
 
 ## Stage 1 — collect the active display configuration
 

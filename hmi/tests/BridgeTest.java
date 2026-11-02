@@ -9,6 +9,8 @@ import java.lang.reflect.*;
 public final class BridgeTest {
     static volatile int current = 72, lastRaw = -1, calls;
     static volatile IDisplayListener observed;
+    static volatile int failReads, injectedFailures;
+    static volatile boolean holdReads, readBlocked;
     static final IDisplayListener listener = new IDisplayListener() {
         public void activeContext(int c, int t) { }
     };
@@ -19,9 +21,12 @@ public final class BridgeTest {
         require(current == expected, text + ": current=" + current);
     }
     static void marker(File file, String value) throws Exception {
-        File temp = new File(file.getPath() + ".next");
+        File temp = new File(file.getPath() + ".writing");
         try (FileOutputStream stream = new FileOutputStream(temp)) { stream.write(value.getBytes("US-ASCII")); }
         require(temp.renameTo(file), "marker rename");
+    }
+    static String health(File directory) throws Exception {
+        return new String(java.nio.file.Files.readAllBytes(new File(directory,"health").toPath()),"US-ASCII");
     }
     public static void main(String[] args) throws Exception {
         File directory = new File(args[0]); directory.mkdirs();
@@ -29,6 +34,7 @@ public final class BridgeTest {
         System.setProperty("pcm4.cluster.context", "900"); // Selected development profile
         System.setProperty("pcm4.cluster.marker", ready.getAbsolutePath());
         System.setProperty("pcm4.cluster.disable", disable.getAbsolutePath());
+        System.setProperty("pcm4.cluster.health", new File(directory,"health").getAbsolutePath());
         DisplayContext original=new DisplayContext(72,new int[]{33});
         DisplayContext[] declared=ProjectionBridge.contexts(new DisplayContext[]{original});
         require(ProjectionBridge.projectionDisplayables(900)[0]==60 &&
@@ -42,7 +48,12 @@ public final class BridgeTest {
         manager[0] = (IDisplayManager)Proxy.newProxyInstance(BridgeTest.class.getClassLoader(),
             new Class[] {IDisplayManager.class}, new InvocationHandler() {
                 public Object invoke(Object proxy, Method method, Object[] values) {
-                    if (method.getName().equals("getCurrentContextID")) return Integer.valueOf(current);
+                    if (method.getName().equals("getCurrentContextID")) {
+                        if(holdReads){readBlocked=true;
+                            while(holdReads)try{Thread.sleep(10);}catch(InterruptedException e){throw new IllegalStateException(e);}}
+                        if(failReads>0){failReads--;injectedFailures++;throw new IllegalStateException("synthetic transient display error");}
+                        return Integer.valueOf(current);
+                    }
                     if (method.getName().equals("switchContext")) {
                         synchronized (proxy) {
                             int raw = ((Integer)values[0]).intValue();
@@ -64,15 +75,56 @@ public final class BridgeTest {
         marker(ready,"PCM4READY1\n1\n1\ntrailing"); await(72,"invalid marker restores");
         require(lastRaw == 5, "must not remap 72 into 151");
         marker(ready,"PCM4READY1\n1\n2\n"); await(900,"reacquire");
+        File second = new File(ready.getPath()+".next");
+        marker(second,"PCM4READY1\n1\n3\n");
+        // Hold the primary slot incomplete across several watchdog polls.
+        try (FileOutputStream stream = new FileOutputStream(ready)) {
+            stream.write("PCM4".getBytes("US-ASCII"));stream.flush();
+            Thread.sleep(650);require(current==900,"complete second slot prevents false release");
+        }
+        require(ready.delete(),"remove partial primary");
+        Thread.sleep(450);require(current==900,"second slot survives absent primary");
+        marker(ready,"PCM4READY1\n1\n4\n");require(second.delete(),"withdraw second slot");
         manager[0].switchContext(12,1,listener); await(12,"other page wins");
         Thread.sleep(250); require(current == 12, "watchdog must not steal other page");
         manager[0].switchContext(5,1,listener); await(900,"nav page reacquires");
+        current=73;await(900,"different eligible current navigation page reacquires");
+        current=77;await(900,"last eligible navigation page reacquires");
+        require(lastRaw==5 && observed==listener,"navigation reacquire preserves raw mapping/listener");
+        current=12;Thread.sleep(300);require(current==12,"current non-navigation priority must win");
+        manager[0].switchContext(12,1,listener);current=73;
+        Thread.sleep(300);require(current==73,"latest non-navigation request prevents reacquire");
+        manager[0].switchContext(5,1,listener);await(900,"return to requested navigation");
+        failReads=2;current=72;
+        await(900,"transient display errors must retry without permanent disable");
+        require(injectedFailures==2,"both transient errors exercised");
+        marker(ready,"PCM4READY1\n1\n5\n");
         try (FileOutputStream stream = new FileOutputStream(disable)) { stream.write(1); }
         await(72,"disable restores"); require(disable.delete(),"delete disable");
         marker(ready,"PCM4READY1\n1\n3\n"); await(900,"reacquire before expiry");
+        // A blocked manager cannot be repaired by retrying an exception. Keep
+        // evidence of whether the worker reached the call or waits for its lock.
+        synchronized(manager[0]) {
+            Thread.sleep(1250);
+            require(health(directory).indexOf("phase=waiting-manager-lock\n")>=0,"identify blocked manager monitor");
+            holdReads=true;readBlocked=false;
+        }
+        long until=System.currentTimeMillis()+2500;
+        try {
+            while(!readBlocked && System.currentTimeMillis()<until)Thread.sleep(10);
+            require(readBlocked,"exercise blocked context read");
+            require(health(directory).indexOf("phase=reading-context\n")>=0,"identify blocked OEM read");
+        } finally {holdReads=false;}
+        marker(ready,"PCM4READY1\n1\n3\n"); await(900,"recover after bounded test blockage");
+        System.out.println("PASS: blocked display-manager monitor/read remain distinguishable without competing takeover threads");
         require(ready.setLastModified(System.currentTimeMillis()-5000),"age heartbeat");
         await(72,"stale heartbeat restores");
         require(ProjectionBridge.select(manager[0],33,33,0,listener) == 33,"other terminal untouched");
+        File health=new File(directory,"health");
+        byte[] healthBytes=new byte[(int)health.length()];
+        try(FileInputStream stream=new FileInputStream(health)){require(stream.read(healthBytes)==healthBytes.length,"read health snapshot");}
+        String healthText=new String(healthBytes,"US-ASCII");
+        require(healthText.endsWith("END1\n") && healthBytes.length<2048 && healthText.indexOf("requested_raw=")>=0,"bounded HMI health snapshot");
         require(calls >= 7,"expected actual bridge dispatches");
         // A genuine stock use of the configured candidate must win, including
         // subsequent watchdog ticks, rather than being 'restored' away.

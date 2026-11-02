@@ -59,7 +59,10 @@ JVM `-D` options only after explicit enablement. Current runtime configuration i
   decimal session generation and decoded-frame count, each followed by newline.
   A marker older than three seconds, malformed content, a clock reversal, or
   the disable file causes release. The separate native runtime now publishes
-  this protocol atomically after accepted decoding.
+  this protocol after accepted decoding. QNX shmem has no atomic rename: the
+  native publisher alternates the configured path and its `.next` sibling,
+  keeping a complete fresh slot readable while replacing the other. The bridge
+  validates either slot; failure, session end and termination withdraw both.
 - `pcm4.cluster.disable`: override marker, default `/tmp/pcm4-cluster-disable`.
 
 The native renderer must publish readiness only after accepted decoding and must
@@ -67,6 +70,11 @@ withdraw it on session failure/termination. The Java worker polls independently
 of the renderer, so loss of heartbeat can restore stock even after renderer
 death. It cannot recover an HMI JVM/thread that has itself failed. A stock use of
 the configured candidate context stops ownership rather than overriding it.
+
+After the first accepted frame, a live connected renderer renews that marker
+every500ms while retaining the decoded surface. The positive frame count stays
+unchanged during static/stalled video. Idle alone does not release ownership;
+disconnect, decode failure, explicit stop or loss of the runtime heartbeat does.
 
 The private bundle includes startup/rollback and a LoadProbe that checks patched
 class selection without initializing OEM HMI. Desktop JVM tests pass; actual J9

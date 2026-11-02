@@ -52,9 +52,20 @@ with tempfile.TemporaryDirectory(prefix='pcm4-install-') as temporary:
         return p
     run('--check')
     assert all(p.read_bytes()==data for p,data in originals.items())
+    standalone=work/'standalone'
+    run('--backup',standalone)
+    run('--verify-backup',standalone)
+    assert all(p.read_bytes()==data for p,data in originals.items())
+    assert (standalone/'install.sh').is_file() and (standalone/'pcm4-verify').is_file()
+    run('--backup',standalone,okay=False)
+    corrupt=standalone/'dio_manager.original';saved=corrupt.read_bytes();corrupt.write_bytes(b'corrupted')
+    run('--verify-backup',standalone,okay=False);corrupt.write_bytes(saved)
     activation=filesystem/'mnt/app/root/pcm4-projection/enabled';activation.touch()
     run('--install',work/'active-backup',okay=False)
     assert not (work/'active-backup').exists();activation.unlink()
+    autostart=filesystem/'mnt/app/root/pcm4-projection/autostart';autostart.touch()
+    run('--install',work/'auto-active-backup',okay=False)
+    assert not (work/'auto-active-backup').exists();autostart.unlink()
     # Original identity mismatch stops before any publication.
     first=next(iter(originals));first.write_bytes(b'unexpected original')
     run('--install',work/'bad-original-backup',okay=False)
@@ -67,15 +78,45 @@ with tempfile.TemporaryDirectory(prefix='pcm4-install-') as temporary:
     assert all(p.read_bytes()==data for p,data in originals.items())
     assert all(not (filesystem/target.lstrip('/')).exists() for _,target,_,_,old in rows if old=='NEW')
     assert not list(filesystem.rglob('*.pcm4-new-*'))
-    backup=work/'backup';run('--install',backup)
+    backup=standalone;run('--install',backup)
     for _,target,_,expected,_ in rows:assert digest(filesystem/target.lstrip('/'))==expected
     altered=filesystem/'mnt/app/root/pcm4-projection/pcm4-projection-runtime'
     actual=altered.read_bytes();altered.write_bytes(b'later edit')
     run('--restore',backup,okay=False)
     altered.write_bytes(actual)
+    exported=work/'exported';run('--export-backup',backup,exported)
+    run('--verify-backup',exported)
+    # A stale/active automatic supervisor prevents restore without touching targets.
+    supervisor_lock=filesystem/'tmp/pcm4-renderer-supervisor.lock';supervisor_lock.touch()
+    run('--restore',backup,okay=False);supervisor_lock.unlink()
+    # Partial restore: first original restored, second copy fails. Addons MUST stay.
+    cp.write_text('#!/bin/sh\ncase "$1:$2" in -p:*/lsd.sh.original) exit 8 ;; esac\nexec /bin/cp "$@"\n')
+    run('--restore',backup,okay=False,environment=fail_env)
+    assert all((filesystem/target.lstrip('/')).exists() for _,target,_,_,old in rows if old=='NEW')
+    assert not list(filesystem.rglob('*.pcm4-restore-*'))
     activation=filesystem/'mnt/app/root/pcm4-projection/enabled';activation.touch()
-    run('--restore',backup)
+    autostart.touch()
+    # Execute the exported recovery installer itself: no dependency on original package.
+    p=subprocess.run(['sh',str(exported/'install.sh'),'--restore',str(exported)],env=env,capture_output=True,text=True)
+    assert p.returncode==0,p.stdout+p.stderr
     assert not activation.exists()
+    assert not autostart.exists()
+    assert (filesystem/'tmp/pcm4-renderer-stop').exists()
     assert all(p.read_bytes()==data for p,data in originals.items())
     assert all(not (filesystem/target.lstrip('/')).exists() for _,target,_,_,old in rows if old=='NEW')
-print('PASS: installer preflight, identity rejection, partial-publication rollback, later-edit refusal, full restore')
+    # Idempotent restore tolerates already-restored originals and absent addons.
+    run('--restore',exported)
+    # Actual historical r4 and r5 manifests/payloads with legacy snapshot format.
+    for revision in ('r4','r5'):
+        historical=ROOT/'private/releases'/('pcm4-mu1476-integration-'+revision)
+        legacy=work/('legacy-'+revision);legacy.mkdir()
+        legacy_rows=[line.split('|') for line in (historical/'manifest').read_text().splitlines()]
+        (legacy/'manifest').write_text((historical/'manifest').read_text())
+        for name,target,mode,expected,old in legacy_rows:
+            path=filesystem/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True)
+            if old!='NEW':(legacy/(name+'.original')).write_bytes(originals[path])
+            shutil.copy2(historical/name,path)
+        run('--restore',legacy)
+        assert all(p.read_bytes()==data for p,data in originals.items())
+        assert all(not (filesystem/target.lstrip('/')).exists() for _,target,_,_,old in legacy_rows if old=='NEW')
+print('PASS: standalone backup/integrity, install rollback, worker refusal, partial-restore retry, self-contained export, idempotent restore, actual r4/r5 recovery')

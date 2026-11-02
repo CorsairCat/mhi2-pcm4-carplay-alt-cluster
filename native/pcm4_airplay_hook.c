@@ -9,6 +9,12 @@
 #include "pcm4_nv_binding.h"
 #include "pcm4_identity.h"
 #include "pcm4_arm_hook.h"
+#include "pcm4_autostart.h"
+#include "pcm4_command.h"
+#include "pcm4_video_output.h"
+#include "pcm4_trace.h"
+#include "pcm4_health.h"
+#include "audi_alt111/alt111.h"
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -22,6 +28,10 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef PCM4_STAGE6_DB
+#include "../stage6/native/pcm4_db_snapshot.h"
+#include "../stage6/native/pcm4_safe_area.h"
+#endif
 
 typedef const void *CF;
 typedef void *Mutable;
@@ -31,6 +41,7 @@ typedef unsigned char Boolean;
 static struct {
     CF (*string)(void *,const char *,uint32_t);
     unsigned long (*type)(CF),(*dict_type)(void),(*array_type)(void);
+    unsigned char (*equal)(CF,CF);
     Index (*dict_count)(CF),(*array_count)(CF);
     void (*keys)(CF,const void **,const void **);
     CF (*get)(CF,CF),(*at)(CF,Index),(*retain)(CF);
@@ -39,7 +50,7 @@ static struct {
     void (*set_integer)(Mutable,CF,int64_t);
     Mutable (*dictionary)(void *,Index,const void *,const void *);
     Mutable (*array)(void *,Index,const void *);
-    const void *key_callbacks,*value_callbacks,*array_callbacks;
+    const void *key_callbacks,*value_callbacks,*array_callbacks;CF boolean_false;
 } cf;
 static struct pcm4_crypto_api crypto_api;
 static Status (*stock_security)(void *,const unsigned char *,const unsigned char *);
@@ -48,17 +59,118 @@ static Status (*stock_start)(void *,void *);
 static void (*stock_teardown)(void *,CF,Status,Boolean *);
 static CF (*stock_info)(void *,CF,unsigned char *,Status *);
 static Status (*send_command)(void *,CF,void (*)(Status,CF,void *),void *);
+static Status (*stock_platform)(void *,uint32_t,CF,CF,CF,CF *);
+static Status (*stock_control)(void *,uint32_t,CF,CF,CF,CF *);
 static pthread_mutex_t life=PTHREAD_MUTEX_INITIALIZER, lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_t worker;
-static int worker_started, stopping, listener=-1, client=-1, enabled, key_valid, session_started;
+static int worker_started, worker_live, stopping, listener=-1, client=-1, enabled, key_valid, session_started;
 static void *key_session;
 static unsigned char master[16];
 static uint64_t generation;
 static const char *uuid="5a924e64-639d-4ac3-bf30-50434d340060";
-static const char *nav_url="maps:/car/instrumentcluster";
+static const char *layout_url(unsigned mode)
+{
+    mode &= PCM4_CLUSTER_SCENE_MASK;
+    if(mode==PCM4_CLUSTER_MAP_ONLY)return "maps:/car/instrumentcluster/map";
+    if(mode==PCM4_CLUSTER_CARD_ONLY)return "maps:/car/instrumentcluster/instructioncard";
+    return "maps:/car/instrumentcluster";
+}
+static unsigned configured_value(const char *name)
+{
+    char value[32],path[192];ssize_t n;int fd;
+#ifdef PCM4_HOST_TEST
+    const char *root=getenv("PCM4_TEST_CLUSTER_CONFIG");
+    if(!root)return 0;
+#else
+    const char *root="/mnt/app/root/pcm4-projection";
+#endif
+    if(snprintf(path,sizeof(path),"%s/%s",root,name)>=(int)sizeof(path))return 0;
+    fd=open(path,O_RDONLY|O_NONBLOCK);if(fd<0)return 0;
+    n=read(fd,value,sizeof(value));close(fd);
+    if(!strcmp(name,"cluster-view")) {
+        if(n==9 && !memcmp(value,"map-only\n",9))return PCM4_CLUSTER_MAP_ONLY;
+        if(n==10 && !memcmp(value,"card-only\n",10))return PCM4_CLUSTER_CARD_ONLY;
+    } else if(!strcmp(name,"turn-card-placement")) {
+        if(n==5 && !memcmp(value,"left\n",5))return 1;
+        if(n==4 && !memcmp(value,"top\n",4))return 2;
+        if(n==6 && !memcmp(value,"right\n",6))return 3;
+    } else {
+        if(n==3 && !memcmp(value,"on\n",3))return 1;
+        if(n==4 && !memcmp(value,"off\n",4))return 2;
+    }
+    return 0;
+}
+static unsigned configured_layout(void)
+{
+#ifdef PCM4_STAGE6_DB
+    unsigned profile;
+    if(pcm4_db_profile(&profile))return profile&255u;
+#endif
+    return configured_value("cluster-view") | (configured_value("speed-limit")<<2) |
+        (configured_value("arrival-info")<<4) | (configured_value("turn-card-placement")<<6);
+}
+static void profile_url(unsigned profile,char *url,size_t size)
+{
+    const char *speed,*eta,*placement;int has_speed,has_eta;
+    if(!pcm4_cluster_profile_valid(profile))profile=PCM4_CLUSTER_MAP_CARD;
+    speed=profile&PCM4_CLUSTER_SPEED_ON?"yes":"no";
+    eta=profile&PCM4_CLUSTER_ETA_ON?"yes":"no";
+    has_speed=(profile&12u)!=0;has_eta=(profile&48u)!=0;
+    placement=(profile&192u)==PCM4_CLUSTER_CARD_LEFT?"leftAligned":
+        (profile&192u)==PCM4_CLUSTER_CARD_TOP?"topAligned":
+        (profile&192u)==PCM4_CLUSTER_CARD_RIGHT?"rightAligned":"";
+    snprintf(url,size,"%s%s%s%s%s%s%s",layout_url(profile),
+        has_speed?"?showSpeedLimit=":"",has_speed?speed:"",
+        has_eta?(has_speed?"&showETA=":"?showETA="):"",has_eta?eta:"",
+        *placement?(has_speed||has_eta?"&maneuverLayout=":"?maneuverLayout="):"",placement);
+}
 static unsigned width=PCM4_CFG_WIDTH,height=PCM4_CFG_HEIGHT,fps=PCM4_CFG_FPS;
 static unsigned safe_x=PCM4_CFG_SAFE_X,safe_y=PCM4_CFG_SAFE_Y,safe_w=PCM4_CFG_SAFE_W,safe_h=PCM4_CFG_SAFE_H;
-static unsigned physical_w,physical_h;
+/* Provisional owner-supplied dimensions from the profile; env overrides remain available. */
+static unsigned physical_w=PCM4_CFG_PHYSICAL_WIDTH_MM,physical_h=PCM4_CFG_PHYSICAL_HEIGHT_MM;
+#ifdef PCM4_HOOK_TEST
+static int test_disabled;
+#endif
+static int projection_disabled(void)
+{
+#ifdef PCM4_HOOK_TEST
+    int disabled;pthread_mutex_lock(&lock);disabled=test_disabled;pthread_mutex_unlock(&lock);return disabled;
+#else
+    return !access("/tmp/pcm4-cluster-disable",F_OK);
+#endif
+}
+
+#ifdef PCM4_STAGE6_DB
+/* A preference change applies at the next connection, never halfway through
+ * negotiating a session. Retained identity prevents pointer reuse collisions. */
+static void *db_session;
+static int db_session_enabled;
+static struct pcm4_safe_geometry db_geometry;
+static int cluster_session_enabled(void *session)
+{
+    unsigned profile;int selected;
+    pthread_mutex_lock(&life);
+    if(!session || db_session!=session) {
+        selected=pcm4_db_profile(&profile) && (profile&256u)!=0;
+        if(session) {
+            if(db_session)cf.release(db_session);
+            db_session=(void *)cf.retain(session);db_session_enabled=selected;
+            db_geometry=pcm4_safe_load();
+        }
+    } else selected=db_session_enabled;
+    pthread_mutex_unlock(&life);return selected;
+}
+static void cluster_session_end(void *session)
+{
+    pthread_mutex_lock(&life);
+    if(db_session==session){cf.release(db_session);db_session=NULL;db_session_enabled=0;}
+    pthread_mutex_unlock(&life);
+}
+#else
+static int cluster_session_enabled(void *session){(void)session;return 1;}
+static void cluster_session_end(void *session){(void)session;}
+#endif
+
 static struct pcm4_crypto cipher;
 static void wipe(void *p,size_t n){volatile unsigned char *b=p;while(n--)*b++=0;}
 static uint64_t now_ms(void)
@@ -68,6 +180,9 @@ static int is_type(CF value,unsigned long (*kind)(void))
 static CF str(const char *s){return cf.string(NULL,s,0x08000100u);}
 static CF get(CF d,const char *name)
 {CF k=str(name),v;if(!k)return NULL;v=cf.get(d,k);cf.release(k);return v;}
+static int get_checked(CF d,const char *name,CF *value)
+{CF k;if(!is_type(d,cf.dict_type))return -1;k=str(name);if(!k)return -1;
+ *value=cf.get(d,k);cf.release(k);return 0;}
 static int put(Mutable d,const char *name,CF value)
 {CF k=str(name);if(!k || !value){if(k)cf.release(k);return -1;}cf.set(d,k,value);cf.release(k);return 0;}
 static int put_text(Mutable d,const char *name,const char *value)
@@ -78,7 +193,7 @@ static int64_t integer(CF d,const char *name,int *okay)
 {CF k=str(name);Status error=-1;int64_t v=0;if(k){v=cf.integer(d,k,&error);cf.release(k);}if(okay)*okay=!error;return v;}
 static Mutable dict(void){return cf.dictionary(NULL,0,cf.key_callbacks,cf.value_callbacks);}
 static Mutable array(void){return cf.array(NULL,0,cf.array_callbacks);}
-static Mutable clone(CF source)
+static Mutable clone_dictionary(CF source)
 {
     Mutable result; const void **keys,**values;Index i,n;
     if(!is_type(source,cf.dict_type))return NULL;
@@ -111,22 +226,35 @@ static int find_stream(CF request,int type,CF *found)
 }
 static int features(Mutable d)
 {
-    CF source=get(d,"enabledFeatures");Mutable a;CF alt;
+    CF source;Mutable a;CF alt;
+    if(get_checked(d,"enabledFeatures",&source))return -1;
     if(source && !is_type(source,cf.array_type))return -1;
-    a=copy_array(source);alt=str("altScreen");
+    a=copy_array(NULL);alt=str("altScreen");
     if(!a || !alt){if(a)cf.release(a);if(alt)cf.release(alt);return -1;}
     cf.append(a,alt);cf.release(alt);
     alt=str("viewAreas");if(!alt){cf.release(a);return -1;}cf.append(a,alt);cf.release(alt);
     {int rc=put(d,"enabledFeatures",a);cf.release(a);return rc;}
 }
-static int safe_area(Mutable alt)
+static int safe_area(Mutable alt,void *session)
 {
     Mutable view=dict(),safe=dict(),areas=array();int rc=-1;
+    unsigned x=safe_x,y=safe_y,w=safe_w,h=safe_h;
+#ifdef PCM4_STAGE6_DB
+    struct pcm4_safe_geometry g;
+    pthread_mutex_lock(&life);
+    g=session && db_session==session?db_geometry:pcm4_safe_load();
+    pthread_mutex_unlock(&life);
+    x=g.x;y=g.y;w=g.w;h=g.h;
+#else
+    (void)session;
+#endif
     if(!view || !safe || !areas)goto done;
     if(put_int(view,"widthPixels",width)||put_int(view,"heightPixels",height)||
        put_int(view,"originXPixels",0)||put_int(view,"originYPixels",0)||
-       put_int(safe,"widthPixels",safe_w)||put_int(safe,"heightPixels",safe_h)||
-       put_int(safe,"originXPixels",safe_x)||put_int(safe,"originYPixels",safe_y)||put(view,"safeArea",safe))goto done;
+       put_int(safe,"widthPixels",w)||put_int(safe,"heightPixels",h)||
+       put_int(safe,"originXPixels",x)||put_int(safe,"originYPixels",y)||
+       put(view,"drawUIOutsideSafeArea",cf.boolean_false)||
+       put(view,"viewAreaTransitionControl",cf.boolean_false)||put(view,"safeArea",safe))goto done;
     cf.append(areas,view);if(put(alt,"viewAreas",areas)||put_int(alt,"initialViewArea",0))goto done;
     rc=0;
 done:
@@ -134,80 +262,166 @@ done:
 }
 static CF info_hook(void *session,CF properties,unsigned char *mac,Status *error)
 {
-    CF base=stock_info(session,properties,mac,error),old;Mutable result=NULL,alt=NULL,displays=NULL;unsigned i;
+    CF base=stock_info(session,properties,mac,error),old;Mutable result=NULL,alt=NULL,displays=NULL;unsigned i;char url[192];
     static const char *remove[]={"primaryInputDevice","edid","platformLayer","avcc","xOffset","yOffset","windowWidth","windowHeight","widthPhysical","heightPhysical"};
-    if(!enabled || !base)return base;
+    if(!enabled || projection_disabled() || !base || (error && *error) || !cluster_session_enabled(session))return base;
+    pcm4_trace("info-entry",enabled,error?*error:0);
     old=get(base,"displays");if(!is_type(old,cf.array_type) || cf.array_count(old)<1)return base;
-    result=clone(base);alt=clone(cf.at(old,0));displays=copy_array(old);
+    result=clone_dictionary(base);alt=clone_dictionary(cf.at(old,0));displays=copy_array(old);
     if(!result || !alt || !displays)goto failed;
     for(i=0;i<sizeof(remove)/sizeof(remove[0]);i++){CF k=str(remove[i]);if(!k)goto failed;cf.remove(alt,k);cf.release(k);}
+    profile_url(configured_layout(),url,sizeof(url));
     if(features(result)||put_int(alt,"type",111)||put_int(alt,"maxFPS",fps)||
        put_int(alt,"features",0)||put_int(alt,"widthPixels",width)||put_int(alt,"heightPixels",height)||
-       put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",nav_url)||safe_area(alt))goto failed;
+       put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session))goto failed;
     if(physical_w && (put_int(alt,"widthPhysical",physical_w)||put_int(alt,"heightPhysical",physical_h)))goto failed;
-    {Mutable urls=array();CF role=str(nav_url);
-     if(!urls || !role){if(urls)cf.release(urls);if(role)cf.release(role);goto failed;}
-     cf.append(urls,role);cf.release(role);
+    {static const char *roles[]={"maps:/car/instrumentcluster","maps:/car/instrumentcluster/map","maps:/car/instrumentcluster/instructioncard"};
+     Mutable urls=array();unsigned index;
+     if(!urls)goto failed;
+     for(index=0;index<3;index++){CF role=str(roles[index]);if(!role){cf.release(urls);goto failed;}cf.append(urls,role);cf.release(role);}
      if(put(alt,"altScreenSuggestUIURLs",urls)){cf.release(urls);goto failed;}cf.release(urls);}
     cf.append(displays,alt);if(put(result,"displays",displays))goto failed;
+#ifdef PCM4_STAGE6_DB
+    /* Diagnostic only: one bounded overwritten record, never a liveness gate. */
+    {struct pcm4_safe_geometry g;pthread_mutex_lock(&life);
+     g=session && db_session==session?db_geometry:pcm4_safe_load();
+     pthread_mutex_unlock(&life);pcm4_safe_report(&g);}
+#endif
+    pcm4_trace("info-advertised",width,height);
     cf.release(alt);cf.release(displays);cf.release(base);return result;
 failed:
     if(result)cf.release(result);if(alt)cf.release(alt);if(displays)cf.release(displays);return base;
 }
 static int stopped(void)
 {int value;pthread_mutex_lock(&lock);value=stopping;pthread_mutex_unlock(&lock);return value;}
-static int transfer(int fd,void *data,size_t count,int sending)
+static int receiver_available(void)
+{int value;pthread_mutex_lock(&lock);value=worker_live && listener>=0 && !stopping;pthread_mutex_unlock(&lock);return value;}
+/* Receive-worker-owned counters. Independent output snapshot distinguishes a
+ * blocked packet read from a stopped local consumer. */
+static uint64_t health_last,health_bytes,health_packet,health_video;
+static const char *health_phase="idle";
+static int health_reason,health_error;
+static void source_health(size_t remaining,int force)
+{
+    uint64_t now=now_ms();char fields[1024];struct pcm4_command_status command;
+    if(!force && now-health_last<1000)return;
+    health_last=now;pcm4_command_get_status(&command);
+    snprintf(fields,sizeof(fields),"phase=%s\nlast_reason=%d\nlast_errno=%d\ngeneration=%llu\nreceived_bytes=%llu\npacket_remaining=%lu\nlast_packet_ms=%llu\nlast_video_ms=%llu\ncommand_dispatching=%u\ncommand_inflight=%u\ncommand_dispatched=%u\ncommand_completed=%u\ncommand_timeouts=%u\ncommand_errors=%u\ncommand_exhausted=%u\ncluster_layout_desired=%u\ncluster_layout_sent=%u\ncluster_layout_acknowledged=%u\ncluster_profile_desired=%u\ncluster_profile_sent=%u\ncluster_profile_acknowledged=%u\n",
+        health_phase,health_reason,health_error,(unsigned long long)generation,(unsigned long long)health_bytes,(unsigned long)remaining,
+        (unsigned long long)health_packet,(unsigned long long)health_video,command.dispatching,command.inflight,
+        command.dispatched,command.completed,command.timeouts,command.dispatch_errors+command.completion_errors,command.exhausted,command.layout_desired&3u,command.layout_sent&3u,command.layout_acknowledged&3u,command.layout_desired,command.layout_sent,command.layout_acknowledged);
+    pcm4_health_write("/tmp/pcm4-source-health.txt",fields);
+}
+struct source_watch {
+    struct alt111_resync *resync;
+    struct alt111_resync_snapshot *snapshot;
+    uint64_t *last_video;
+};
+/* Service the existing bounded Audi resync policy even while a phone packet
+ * is fragmented. Never discard a partial packet or advance AES before it ends. */
+static void source_tick(void *opaque)
+{
+    struct source_watch *watch=opaque;uint64_t now=now_ms();
+    struct alt111_resync_snapshot *snap=watch->snapshot;
+    pcm4_video_snapshot(snap);
+    if(snap->config_valid && snap->consumer_primed && *watch->last_video &&
+       now>=*watch->last_video && now-*watch->last_video>=PCM4_CFG_TIMEOUT)
+        if(alt111_resync_arm(watch->resync,now,ALT111_RESYNC_REASON_WATCHDOG,snap)==ALT111_OK)
+            pcm4_trace("source-idle-keyframe",now-*watch->last_video,snap->source_aus);
+    if(alt111_resync_tick(watch->resync,now,snap)==ALT111_RESYNC_REQUEST_KEYFRAME)pcm4_command_keyframe();
+}
+static int transfer_progress(int fd,void *data,size_t count,int sending,
+                             void (*progress)(void *),void *opaque)
 {
     unsigned char *p=data;uint64_t start=now_ms();
-    while(count && !stopped()) {
+    if(fd<0 || fd>=FD_SETSIZE)return -1;
+    while(count && !stopped() && !projection_disabled()) {
+        if(progress)progress(opaque);
+        source_health(count,0);
         fd_set reads,writes;struct timeval timeout={0,200000};int rc;ssize_t n;
         FD_ZERO(&reads);FD_ZERO(&writes);
         if(sending)FD_SET(fd,&writes);else FD_SET(fd,&reads);
         rc=select(fd+1,&reads,&writes,NULL,&timeout);
         if(rc<0 && errno==EINTR)continue;
-        if(rc<0 || now_ms()-start>10000)return -1;
+        if(rc<0)return -1;
+        /* Audi reads a fragmented phone packet until complete or cancelled.
+         * A quiet/paused sender must not lose its stream after ten seconds. */
+        if(sending && now_ms()-start>10000){errno=ETIMEDOUT;return -1;}
         if(!rc)continue;
         n=sending?send(fd,p,count,0):recv(fd,p,count,0);
         if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
-        if(n<=0)return -1;p+=n;count-=(size_t)n;
+        if(n<=0){if(!n)errno=0;return -1;}p+=n;count-=(size_t)n;if(!sending)health_bytes+=(uint64_t)n;
     }
     return count?-1:0;
 }
+#ifdef PCM4_HOOK_TEST
+static int transfer(int fd,void *data,size_t count,int sending)
+{return transfer_progress(fd,data,count,sending,NULL,NULL);}
+#endif
 static void *receive_worker(void *unused)
 {
-    unsigned char header[128],*body=malloc(512000);
-    struct sockaddr_in address;int fd=-1,output=-1,listen_fd;
-    uint64_t began=now_ms();sigset_t blocked;(void)unused;
+    unsigned char header[128],*body=malloc(PCM4_SCREEN_BODY_LIMIT);
+    int fd=-1,listen_fd,reason=0,error=0;uint64_t last_video=0;
+    struct alt111_resync resync;struct alt111_resync_snapshot snap;
+    struct source_watch watch={&resync,&snap,&last_video};
+    sigset_t blocked;(void)unused;memset(&snap,0,sizeof(snap));
+    alt111_resync_init(&resync);alt111_resync_set_enabled(&resync,1);
+    health_reason=health_error=0;health_bytes=health_packet=health_video=health_last=0;health_phase="await-phone";source_health(0,1);
     sigemptyset(&blocked);sigaddset(&blocked,SIGPIPE);pthread_sigmask(SIG_BLOCK,&blocked,NULL);
     pthread_mutex_lock(&lock);listen_fd=listener;pthread_mutex_unlock(&lock);
-    if(!body)goto done;
-    while(!stopped() && now_ms()-began<10000) {
+    if(!body){reason=3;error=ENOMEM;goto done;}
+    pcm4_trace("receiver-await-phone",0,0);
+    while(!stopped() && !projection_disabled()) {
         fd_set reads;struct timeval timeout={0,200000};int rc;
+        source_health(0,0);
         FD_ZERO(&reads);FD_SET(listen_fd,&reads);rc=select(listen_fd+1,&reads,NULL,NULL,&timeout);
-        if(rc<0 && errno==EINTR)continue;if(rc<0)goto done;if(!rc)continue;
-        pthread_mutex_lock(&lock);if(!stopping){fd=accept(listen_fd,NULL,NULL);client=fd;}pthread_mutex_unlock(&lock);break;
+        if(rc<0 && errno==EINTR)continue;if(rc<0){reason=4;error=errno;goto done;}if(!rc)continue;
+        pthread_mutex_lock(&lock);if(!stopping){fd=accept(listen_fd,NULL,NULL);client=fd;}pthread_mutex_unlock(&lock);
+        if(fd>=0)break;
+        if(stopped() || errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)continue;
+        reason=5;error=errno;goto done;
     }
     if(fd<0)goto done;
-    output=socket(AF_INET,SOCK_STREAM,0);if(output<0)goto done;
-    memset(&address,0,sizeof(address));address.sin_family=AF_INET;
-    address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(PCM4_CFG_PORT);
-    if(connect(output,(struct sockaddr *)&address,sizeof(address)))goto done;
-    if(fcntl(output,F_SETFL,O_NONBLOCK) || fcntl(fd,F_SETFL,O_NONBLOCK))goto done;
-    while(!stopped()) {
-        size_t size;
-        if(transfer(fd,header,sizeof(header),0))break;
+    if(fd>=FD_SETSIZE){reason=6;error=EMFILE;goto done;}
+    pcm4_trace("receiver-phone-connected",0,0);
+    if(fcntl(fd,F_SETFL,O_NONBLOCK)){reason=7;error=errno;goto done;}
+    while(!stopped() && !projection_disabled()) {
+        size_t size;fd_set reads;struct timeval timeout={0,200000};int ready;
+        health_phase="await-header";source_health(0,0);
+        source_tick(&watch);
+        FD_ZERO(&reads);FD_SET(fd,&reads);ready=select(fd+1,&reads,NULL,NULL,&timeout);
+        if(ready<0 && errno==EINTR)continue;if(ready<0){reason=4;error=errno;break;}if(!ready)continue;
+        health_phase="read-header";errno=0;if(transfer_progress(fd,header,sizeof(header),0,source_tick,&watch)){reason=8;error=errno;break;}
         size=(size_t)header[0]|(size_t)header[1]<<8|(size_t)header[2]<<16|(size_t)header[3]<<24;
-        if(size>512000 || header[4]>5 || ((header[4]==0 || header[4]==1) && !size))break;
-        if(transfer(fd,body,size,0))break;
-        if(header[4]==0 && pcm4_crypto_decrypt(&cipher,body,size))break;
-        /* Private loopback protocol: original Screen framing with plaintext
-         * video bodies. Never send a key or expose this listener remotely. */
-        if(transfer(output,header,128,1)||transfer(output,body,size,1))break;
+        if(size>PCM4_SCREEN_BODY_LIMIT) {
+            reason=9;pcm4_trace("screen-header-rejected",header[4],size);break;}
+        /* Audi ignores zero-body CONFIG/FRAME packets. They carry no codec or
+         * encrypted AU: preserve config/AES state and keep reading headers. */
+        if(!size){pcm4_trace("screen-empty",header[4],header[6]);continue;}
+        health_phase="read-body";errno=0;if(transfer_progress(fd,body,size,0,source_tick,&watch)){reason=8;error=errno;break;}
+        health_packet=now_ms();
+        if(header[4]==0) {
+            if(pcm4_crypto_decrypt(&cipher,body,size)){reason=10;pcm4_trace("decrypt-failed",0,0);break;}
+            (void)pcm4_video_submit(body,size);last_video=now_ms();health_video=last_video;
+            pcm4_video_snapshot(&snap);
+            if(snap.source_aus==1 || (snap.source_aus && snap.source_aus%100==0))pcm4_trace("source-video",snap.source_aus,snap.source_idrs);
+        }else if(header[4]==1) {
+            uint64_t codec=snap.codec;
+            (void)pcm4_video_config(body,size);pcm4_trace("source-codec",size,0);
+            pcm4_video_snapshot(&snap);
+            /* A repeated identical avcC is not a new codec epoch. Keep the
+             * current bounded IDR retry instead of cancel/rearm per CONFIG. */
+            if(codec!=snap.codec || !snap.config_valid)alt111_resync_cancel(&resync,ALT111_RESYNC_CANCEL_CODEC);
+        }else if(header[4]>5)pcm4_trace("screen-unknown-skipped",header[4],size);
     }
 done:
-    if(output>=0)close(output);free(body);
+    if(stopped())reason=1;else if(projection_disabled())reason=2;
+    if(error)pcm4_trace("receiver-error",reason,error);
+    pcm4_trace("receiver-ended",reason,snap.source_aus);
+    health_reason=reason;health_error=error;health_phase="receiver-ended";source_health(0,1);
+    pcm4_video_end();pcm4_crypto_end(&cipher);free(body);
     pthread_mutex_lock(&lock);if(fd>=0)close(fd);client=-1;
-    if(listener>=0)close(listener);listener=-1;pthread_mutex_unlock(&lock);
+    if(listener>=0)close(listener);listener=-1;worker_live=0;pthread_mutex_unlock(&lock);
     return NULL;
 }
 /* life mutex serializes security/setup/teardown, lock protects descriptors. */
@@ -221,60 +435,135 @@ static void stop_receiver(void)
     pthread_mutex_lock(&lock);
     if(listener>=0){close(listener);listener=-1;}
     pthread_mutex_unlock(&lock);
-    pcm4_crypto_end(&cipher);
+    pcm4_video_end();pcm4_crypto_end(&cipher);
+}
+#include "pcm4_ports.h"
+/* Try only saved-policy candidates. Preserve the successful socket until SETUP
+ * publication. EADDRINUSE never falls back to IPv4 on the same candidate. */
+static int phone_listener(int *port)
+{
+    unsigned i;int fd,error;
+    for(i=0;i<sizeof(pcm4_aux_ports)/sizeof(pcm4_aux_ports[0]);i++){
+        *port=pcm4_aux_ports[i];
+        fd=pcm4_port_bind(AF_INET6,(unsigned)*port,1);
+        if(fd>=0){pcm4_trace("phone-listener",6,*port);return fd;}
+        error=errno;pcm4_trace("phone-port-ipv6-failed",*port,error);
+        if(error==EADDRINUSE)continue;
+        /* Only an unavailable IPv6 stack or dual-stack option allows IPv4.
+         * Resource, bind or policy errors must not be hidden by a family retry. */
+        if(error!=EAFNOSUPPORT && error!=EPROTONOSUPPORT && error!=ENOPROTOOPT && error!=EINVAL)break;
+        fd=pcm4_port_bind(AF_INET,(unsigned)*port,1);
+        if(fd>=0){pcm4_trace("phone-listener",4,*port);return fd;}
+        error=errno;pcm4_trace("phone-port-ipv4-failed",*port,error);
+        if(error!=EADDRINUSE)break;
+    }
+    errno=error;return -1;
 }
 static int start_receiver(uint64_t id)
 {
-    struct sockaddr_in address;socklen_t size=sizeof(address);int port,fd;
+    int port,fd;
     stop_receiver();if(!key_valid || generation==INT64_MAX)return -1;
     if(pcm4_crypto_begin(&cipher,&crypto_api,master,id))return -1;
-    fd=socket(AF_INET,SOCK_STREAM,0);if(fd<0)goto failed;
-    memset(&address,0,sizeof(address));address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_ANY);
-    if(bind(fd,(struct sockaddr *)&address,sizeof(address))||listen(fd,1)||getsockname(fd,(struct sockaddr *)&address,&size)){close(fd);goto failed;}
-    port=ntohs(address.sin_port);
-    pthread_mutex_lock(&lock);listener=fd;stopping=0;generation++;pthread_mutex_unlock(&lock);
-    if(pthread_create(&worker,NULL,receive_worker,NULL)){close(fd);listener=-1;goto failed;}
+    fd=phone_listener(&port);
+    if(fd<0){pcm4_trace("phone-listener-failed",errno,0);goto failed;}
+    if(pcm4_video_begin(generation+1,pcm4_command_keyframe)){close(fd);goto failed;}
+    pthread_mutex_lock(&lock);listener=fd;stopping=0;worker_live=1;generation++;pthread_mutex_unlock(&lock);
+    if(pthread_create(&worker,NULL,receive_worker,NULL)){
+        pthread_mutex_lock(&lock);close(fd);listener=-1;worker_live=0;pthread_mutex_unlock(&lock);goto failed;}
     worker_started=1;return port;
-failed:pcm4_crypto_end(&cipher);return -1;
+failed:pcm4_video_end();pcm4_crypto_end(&cipher);return -1;
 }
 static Status security_hook(void *session,const unsigned char *key,const unsigned char *iv)
 {
     Status result=stock_security(session,key,iv);
+    pcm4_trace("security-result",result,key!=NULL);
     if(!enabled)return result;
-    pthread_mutex_lock(&life);stop_receiver();
+    pthread_mutex_lock(&life);
+    if(key_session)pcm4_command_cancel(key_session);
+    stop_receiver();
     wipe(master,sizeof(master));key_valid=0;
     if(key_session!=session)session_started=0;
     if(key_session){cf.release(key_session);key_session=NULL;}
     if(!result && key){key_session=(void *)cf.retain(session);memcpy(master,key,16);key_valid=1;}
     pthread_mutex_unlock(&life);return result;
 }
+static void command_completion(Status status,CF response,void *opaque)
+{(void)response;pcm4_command_complete((uintptr_t)opaque,status);}
+static int dispatch_projection(void *session,uintptr_t token,unsigned type,unsigned view,unsigned layout)
+{
+    Mutable command=dict(),params=dict();Status result=-1;char url[192];
+    profile_url(layout,url,sizeof(url));
+    const char *name=type==ALT111_CMD_SHOW?"showUI":type==ALT111_CMD_STOP?"stopUI":
+        type==ALT111_CMD_VIEW?"updateViewArea":type==ALT111_CMD_KEYFRAME?"forceKeyFrame":NULL;
+    if(name && command && params && !put_text(command,"type",name) &&
+       !put_text(params,"uuid",uuid) &&
+       (type!=ALT111_CMD_SHOW || !put_text(params,"url",url)) &&
+       (type!=ALT111_CMD_VIEW || (!put_int(params,"viewAreaIndex",view) && !put_int(params,"animationDurationMillis",0))) &&
+       !put(command,"params",params))
+        result=send_command(session,command,command_completion,(void *)token);
+    if(command)cf.release(command);if(params)cf.release(params);
+    return result;
+}
+
 static void request_projection(void *session)
 {
-    Mutable command=dict(),params=dict();
-    if(command && params && !put_text(command,"type","showUI") &&
-       !put_text(params,"uuid",uuid) && !put_text(params,"url",nav_url) && !put(command,"params",params))
-        send_command(session,command,NULL,NULL);
-    if(command)cf.release(command);if(params)cf.release(params);
+    int result=0;
+    pthread_mutex_lock(&life);
+    if(enabled && !projection_disabled() && key_session==session && session_started && receiver_available())
+        result=pcm4_command_enqueue(session);
+    pthread_mutex_unlock(&life);
+    pcm4_trace("projection-intent",result,0);
+    if(result)fprintf(stderr,"PCM4: showUI queue unavailable; stock session retained.\n");
+}
+static void *command_retain(void *session){return (void *)cf.retain(session);}
+static void command_release(void *session){cf.release(session);}
+static int command_is(CF command,const char *name)
+{CF text=str(name);int match=text && command && cf.equal(command,text);if(text)cf.release(text);return match;}
+static Status platform_hook(void *session,uint32_t flags,CF command,CF qualifier,CF params,CF *out)
+{
+    Status rc=stock_platform(session,flags,command,qualifier,params,out);int active=0;
+    pcm4_trace("platform-control-result",rc,0);
+    if(enabled && !projection_disabled() && command_is(command,"suggestUI")) {
+        pthread_mutex_lock(&life);active=key_session==session && session_started && receiver_available();pthread_mutex_unlock(&life);
+        pcm4_trace("suggest-ui",rc,active);if(active)return 0;
+    }
+    return rc;
+}
+static Status control_hook(void *session,uint32_t flags,CF command,CF qualifier,CF params,CF *out)
+{
+    Status rc=stock_control(session,flags,command,qualifier,params,out);
+    pcm4_trace("session-control-result",rc,0);
+    if(enabled && !projection_disabled() && command_is(command,"modesChanged"))pcm4_trace("modes-changed",rc,0);
+    return rc;
 }
 static Status setup_hook(void *session,CF request,CF *out)
 {
     CF base=NULL,descriptor=NULL,old;Mutable result=NULL,a=NULL,desc=NULL;Status error;
     int count,okay,port=-1,show=0;uint64_t id;
     error=stock_setup(session,request,&base);
-    if(error || !enabled)goto done;
-    count=find_stream(request,111,&descriptor);if(count!=1)goto done;
+    pcm4_trace("setup-stock-result",error,base!=NULL);
+    if(error || !enabled || projection_disabled() || !cluster_session_enabled(session))goto done;
+    /* Audi ordering: advertise root capabilities on the initial successful
+     * SETUP too, before waiting for the phone to select auxiliary stream111.
+     * Clone so allocation failures leave the OEM response untouched. */
+    result=clone_dictionary(base);
+    if(result && !features(result)){cf.release(base);base=result;result=NULL;pcm4_trace("setup-capabilities",1,0);}
+    else {if(result)cf.release(result);result=NULL;pcm4_trace("setup-capabilities-failed",0,0);}
+    count=find_stream(request,111,&descriptor);pcm4_trace("setup-stream111-count",count,0);if(count!=1)goto done;
     id=(uint64_t)integer(descriptor,"streamConnectionID",&okay);if(!okay || !id)goto done;
     pthread_mutex_lock(&life);
-    if(!key_valid || key_session!=session)goto unlock;
-    result=clone(base);desc=clone(descriptor);old=result?streams(result):NULL;a=copy_array(old);
-    if(!result || !desc || !a)goto unlock;
+    if(!key_valid || key_session!=session){pcm4_trace("setup-key-session-unavailable",key_valid,key_session==session);goto unlock;}
+    result=clone_dictionary(base);desc=clone_dictionary(descriptor);
+    if(!result || !desc || get_checked(result,"streams",&old) ||
+       (old && !is_type(old,cf.array_type)))goto unlock;
+    a=copy_array(old);if(!a)goto unlock;
     port=start_receiver(id);if(port<0)goto unlock;
-    if(put_int(desc,"dataPort",port)||put_int(desc,"streamID",111)||features(result)){stop_receiver();port=-1;goto unlock;}
+    if(put_int(desc,"dataPort",port)||put_int(desc,"streamID",111)){stop_receiver();port=-1;goto unlock;}
     cf.append(a,desc);if(put(result,"streams",a)){stop_receiver();port=-1;goto unlock;}
     show=session_started;if(show)cf.retain(session);
 unlock:
     pthread_mutex_unlock(&life);
-    if(port>0){cf.release(base);base=result;result=NULL;}
+    if(port>0){cf.release(base);base=result;result=NULL;pcm4_trace("setup-stream111-ready",port,session_started);}
     if(show){request_projection(session);cf.release(session);}
 done:
     if(result)cf.release(result);if(a)cf.release(a);if(desc)cf.release(desc);
@@ -283,37 +572,78 @@ done:
 static Status start_hook(void *session,void *info)
 {
     Status rc=stock_start(session,info);int active;
+    pcm4_trace("session-start",rc,0);
     pthread_mutex_lock(&life);
     if(enabled && !rc && key_session==session)session_started=1;
-    active=enabled && !rc && key_session==session && worker_started;
+    active=enabled && !rc && key_session==session && receiver_available();
     if(active)cf.retain(session);
     pthread_mutex_unlock(&life);
     if(active){request_projection(session);cf.release(session);}return rc;
 }
 static void teardown_hook(void *session,CF request,Status reason,Boolean *done)
 {
-    CF requested_streams=streams(request);
-    int full=!requested_streams || cf.array_count(requested_streams)==0,aux=find_stream(request,111,NULL),main_stream=find_stream(request,110,NULL);
+    CF requested_streams=NULL,type_key=NULL;Index i,n=0;int full,aux=0,main_stream=0;
+    int64_t types[32];
+    /* Read once: an allocation failure must not turn an array into NULL at a
+     * later count(), or turn a missing lookup into a false full-session end. */
+    if(!enabled)goto stock;
+    if(request && get_checked(request,"streams",&requested_streams))goto stock;
+    if(requested_streams) {
+        if(!is_type(requested_streams,cf.array_type))goto stock;
+        n=cf.array_count(requested_streams);if(n<0 || n>32)goto stock;
+        if(n){type_key=str("type");if(!type_key)goto stock;}
+        for(i=0;i<n;i++) {
+            CF d=cf.at(requested_streams,i);Status error=0;
+            if(!is_type(d,cf.dict_type)){cf.release(type_key);goto stock;}
+            types[i]=cf.integer(d,type_key,&error);
+            if(error){cf.release(type_key);goto stock;}
+            if(types[i]==111)aux++;if(types[i]==110)main_stream++;
+        }
+        if(type_key)cf.release(type_key);
+    }
+    full=request==NULL;pcm4_trace("teardown",full,aux);
+    if(full)cluster_session_end(session);
     if(enabled){pthread_mutex_lock(&life);
-        if(session==key_session && (full || aux!=0 || main_stream!=0)){
-            stop_receiver();if(full || main_stream!=0){wipe(master,16);key_valid=0;session_started=0;cf.release(key_session);key_session=NULL;}
+        if(session==key_session && (full || aux!=0)){
+            pcm4_command_release(session);
+            stop_receiver();if(full){wipe(master,16);key_valid=0;session_started=0;cf.release(key_session);key_session=NULL;}
         }pthread_mutex_unlock(&life);}
+    if(main_stream && !full && !aux)pcm4_trace("teardown-main-preserve-111",0,0);
     if(enabled && aux>0) {
-        CF old=streams(request);Index i,n=cf.array_count(old);
-        Mutable filtered=clone(request),kept=array();
-        if(n==aux){if(filtered)cf.release(filtered);if(kept)cf.release(kept);if(done)*done=0;return;}
+        Mutable filtered,kept;
+        if(n==aux){if(done)*done=0;return;}
+        filtered=clone_dictionary(request);kept=array();
         if(filtered && kept) {
-            for(i=0;i<n;i++) {CF d=cf.at(old,i);if(integer(d,"type",NULL)!=111)cf.append(kept,d);}
+            for(i=0;i<n;i++)if(types[i]!=111)cf.append(kept,cf.at(requested_streams,i));
             if(!put(filtered,"streams",kept)) {stock_teardown(session,filtered,reason,done);cf.release(filtered);cf.release(kept);return;}
         }
         if(filtered)cf.release(filtered);if(kept)cf.release(kept);
     }
+stock:
     stock_teardown(session,request,reason,done);
 }
-static int bind_api(void)
+/* Audi tries RTLD_NEXT before the global namespace. A dependency-scoped
+ * candidate additionally keeps same-name wrappers outside libairplay from
+ * choosing our patch site. Selection NEVER substitutes a computed address:
+ * a loader-returned pointer must equal the exact reviewed image offset. */
+static void *resolve_hook(void *module,const char *name,uintptr_t image,uintptr_t offset,unsigned slot)
 {
-#define LOAD(destination,name) do{*(void **)(&(destination))=dlsym(RTLD_DEFAULT,name);if(!(destination))return -1;}while(0)
+    void *next=dlsym(RTLD_NEXT,name),*specific=dlsym(module,name),*global=dlsym(RTLD_DEFAULT,name);
+    uintptr_t expected=image+offset;
+    pcm4_trace("resolve-next",slot,next?(long long)((intptr_t)next-(intptr_t)image):-1);
+    pcm4_trace("resolve-module",slot,specific?(long long)((intptr_t)specific-(intptr_t)image):-1);
+    pcm4_trace("resolve-global",slot,global?(long long)((intptr_t)global-(intptr_t)image):-1);
+    if(next && (uintptr_t)next==expected)return next;
+    if(specific && (uintptr_t)specific==expected)return specific;
+    if(global && (uintptr_t)global==expected)return global;
+    return NULL;
+}
+static int bind_api(void *module)
+{
+    const void **false_slot;
+#define LOAD(destination,name) do{*(void **)(&(destination))=dlsym(module,name);if(!(destination)){pcm4_trace("api-missing",__LINE__,0);return -1;}}while(0)
     LOAD(cf.string,"CFStringCreateWithCString");LOAD(cf.type,"CFGetTypeID");
+    LOAD(cf.equal,"CFEqual");LOAD(false_slot,"kCFLBooleanFalse");cf.boolean_false=*false_slot;if(!cf.boolean_false)return -1;
     LOAD(cf.dict_type,"CFDictionaryGetTypeID");LOAD(cf.array_type,"CFArrayGetTypeID");
     LOAD(cf.dict_count,"CFDictionaryGetCount");LOAD(cf.keys,"CFDictionaryGetKeysAndValues");
     LOAD(cf.get,"CFDictionaryGetValue");LOAD(cf.set,"CFDictionarySetValue");LOAD(cf.remove,"CFDictionaryRemoveValue");
@@ -329,11 +659,14 @@ static int bind_api(void)
 #ifndef PCM4_HOOK_TEST
 __attribute__((constructor)) static void initialize(void)
 {
-    static struct pcm4_arm_hook hooks[5];unsigned i,installed=0;void *entries[5],*replacements[5];
-    const char *names[]={"AirPlayReceiverSessionSetSecurityInfo","AirPlayCopyServerInfo","AirPlayReceiverSessionSetup","AirPlayReceiverSessionStart","AirPlayReceiverSessionTearDown"};
-    const uint32_t words[5][2]={{0xe92d41f0,0xe28050bc},{0xe92d4ff0,0xe24dde4d},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b02}};
+    static struct pcm4_arm_hook hooks[7];unsigned i,installed=0;void *entries[7],*replacements[7];
+    const char *names[]={"AirPlayReceiverSessionSetSecurityInfo","AirPlayCopyServerInfo","AirPlayReceiverSessionSetup","AirPlayReceiverSessionStart","AirPlayReceiverSessionTearDown","AirPlayReceiverSessionPlatformControl","AirPlayReceiverSessionControl"};
+    const uint32_t words[7][2]={{0xe92d41f0,0xe28050bc},{0xe92d4ff0,0xe24dde4d},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b04},{0xe92d4ff0,0xe1a06002}};
     const char *opt=getenv("PCM4_ENABLE"),*airplay=getenv("PCM4_AIRPLAY_LIBRARY");
+    static void *airplay_module;
+    pcm4_trace("initialize",0,0);
     if((!opt || strcmp(opt,"1")) && access("/mnt/app/root/pcm4-projection/enabled",F_OK)) {
+        pcm4_trace("disabled",0,0);
         fprintf(stderr,"PCM4: auxiliary candidate loaded, disabled; no hooks installed.\n");return;
     }
     {const char *w=getenv("PCM4_PHYSICAL_WIDTH_MM"),*h=getenv("PCM4_PHYSICAL_HEIGHT_MM");
@@ -343,25 +676,53 @@ __attribute__((constructor)) static void initialize(void)
         errno=0;n=strtoul(h,&end,10);if(errno || *end || !n || n>1000)return;physical_h=(unsigned)n;}}
 
     if(!airplay)airplay="/eso/lib/libairplay.so";
-    if(pcm4_identity_file(airplay,PCM4_CFG_AIRPLAY_HASH) || bind_api()) {
+    if(pcm4_identity_file(airplay,PCM4_CFG_AIRPLAY_HASH)) {
+        pcm4_trace("airplay-identity-failed",errno,0);return;
+    }
+    /* NOLOAD acquires only an existing dependency; never load a new module
+     * or invoke its constructors here. Retain it for the process lifetime. Its
+     * resolved entries/trampolines must never outlive the module reference. */
+    airplay_module=dlopen(airplay,RTLD_NOLOAD|RTLD_LAZY);
+    if(!airplay_module && !strcmp(airplay,"/eso/lib/libairplay.so") &&
+       !pcm4_identity_file("/mnt/app/eso/lib/libairplay.so",PCM4_CFG_AIRPLAY_HASH))
+        airplay_module=dlopen("/mnt/app/eso/lib/libairplay.so",RTLD_NOLOAD|RTLD_LAZY);
+    if(!airplay_module || bind_api(airplay_module)) {
+        pcm4_trace("identity-api-failed",errno,0);
         fprintf(stderr,"PCM4: AirPlay identity/API gate failed; projection disabled.\n");return;
     }
     replacements[0]=(void *)security_hook;replacements[1]=(void *)info_hook;replacements[2]=(void *)setup_hook;
     replacements[3]=(void *)start_hook;replacements[4]=(void *)teardown_hook;
-    for(i=0;i<5;i++)entries[i]=dlsym(RTLD_DEFAULT,names[i]);
-    {static const uintptr_t offsets[]={0x25ab4,0x1ef54,0x23fb8,0x21f78,0x23860};
-     uintptr_t image=(uintptr_t)entries[0]-offsets[0];
-     for(i=0;i<5;i++)if(!entries[i] || (uintptr_t)entries[i]!=image+offsets[i])return;
+    replacements[5]=(void *)platform_hook;replacements[6]=(void *)control_hook;
+    {static const uintptr_t offsets[]={0x25ab4,0x1ef54,0x23fb8,0x21f78,0x23860,0x1be90,0x25be0};
+     void *anchor=dlsym(airplay_module,names[0]);
+     uintptr_t image;
+     if(!anchor || (uintptr_t)anchor<offsets[0]){pcm4_trace("hook-anchor-failed",0,0);return;}
+     image=(uintptr_t)anchor-offsets[0];
+     for(i=0;i<7;i++)entries[i]=resolve_hook(airplay_module,names[i],image,offsets[i],i);
+     for(i=0;i<7;i++)if(!entries[i] || (uintptr_t)entries[i]!=image+offsets[i]){pcm4_trace("hook-offset-failed",i,0);return;}
      if((uintptr_t)crypto_api.derive!=image+0x2a2fc || (uintptr_t)crypto_api.init!=image+0x2e804 ||
-        (uintptr_t)crypto_api.update!=image+0x2e500 || (uintptr_t)crypto_api.final!=image+0x2e4b8)return;}
-    for(i=0;i<5;i++){if(pcm4_arm_prepare(&hooks[i],entries[i],replacements[i],words[i][0],words[i][1])) {
-        fprintf(stderr,"PCM4: hook preflight failed: %s; projection disabled.\n",names[i]);return;}}
+        (uintptr_t)crypto_api.update!=image+0x2e500 || (uintptr_t)crypto_api.final!=image+0x2e4b8){pcm4_trace("crypto-offset-failed",0,0);return;}}
+    for(i=0;i<7;i++){if(pcm4_arm_prepare(&hooks[i],entries[i],replacements[i],words[i][0],words[i][1])) {
+        pcm4_trace("hook-preflight-failed",i,errno);
+        while(i){i--;pcm4_arm_discard(&hooks[i]);}
+        fprintf(stderr,"PCM4: hook preflight failed; projection disabled.\n");return;}}
     *(void **)(&stock_security)=hooks[0].trampoline;*(void **)(&stock_info)=hooks[1].trampoline;
     *(void **)(&stock_setup)=hooks[2].trampoline;*(void **)(&stock_start)=hooks[3].trampoline;*(void **)(&stock_teardown)=hooks[4].trampoline;
-    for(i=0;i<5;i++){if(pcm4_arm_install(&hooks[i])) {
-        fprintf(stderr,"PCM4: text permission/install failed: %s; restoring prior entries.\n",names[i]);break;}installed++;}
-    if(installed!=5){while(installed){installed--;if(pcm4_arm_restore(&hooks[installed]))_exit(126);}return;}
-    enabled=1;
+    *(void **)(&stock_platform)=hooks[5].trampoline;*(void **)(&stock_control)=hooks[6].trampoline;
+    for(i=0;i<7;i++){if(pcm4_arm_install(&hooks[i])) {
+        pcm4_trace("hook-install-failed",i,errno);fprintf(stderr,"PCM4: text permission/install failed: %s; restoring prior entries.\n",names[i]);break;}installed++;}
+    if(installed!=7){while(installed){installed--;if(pcm4_arm_restore(&hooks[installed]))_exit(126);}
+        for(i=0;i<7;i++)pcm4_arm_discard(&hooks[i]);return;}
+    {struct pcm4_command_ops commands;
+     commands.retain=command_retain;commands.release=command_release;
+     commands.layout=configured_layout;
+     commands.dispatch=dispatch_projection;
+     if(pcm4_command_start(&commands,1500))fprintf(stderr,"PCM4: command worker unavailable; no inline fallback.\n");}
+    enabled=1;pcm4_trace("hooks-initialized",7,0);
     fprintf(stderr,"PCM4: MU1476 auxiliary hook initialized (output0/displayable60/context900); vehicle validation pending.\n");
+    if(!access("/mnt/app/root/pcm4-projection/autostart",F_OK)) {
+        int rc=pcm4_autostart_request();
+        pcm4_trace("autostart-request",rc,0);
+    } else pcm4_trace("autostart-off",errno,0);
 }
 #endif

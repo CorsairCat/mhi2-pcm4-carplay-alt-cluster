@@ -6,3 +6,18 @@
 .DS_Store
 __pycache__/
 /qnx-out/
+
+# Generated owner test bundles and vehicle photographs remain local.
+/pcm4-*.zip
+/pcm4-*-sd/
+/pcm4-mu1476-controlled-test-r*/
+/pcm4-mu1476-integration-r*/
+/pcm4-mu1476-project-source-r*/
+/SHA256SUMS-r*.txt
+/SHA256SUMS-safe-area.txt
+/SHA256SUMS-stage6-stage7.txt
+/r7-validation.json
+/IMG_*.jpg
+/PCM4_*SAFE_AREA*.png
+/PCM4_*SAFE_AREA*.svg
+/PCM4_*SAFE_AREA*.pdf

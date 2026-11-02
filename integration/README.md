@@ -1,4 +1,11 @@
-# PCM4 MU1476 integration candidate — stages 3/4
+# PCM4 MU1476 integration candidate — stages 3–5
+
+Current candidate: **r8-menu17**, including reused Audi control/resync, early SETUP capability advertisement, receiver reconnection and bounded diagnostics,
+expanded Stage0 tests, Stage5 and the application backup / restore
+workflow in `BACKUP_RESTORE.md`. It adds explicit backup, export and verification,
+self-contained recovery snapshots, and a shared Stage4/5 stop-and-restore path.
+Use it for new installs; it can recover valid r4/r5 backups.
+See `CONTROL_REQUESTS.md`; restore any installed older candidate before r8.
 
 > **Use at your own risk. This candidate has not been tested on a real car.**
 > It is experimental, provided without warranty, and may require PCM recovery.
@@ -8,6 +15,11 @@ release**. The private generated archive contains a patched proprietary loader
 and one patched OEM Java class. Keep the archive private and out of Git.
 No firmware-update bundle is required. These are application-level files.
 No gauges or cluster ECU firmware are modified.
+
+Stage5 adds optional automatic renderer startup through the hook; see
+`STAGE5_AUTOSTART.md`. It remains opt-in and requires successful Stage4 vehicle
+tests first. The candidate replaces two stock application files (`dio_manager`
+and `lsd.sh`); full removal must restore their backups, not just delete addons.
 
 Project code is GPL-3.0-only; see the included LICENSE and NOTICE.md. OEM files
 and derived OEM classes retain their separate rights and are not relicensed.
@@ -42,7 +54,7 @@ millimetres are omitted rather than invented; phone acceptance must be checked.
   stock-owned. Plaintext Screen messages go only to127.0.0.1:19820.
 - `pcm4-projection-runtime`: separate NvSS process, exclusive loopback listener,
   hash-checks the NvSS file before loading, decodes complete access units and
-  publishes atomic `PCM4READY1` markers after accepted decoding. No native
+  publishes flat `PCM4READY1` RAM objects (unlink + exclusive create; no rename) after accepted decoding. No native
   context ownership runs in this mode. Frame timeout1.5s, disconnect and shutdown
   withdraw readiness; a failed stream waits for a new SETUP/connection.
 - `pcm4-cluster-addon.jar`: extends factory declarations with900=[60] when
@@ -121,7 +133,8 @@ sh /mnt/app/root/pcm4-projection/control.sh enable
 sh /mnt/app/root/pcm4-projection/control.sh renderer
 ```
 
-The renderer is deliberately not installed as an unattended startup service yet.
+For Stage4 the renderer is started manually. Stage5 can opt into hook-launched
+supervision after these checks pass; it is disabled by default.
 After restart, confirm actual HMI class loading, context900's declared membership
 with `dmdt gc`, stock main CarPlay, and the hook initialization message. Connect
 the wired iPhone; check negotiation, visible output, navigation-page handover,
@@ -152,8 +165,7 @@ empty project directories. Restart manually afterward.
 
 Host tests cover retained CF dictionary ownership and unchanged stock responses,
 missing/mismatched keys, descriptor handling, session setup/teardown, framing,
-crypto-state adapter, real localhost transport into synthetic NvSS, actual atomic
-markers, timeout/reconnect/termination, Java takeover/restoration and collisions.
+crypto-state adapter, real localhost transport into synthetic NvSS, flat marker replacement/old-reader isolation, timeout/reconnect/termination, Java takeover/restoration and collisions.
 All target components cross-compile for QNX ARM. SHA256 is checked against an
 independent host implementation across block/padding boundaries. Installer and
 rollback are tested against an isolated host filesystem.

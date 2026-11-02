@@ -1,7 +1,9 @@
+Current supervision candidate: **r8-menu20-shell-fixes**. See [shell supervision and upgrade](PCM4_SHELL_SUPERVISION_20261101.md). Native supervision is no longer used; vehicle validation remains pending.
+
 # Porsche PCM4 CarPlay Cluster Projection
 
-> **Experimental prerelease — use at your own risk. This software has not been
-> tested on a real car.** It may disrupt PCM or cluster operation and require
+> **Experimental prerelease — use at your own risk. The latest Stage6/7 changes
+> have not been tested on a real car.** It may disrupt PCM or cluster operation and require
 > recovery. It is provided without warranty; offline test results do not establish
 > vehicle safety, compatibility or reliability.
 
@@ -14,12 +16,20 @@ related projects to Porsche-specific firmware, graphics routing and HMI logic.
 It uses wired CarPlay and the existing navigation display connection. It requests
 an additional presentation from the phone rather than mirroring the center screen.
 
-**Status: offline-tested integration candidate. No on-car validation has been
-completed.** Native code cross-compiles for QNX ARM; host tests, desktop Java
-verification, static firmware import checks and isolated installer/rollback tests
-pass. Real QNX/J9 loading, iPhone acceptance, graphics routing and visible cluster
-output remain vehicle checks. This repository does not establish compatibility
-with every PCM4 unit or firmware release.
+**Latest owner test candidate: r11-hybrid-db-test.** The owner reported working
+cluster video and Stage5 automatic operation on the development vehicle. This
+is limited vehicle evidence, not broad compatibility or reliability validation.
+Stage6 database persistence, Stage7 CAR settings integration and configurable
+safe-area changes remain pending vehicle tests. Native code cross-compiles for
+QNX ARM; host tests, desktop Java verification, static firmware import checks
+and isolated installer/rollback tests provide offline validation only.
+
+Start with the [Stage6 test alongside Stage5 rendering](stage6/HYBRID_TEST.md),
+then the [full Stage6 database override](stage6/README.md) and
+[Stage7 CAR settings page](stage7/README.md). The r11 update changes installer
+logic and guides; compiled binaries are unchanged from r10. Stage5 recovery
+payloads are preserved. Generated SD bundles and OEM-derived Java binaries stay
+local and are not included in the source repository.
 
 ## Target and scope
 
@@ -30,7 +40,7 @@ with every PCM4 unit or firmware release.
 | Inspected development reference | `MHI2_US_POG11_K5186_1`, MU1476, supplied AIO reference |
 | Intended test baseline | MU1476; installed component identities must match the inspected reference |
 | Connection | Wired CarPlay |
-| Candidate video profile | 448×448, up to30fps; provisional phone safe area348×368 at(60,30) |
+| Candidate video profile | 448×448, up to30fps; default safe area300×300 at(74,74), physical metadata121×121mm |
 | Candidate graphics/HMI route | NvSS output0, logical displayable60, terminal1, context900=[60] |
 
 Output0 follows a conditional offline boot/driver trace. Displayable60 and
@@ -80,6 +90,17 @@ for prerequisites, exact staged commands, pass/fail gates, evidence to return,
 and disable/restore steps. Begin with QNX mocks and stock evidence collection;
 installation and live graphics follow the documented target checks.
 
+For operation through the existing M.I.B. Green Engineering Menu, see the
+[GEM stage menu](gem/README.md). It supplies stage actions, private SD preparation,
+logs, Stop/Disable and Restore; its vehicle behavior is not yet validated.
+
+Optional [Stage5](integration/STAGE5_AUTOSTART.md) adds hook-launched renderer
+supervision after successful Stage4 tests. It is disabled by default. Removal
+requires restoring the two replaced stock application files using their backup.
+
+The [backup and restore guide](integration/BACKUP_RESTORE.md) covers explicit
+SD backups, self-contained recovery exports and Stage4/5 stop-and-restore.
+
 - [Requirements and research](PCM4_CARPLAY_CLUSTER_RESEARCH.md): owner baseline,
   scope, preferred features and source history.
 - [Audi versus Porsche comparison](AUDI_PCM4_METHOD_COMPARISON.md): architectural
@@ -106,6 +127,8 @@ implementation follow-ups and latest engineering record for current status.
 | `profiles/` | Canonical MU1476 development profile |
 | `controlled-test/` | Standalone test kit, evidence collector and onboarding guide |
 | `integration/` | Installer, explicit controls, rollback and operating instructions |
+| `stage6/` | Database preferences, Stage5 coexistence test, configurable safe area and overlay installer |
+| `stage7/` | CAR settings page construction test and Java UI integration |
 | `tests/` | Host fixtures and isolated integration tests |
 | `tools/` | Analysis, profile generation, build and packaging helpers |
 | `private/` | Ignored local firmware, derived artifacts, evidence and test ZIPs |
@@ -117,7 +140,13 @@ python3 tools/generate_pcm4_profile.py
 sh tools/test_pcm4_projection.sh
 sh tools/test_pcm4_runtime.sh
 sh tools/test_controlled_kit.sh
+sh stage6/tools/test-native.sh
 ```
+
+The [safe-area guide](stage6/SAFE_AREA.md) documents the optional 240×360 preset
+at(104,44), custom calibration and application on the next CarPlay connection.
+Stage6 installer tests require the private Stage5 baseline fixture; Java/target
+builds also require the documented owner-supplied firmware/toolchain inputs.
 
 The runtime tests use localhost sockets and synthetic graphics functions.
 Native target builds require a QNX ARM toolchain; ordinary macOS Clang/Homebrew

@@ -25,6 +25,9 @@ static int fail(struct pcm4_screen_receiver *r, uint64_t now)
 static int message(struct pcm4_screen_receiver *r, uint64_t now)
 {
     int rc;
+    /* Match the phone reader: empty Screen messages are header-only metadata,
+     * not an invalid avcC/AU and never decoder readiness. */
+    if(!r->body_size)goto complete;
     switch (r->header[4]) {
     case 0:
         if (!r->body_size || r->decrypt_frame(r->crypto, r->body, r->body_size)) return fail(r, now);
@@ -40,9 +43,10 @@ static int message(struct pcm4_screen_receiver *r, uint64_t now)
                                                       r->body, r->body_size, now)) return fail(r, now);
         break;
     default:
-        /* Known control/keepalive opcodes 2..5 carry no decoder readiness. */
+        /* Audi consumes bounded control/unknown bodies without decoding them. */
         break;
     }
+complete:
     r->messages++;
     r->header_used = r->body_used = r->body_size = 0;
     return 0;
@@ -64,7 +68,7 @@ int pcm4_screen_receiver_feed(struct pcm4_screen_receiver *r, uint64_t generatio
             if (r->header_used < sizeof(r->header)) continue;
             r->body_size = (size_t)r->header[0] | (size_t)r->header[1]<<8 |
                            (size_t)r->header[2]<<16 | (size_t)r->header[3]<<24;
-            if (r->header[4] > 5 || r->body_size > 512000 || r->body_size > r->body_capacity)
+            if (r->body_size > 512000 || r->body_size > r->body_capacity)
                 return fail(r, now);
             if (!r->body_size) { if (message(r, now)) return -1; continue; }
         }

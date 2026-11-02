@@ -2,6 +2,8 @@
 #include "pcm4_screen_receiver.h"
 #include "pcm4_ready.h"
 #include "pcm4_crypto.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -89,7 +91,7 @@ static void handover_tests(void)
     assert(!pcm4_handover_connected(&h,1,113)); m.fail_take = 1;
     assert(pcm4_handover_frame(&h,114) == -1 && !h.owned);
 }
-static int object, decodes, shown;
+static int object, decodes, shown, slow_decode;
 static int open_mock(void **handle, const struct pcm4_nv_open *p)
 { (void)p; *handle = &object; return 0; }
 static int configure_mock(void *h, const struct pcm4_nv_config *p)
@@ -99,7 +101,7 @@ static int get_mock(void *h, void *p)
 static int set_mock(void *h, const void *attributes)
 { const unsigned char *p = attributes; (void)h; if (p[60]) shown = !p[61]; return 0; }
 static int decode_mock(void *h, const struct pcm4_nv_input *p, int flags)
-{ (void)h; (void)flags; assert(p->length >= 6); decodes++; return 0; }
+{ (void)h; (void)flags; assert(p->length >= 6); if(slow_decode)usleep(40000); decodes++; return 0; }
 static int close_mock(void *h) { (void)h; return 0; }
 static void integration_tests(void)
 {
@@ -115,7 +117,11 @@ static void integration_tests(void)
     assert(!pcm4_projection_configure(&p,1,config,sizeof(config),2));
     assert(pcm4_projection_feed(&p,1,delta,sizeof(delta),123,3,scratch,sizeof(scratch)) == 1);
     assert(!shown && !decodes);
+    slow_decode=1;
     assert(!pcm4_projection_feed(&p,1,idr,sizeof(idr),123,4,scratch,sizeof(scratch)));
+    slow_decode=0;
+    assert(p.perf_calls==1 && p.perf_total_us>=33333 && p.perf_slow_frames==1);
+    assert(p.perf_worst_us==p.perf_total_us);
     assert(shown && decodes == 1 && m.takes == 1);
     assert(!pcm4_handover_stock(&p.handover,1,77,5));
     assert(!pcm4_projection_end(&p,1,6) && !shown && m.last == 77);
@@ -165,13 +171,21 @@ static void screen_tests(void)
     assert(!pcm4_projection_begin(&p,generation,1));
     assert(!pcm4_screen_receiver_init(&r,&p,generation,screen_body,sizeof(screen_body),
                                     scratch,sizeof(scratch),decrypt_mock,NULL));
+    length=screen_message(wire,1,NULL,0);
+    length+=screen_message(wire+length,0,NULL,0);
+    length+=screen_message(wire+length,42,delta,sizeof(delta));
+    for(i=0;i<length;i++)assert(!pcm4_screen_receiver_feed(&r,generation,wire+i,1,2));
+    assert(r.messages==3 && !r.failed && !shown && !decrypt_calls && !decodes);
+    length=0;
     /* Continuous crypto must advance even for a VIDEO_FRAME before avcC. */
     length += screen_message(wire+length,0,delta,sizeof(delta));
     length += screen_message(wire+length,2,NULL,0);
     length += screen_message(wire+length,1,config,sizeof(config));
+    length += screen_message(wire+length,1,NULL,0);
+    length += screen_message(wire+length,0,NULL,0);
     length += screen_message(wire+length,0,idr,sizeof(idr));
     for (i=0;i<length;i++) assert(!pcm4_screen_receiver_feed(&r,generation,wire+i,1,2));
-    assert(r.messages==4 && r.accepted_frames==1 && decrypt_calls==2 && decodes==1 && shown);
+    assert(r.messages==9 && r.accepted_frames==1 && decrypt_calls==2 && decodes==1 && shown);
     assert(pcm4_screen_receiver_feed(&r,99,wire,1,3)==-1 && shown);
     assert(!pcm4_screen_receiver_end(&r,generation,4) && !shown);
     /* Every incomplete header extent is rejected at EOF, without dispatch. */
@@ -223,28 +237,69 @@ static void external_tests(void)
     assert(!pcm4_projection_feed(&p,1,idr,sizeof(idr),0,2,scratch,sizeof(scratch)));
     assert(shown && published_frames==1 && published_generation==1);
     assert(!pcm4_projection_tick(&p,101) && shown);
-    assert(!pcm4_projection_tick(&p,102) && !shown && !published_frames && !p.stream.emit);
-    assert(!pcm4_projection_begin(&p,2,103));
-    assert(!pcm4_projection_configure(&p,2,config,sizeof(config),104));
+    assert(!pcm4_projection_tick(&p,102) && shown && published_frames==1 && p.stream.emit && p.stream.primed);
+    assert(!pcm4_projection_tick(&p,502) && shown && published_frames==1 && p.last_heartbeat_ms==502);
+    assert(p.accepted_frames==1); /* Heartbeat does not count as another decode. */
+    assert(!pcm4_projection_feed(&p,1,idr,sizeof(idr),0,603,scratch,sizeof(scratch)));
+    assert(shown && published_frames==2 && published_generation==1);
+    assert(!pcm4_projection_begin(&p,2,604));
+    assert(!pcm4_projection_configure(&p,2,config,sizeof(config),605));
     publish_failed=1;
-    assert(pcm4_projection_feed(&p,2,idr,sizeof(idr),0,105,scratch,sizeof(scratch))==-1);
+    assert(pcm4_projection_feed(&p,2,idr,sizeof(idr),0,606,scratch,sizeof(scratch))==-1);
     assert(!shown && !published_frames && !p.stream.emit); publish_failed=0;
     assert(!pcm4_display_close(&d));
 }
-static void marker_tests(void)
+/* QNX /tmp is /dev/shmem: flat objects work, subdirectories do not.
+ * Exercise the production marker's RAM filesystem rather than an SD substitute.
+ * Environmental failures report the operation and errno instead of aborting. */
+static int marker_tests(void)
 {
-    char directory[128],path[256],text[96]={0};
-    struct pcm4_ready ready; FILE *file;
-    snprintf(directory,sizeof(directory),"/tmp/pcm4-ready-test-%ld",(long)getpid());
-    assert(!mkdir(directory,0700)); snprintf(path,sizeof(path),"%s/ready",directory);
-    assert(!pcm4_ready_init(&ready,path));
-    assert(!pcm4_ready_publish(&ready,0,0));
-    assert(!pcm4_ready_publish(&ready,123,456));
-    file=fopen(path,"rb"); assert(file); assert(fread(text,1,sizeof(text)-1,file)==sizeof("PCM4READY1\n123\n456\n")-1); fclose(file);
-    assert(!strcmp(text,"PCM4READY1\n123\n456\n"));
-    assert(pcm4_ready_publish(&ready,UINT64_MAX,1)==-1);
-    assert(!pcm4_ready_publish(&ready,123,0) && access(path,F_OK)!=0);
-    assert(!rmdir(directory));
+    char path[256],text[96]={0};
+    struct pcm4_ready ready; FILE *file=NULL;
+    int attempt,fd=-1,saved;
+    for (attempt=0;attempt<100;attempt++) {
+        snprintf(path,sizeof(path),"/tmp/pcm4-ready-test-%ld-%d",(long)getpid(),attempt);
+        fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if (fd>=0 || errno!=EEXIST) break;
+    }
+    if (fd<0) {
+        saved=errno;
+        fprintf(stderr,"FAIL: marker setup open %s: errno=%d (%s)\n",path,saved,strerror(saved));
+        return -1;
+    }
+#define MARKER_CHECK(expression) do { \
+    errno=0; \
+    if (!(expression)) { \
+        saved=errno; \
+        fprintf(stderr,"FAIL: marker operation %s: errno=%d (%s)\n",#expression,saved,strerror(saved)); \
+        if(file) fclose(file); \
+        unlink(path); \
+        return -1; \
+    } \
+} while(0)
+    MARKER_CHECK(!close(fd));
+    MARKER_CHECK(!pcm4_ready_init(&ready,path));
+    MARKER_CHECK(!pcm4_ready_publish(&ready,0,0));
+    MARKER_CHECK(!pcm4_ready_publish(&ready,123,456));
+    file=fopen(path,"rb"); MARKER_CHECK(file!=NULL);
+    MARKER_CHECK(fread(text,1,sizeof(text)-1,file)==sizeof("PCM4READY1\n123\n456\n")-1);
+    saved=fclose(file);file=NULL; MARKER_CHECK(!saved);
+    MARKER_CHECK(!strcmp(text,"PCM4READY1\n123\n456\n"));
+    /* A reader opened before replacement must retain the complete old object. */
+    memset(text,0,sizeof(text));file=fopen(path,"rb"); MARKER_CHECK(file!=NULL);
+    MARKER_CHECK(!pcm4_ready_publish(&ready,124,1));
+    MARKER_CHECK(fread(text,1,sizeof(text)-1,file)==sizeof("PCM4READY1\n123\n456\n")-1);
+    saved=fclose(file);file=NULL; MARKER_CHECK(!saved);
+    MARKER_CHECK(!strcmp(text,"PCM4READY1\n123\n456\n"));
+    memset(text,0,sizeof(text));file=fopen(path,"rb"); MARKER_CHECK(file!=NULL);
+    MARKER_CHECK(fread(text,1,sizeof(text)-1,file)==sizeof("PCM4READY1\n124\n1\n")-1);
+    saved=fclose(file);file=NULL; MARKER_CHECK(!saved);
+    MARKER_CHECK(!strcmp(text,"PCM4READY1\n124\n1\n"));
+    MARKER_CHECK(pcm4_ready_publish(&ready,UINT64_MAX,1)==-1);
+    MARKER_CHECK(!pcm4_ready_publish(&ready,123,0) && access(path,F_OK)!=0);
+    puts("PASS: flat RAM marker exclusive create, publish/read/old-reader isolation/withdraw without rename");
+#undef MARKER_CHECK
+    return 0;
 }
 static unsigned ctr_position,ctr_final;
 static void derive_test(const void *key,size_t n,uint64_t id,unsigned char *out,unsigned char *iv)
@@ -266,7 +321,7 @@ static void crypto_tests(void)
 }
 int main(void)
 {
-    stream_tests(); handover_tests(); integration_tests(); screen_tests(); external_tests(); marker_tests(); crypto_tests();
+    stream_tests(); handover_tests(); integration_tests(); screen_tests(); external_tests(); if(marker_tests()) return 2; crypto_tests();
     puts("PASS: AVCC/IDR/session isolation; handover recovery; fragmented/coalesced Screen crypto/decode/show/restore");
     return 0;
 }

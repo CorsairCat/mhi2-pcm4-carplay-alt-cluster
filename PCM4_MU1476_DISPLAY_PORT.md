@@ -1126,3 +1126,92 @@ run time. The state file records completion or failure if the timer reaches the
 execution stage. From an ordinary local terminal, `kill 80405` cancels the timer
 while that PID still identifies this process. Do not schedule the same start time
 twice; the scheduler refuses an existing run directory.
+
+### GEM stage launcher (2026-10-25)
+
+Added original `gem/action.sh`, `gem/dispatch.sh` and host preparation tool
+`tools/prepare_pcm4_gem.py`. The supplied 20220723 AIO README and
+`apps/aio_generic` confirm GEM activation and the SD1 menu link. The tool appends
+separate stage submenus to a backed-up runtime SD menu. Application work is
+explicitly dispatched to MMX; bounded pattern and integrated renderer run under
+a detached supervisor with SD logs and a Stop/Disable request. Install, enable,
+disable and restore temporarily remount app writable then read-only. Restarts
+remain manual. Stage2/install/enable require host-reviewed Stage0/1 evidence.
+
+Three host tests cover original-menu preservation, update-card/checksum rejection,
+review gating, duplicate-worker refusal, action-lock release and worker stop with
+resource-close observation. Shell syntax and private ZIP contents/CRC checked.
+No GEM/QNX/car validation is claimed. The private runtime-only reference SD ZIP
+contains no updater metadata or firmware partitions; it assumes the AIO-installed
+launcher already exists. Logs and installation backups are never auto-deleted.
+See `gem/README.md` and `private/releases/pcm4-gem-validation.json`.
+
+### Stage5 automatic renderer (2026-10-25)
+
+Added optional hook-launched supervisor after successful initialization, controlled
+by a separate internal `autostart` flag. `pcm4_autostart.c` creates a detached
+waiter thread; it uses posix_spawn with a minimal environment and reset signal
+mask/dispositions, then reaps the supervisor. `supervisor.sh` manages one separate
+NvSS runtime, checks parent/activation/stop state and limits launches to three
+per supervisor lifetime. No new firmware bundle or boot service is introduced.
+Stage4 remains manual. GEM adds Stage5 enable/stop actions; separate reviewed
+Stage4 acknowledgement is required for automatic enable. Disable/restore removes
+both flags. Guarded restore restores dio_manager and lsd.sh; deleting addons alone
+is not a valid uninstall. Restoring this project does not undo the AIO baseline.
+
+Built on the authorized Debian home QNX container and statically verified all
+strong hook imports against inspected libc/libsocket. Native spawn boundary test
+covers minimal environment, PID argument, signal reset, interrupted wait and spawn
+failure. Supervisor tests cover retry budget, inactive mode, duplicate refusal and
+stop/close. GEM tests cover review gates and manual lifecycle; installer tests
+cover stale activation flags, failure rollback and full original restoration.
+Existing synthetic receiver/runtime tests and projection tests pass. Host socket
+tests required localhost permission outside the restricted sandbox; the initial
+sandbox-denied listener assertion was resolved by running those tests with it.
+No real QNX/GEM/phone/graphics validation is claimed. Target startup ordering,
+spawn descriptor inheritance, parent/service restarts and shutdown remain gates.
+
+Private packages: `pcm4-mu1476-integration-r5.zip`,
+`pcm4-mu1476-controlled-test-stage5.zip`, `pcm4-gem-stage5-sd.zip`.
+The supplied SD keeps both review gates locked. r4 installations require restore
+with their original bundle/backup before new r5 installation; no in-place upgrade
+is provided. See `integration/STAGE5_AUTOSTART.md` and private validation report.
+
+### Verified application backup and Stage4/5 restore (r6, 2026-10-25)
+
+Added explicit pre-install SD Backup, recovery Export and Verify actions, and a
+common Stage4/5 Stop-and-Restore. Each internal installation snapshot now holds
+both known original files, the exact manifest, recovery installer, QNX verifier
+and checksums. An internal receipt preserves its path if the original SD is lost;
+a separate pending SD receipt handles interrupted installs. Successful GEM install
+also exports recovery to SD. Valid legacy r4/r5 snapshots can be restored or
+exported with the r6 tool, without substituting their manifests by hand.
+
+Restore validates fixed target paths/baselines, backup integrity and current
+installed/already-original hashes, requests both worker stop paths, disables
+startup flags, waits for tracked workers and checks QNX process inventory before
+file replacement. It stages/verifies original dependencies before removing any
+addon and retains removed payloads in the recovery directory. Missing addons,
+already-restored originals and partial restores are retryable; unknown later edits
+or a worker that does not stop prevent publication. Restart remains manual.
+SHA256 is an accidental-integrity check, not a signed recovery trust scheme.
+
+Corrected the supervisor singleton from mkdir under `/tmp` to a noclobber-acquired
+flat file: the Audi installer explicitly notes QNX /tmp shared-memory semantics.
+The checksum utility now exposes a digest mode using the existing streaming SHA256.
+Rebuilt QNX binaries on home; verifier, hook and runtime pass static strong-import
+checks against inspected libc/libsocket. Host tests pass for backup corruption,
+prepared-backup reuse, self-contained exported recovery without source package,
+partial publication rollback, interrupted/idempotent restore, historical r4/r5
+manifests, manual and automatic GEM stop/wait, bounded restore timeout, and failed
+install receipt cleanup. Supervisor lifecycle and receiver/runtime/identity tests
+also pass. QNX filesystem, pidin/mount behavior and real car recovery are untested.
+
+Compared the Audi Tegra timestamped self-contained snapshots / saved installer
+and MHI2Q .carplay-stock approach. Details and source links are in
+`integration/BACKUP_RESTORE.md`. Current private candidates are
+`pcm4-gem-backup-restore-sd.zip`, `pcm4-mu1476-integration-r6.zip` and
+`pcm4-mu1476-controlled-test-r6.zip`; all review gates remain locked. Validation
+and checksums: `private/releases/backup-restore-validation.json` and
+`SHA256SUMS-backup-restore-private.txt`. These application snapshots restore the
+pre-project AIO baseline and do not replace a full unit backup/recovery route.

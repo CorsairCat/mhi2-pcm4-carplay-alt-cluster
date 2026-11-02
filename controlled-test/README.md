@@ -1,6 +1,6 @@
 # PCM4 MU1476 controlled test kit
 
-> **Use at your own risk. This kit has not been tested on a real car.**
+> **All six Stage0 native mocks passed on the owner's PCM (2026-10-31).**
 > It is experimental and provided without warranty. Synthetic host tests do not
 > prove QNX execution or correct physical output on the vehicle.
 
@@ -12,7 +12,7 @@ first-visit workflow, pass/fail gates, integration tests and recovery.
 
 **Ready now: read-only vehicle evidence collection. Rendering is not deployment
 ready:** a cross-compiled QNX target binary is now present locally under `bin/`,
-but has not executed under QNX or on the vehicle. The development profile selects
+and the six mocks have passed under vehicle QNX; physical rendering remains untested. The development profile selects
 NvSS output **0**, displayable **60**, and context **900 containing [60]**.
 Output0 follows the offline Porsche448x448 boot-profile trace; active topology,
 priority, geometry and integrated HMI ownership still need validation. This is not an SD firmware
@@ -43,6 +43,10 @@ plus a bounded test driver. No iPhone connection or HMI takeover is attempted.
 The current build uses the isolated QNX 6.5/GCC 8.5 container on `ssh home`, under
 `~/dev/pcm4-qnx-toolchain`. From the project root on the Mac,
 `bash tools/build_pcm4_home.sh` rebuilds and retrieves the driver and reports.
+
+Routine `ports.sh` and collection/preflight port checks probe only the four
+auxiliary candidates: 6000,7001,7100,6200. For full PF/config, interface,
+socket and process descriptor diagnostics, run `sh ports.sh ports-full`.
 The target is ARM32 little-endian EABI5, base PCS softfp, dynamically linked to
 `libc.so.3`. Static checks against the supplied MU1476 libc pass; runtime and
 symbol-version compatibility have not been proved. The binary is ignored by
@@ -75,3 +79,9 @@ handover belongs to the separate integration track.
 `bin/`, `media/` and `results/` contents are ignored. Keep this folder together
 when transferring it. Canonical renderer source lives in `../native/`; update
 this snapshot whenever those files change.
+
+The enabled GEM collector also runs `performance.sh`: five read-only process CPU
+snapshots spaced two seconds apart, monotonic timing and thread snapshots. It
+adds no background monitor. GPU usage is explicitly unavailable without a verified
+vendor counter. Decode-call wall timing is recorded separately in the runtime log.
+Analyze returned samples with `tools/analyze_pcm4_performance.py` on the host.

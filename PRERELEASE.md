@@ -1,5 +1,39 @@
 # Prerelease preparation: v0.1.0-alpha.1
 
+## Latest candidate: r11-hybrid-db-test (2026-11-02)
+
+The latest local SD bundle is `pcm4-gem-r11-hybrid-db-test-sd.zip`.
+This GitHub update publishes source, tests and documentation, not a binary
+release or tag. Firmware, backups, vehicle logs and OEM-derived binary bundles
+remain local.
+
+- Stage5 baseline/recovery payloads remain unchanged.
+- Stage6 JAVA DB TEST can coexist with enabled Stage5 rendering. It replaces
+  only the addon JAR; restart PCM to load it. Stage6 ENABLE AUTO accepts that
+  exact hybrid combination. See [the test workflow](stage6/HYBRID_TEST.md).
+- Full Stage6 adds database-backed cluster preferences and safe-area calibration;
+  native replacement still requires renderer quiescence. See
+  [Stage6](stage6/README.md) and [safe-area settings](stage6/SAFE_AREA.md).
+- Stage7 adds a construction test followed by a CAR settings subpage, using
+  the Stage6 full hook. See [Stage7](stage7/README.md).
+- r11 compiled binaries are unchanged from r10. Stage6/7 and configurable geometry
+  remain pending vehicle validation; earlier owner-reported Stage5 success does
+  not validate those additions.
+
+The following inventory is historical and describes earlier candidates.
+
+## Historical r7 preparation
+
+Latest candidate is **r7**, including the deferred control-request worker,
+hook crash fixes, six Stage0 mock executables, and Stage0–5 GEM actions with
+backup/export/restore. Use `pcm4-gem-r7-sd.zip` (private),
+`pcm4-mu1476-integration-r7.zip` (private), and
+`pcm4-mu1476-controlled-test-r7.zip`. Build and validation evidence is recorded
+in `private/releases/r7-validation.json` and `SHA256SUMS-r7.txt`.
+See `integration/CONTROL_REQUESTS.md` and `integration/BACKUP_RESTORE.md`.
+Restore any installed older candidate using its matching backup before r7.
+The older ZIPs and records below are historical; all live review gates remain locked.
+
 **Use at your own risk. This software has not been tested on a real car.**
 This is an experimental MU1476 test candidate, provided without warranty.
 Host tests and static checks do not establish vehicle compatibility, safe
@@ -11,6 +45,21 @@ or tag has been published. Existing r1/r2/r3 integration ZIPs are superseded.
 ## ZIP inventory
 
 The local files are under ignored `private/releases/`:
+
+Additional private GEM candidate: `pcm4-gem-reference-sd.zip`, a runtime-only
+SD1 tree for an already-installed M.I.B. launcher. It contains the supplied AIO
+runtime tools plus both test kits and the original stage menu. Keep it private;
+Stage2/install/enable are locked pending Stage0/1 review. See `gem/README.md`.
+It contains no firmware-update metadata and does not install the launcher.
+
+Stage5 adds `pcm4-gem-stage5-sd.zip` (private runtime SD tree),
+`pcm4-mu1476-integration-r5.zip` (private updated hook/supervisor), and
+`pcm4-mu1476-controlled-test-stage5.zip` (refreshed original test kit).
+The r5 candidate supersedes r4 for new installations; installed r4 must be
+restored with its matching package/backup before installing r5. Both the graphics
+and Stage5 review gates remain locked in the supplied SD ZIP. These newer hashes
+are recorded separately in `stage5-validation.json` and
+`SHA256SUMS-stage5-private.txt`; older prerelease manifests remain historical.
 
 | ZIP | Purpose | Contents | Release handling |
 | --- | --- | --- | --- |

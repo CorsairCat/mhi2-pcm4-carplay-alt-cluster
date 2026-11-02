@@ -23,7 +23,7 @@ int pcm4_crypto_begin(struct pcm4_crypto *c,const struct pcm4_crypto_api *api,
 int pcm4_crypto_decrypt(void *opaque,void *data,size_t length)
 {
     struct pcm4_crypto *c=opaque;
-    if (!c || !c->initialized || !data || !length || length>512000) return -1;
+    if (!c || !c->initialized || !data || !length || length>8u*1024u*1024u) return -1;
     if (c->api.update(c->state.bytes,data,length,data)) {
         pcm4_crypto_end(c); return -1;
     }

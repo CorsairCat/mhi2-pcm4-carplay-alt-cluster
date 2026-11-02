@@ -88,7 +88,7 @@ int pcm4_display_decode(struct pcm4_display *d, const void *data, size_t size,
                         uint64_t timestamp)
 {
     struct pcm4_nv_input in;
-    if (!d || !d->handle || !data || !size || size > 512000) return -1;
+    if (!d || !d->handle || !data || !size || size > 2u*1024u*1024u+4096u) return -1;
     memset(&in, 0, sizeof(in));
     in.data = data;
     in.length = (uint32_t)size;

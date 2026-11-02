@@ -47,3 +47,13 @@ third-party notices when redistributing code.
 This project is independent of, and not endorsed by, the vehicle, phone or
 platform vendors. Experimental software: use at your own risk; it has not been
 tested on a real car and is provided without warranty under the GPL terms.
+
+## Reused Audi control and resynchronization core
+
+`native/audi_alt111/alt111.h`, `alt111_control.c`, `alt111_resync.c` and `alt111_video.c`
+are copied unchanged from aberbic's GPLv3 Audi MHI2 project, commit
+`d5b51417185fa0afefe726fa2df82815693723fd`, under
+`carplay/src/native/alt111/`. Upstream attribution and GPLv3 apply. The Porsche
+threading/CF adapter, Screen forwarding, bounded RAM diagnostics, target identity
+guards and display configuration remain project-specific. See
+`native/audi_alt111/UPSTREAM.md` for provenance and checksums.

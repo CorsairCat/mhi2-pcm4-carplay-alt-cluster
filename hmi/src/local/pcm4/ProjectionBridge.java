@@ -2,6 +2,7 @@ package local.pcm4;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import de.audi.atip.hmi.view.IDisplayManager;
 import de.audi.atip.hmi.view.IDisplayListener;
 import org.dsi.ifc.displaymanagement.DisplayContext;
@@ -17,6 +18,7 @@ public final class ProjectionBridge implements Runnable {
     private static final int CONTEXT = contextProperty();
     private static final File MARKER = new File(System.getProperty(
         "pcm4.cluster.marker", "/tmp/pcm4-cluster-ready"));
+    private static final File NEXT_MARKER = new File(MARKER.getPath()+".next");
     private static final File DISABLE = new File(System.getProperty(
         "pcm4.cluster.disable", "/tmp/pcm4-cluster-disable"));
     private static final IDisplayListener PROJECTION_LISTENER = new IDisplayListener() {
@@ -30,6 +32,24 @@ public final class ProjectionBridge implements Runnable {
     private static volatile boolean ready;
     private static Thread worker;
     private static volatile boolean stopped;
+    private static long lastHealth;
+    private static String lastFailure = "none";
+    private static void health(Request request, int current, String phase) {
+        FileOutputStream stream = null;
+        try {
+            long now = System.currentTimeMillis();
+            File file = new File(System.getProperty("pcm4.cluster.health", "/tmp/pcm4-hmi-health.txt"));
+            String value = "PCM4HEALTH1\nwall_ms="+now+"\nphase="+phase+
+                "\nrequested_raw="+(request==null?-1:request.raw)+
+                "\nrequested_mapped="+(request==null?-1:request.mapped)+
+                "\ncurrent="+current+"\nready="+ready+"\nstopped="+stopped+
+                "\nprimary_stamp="+MARKER.lastModified()+"\nnext_stamp="+NEXT_MARKER.lastModified()+
+                "\ndisabled="+DISABLE.exists()+"\nlast_failure="+lastFailure+"\nEND1\n";
+            stream = new FileOutputStream(file, false);
+            stream.write(value.getBytes("US-ASCII"));
+        } catch (Throwable ignored) { }
+        finally { if(stream!=null)try{stream.close();}catch(Throwable ignored){} }
+    }
 
     private static final class Request {
         final IDisplayManager manager;
@@ -40,6 +60,17 @@ public final class ProjectionBridge implements Runnable {
         }
     }
     private ProjectionBridge() { }
+    // Called only by our watchdog, never by the intercepted OEM switch path.
+    private static void trace(String event) {
+        FileOutputStream stream = null;
+        try {
+            File log = new File(System.getProperty("pcm4.cluster.trace", "/tmp/pcm4-hmi.log"));
+            if (log.length() >= 65536) return;
+            stream = new FileOutputStream(log, true);
+            stream.write((System.currentTimeMillis()+" "+event+"\n").getBytes("US-ASCII"));
+        } catch (Throwable ignored) { }
+        finally { if (stream != null) try { stream.close(); } catch (Throwable ignored) { } }
+    }
     private static int contextProperty() {
         try {
             int context = Integer.parseInt(System.getProperty("pcm4.cluster.context", "-1"));
@@ -87,11 +118,16 @@ public final class ProjectionBridge implements Runnable {
     }
     private static boolean freshMarker() {
         if (DISABLE.exists()) return false;
-        long stamp = MARKER.lastModified(), now = System.currentTimeMillis();
+        // Native shmem cannot rename: one slot stays complete while the other
+        // is replaced. Recheck the first if publication crossed our two reads.
+        return validMarker(MARKER) || validMarker(NEXT_MARKER) || validMarker(MARKER);
+    }
+    private static boolean validMarker(File marker) {
+        long stamp = marker.lastModified(), now = System.currentTimeMillis();
         if (stamp <= 0 || now < stamp || now - stamp >= TTL) return false;
         FileInputStream stream = null;
         try {
-            stream = new FileInputStream(MARKER);
+            stream = new FileInputStream(marker);
             byte[] bytes = new byte[96];
             int count = 0, n;
             while (count < bytes.length && (n = stream.read(bytes, count, bytes.length-count)) > 0) count += n;
@@ -114,35 +150,55 @@ public final class ProjectionBridge implements Runnable {
     }
     private static void reconcile() {
         Request request = latest;
+        long now = System.currentTimeMillis();
+        boolean report = now < lastHealth || now-lastHealth >= 1000;
+        if (report) { lastHealth=now; health(request,-1,"waiting-manager-lock"); }
         if (request == null) return;
         // Same monitor as the stock synchronized switchContext method. Re-read
         // the request under it so a newer stock page cannot be overwritten.
         synchronized (request.manager) {
             if (request != latest) return;
+            if (report) health(request,-1,"reading-context");
             int current = request.manager.getCurrentContextID(TERMINAL);
+            if (report) health(request,current,"observed");
             boolean take = ready && navigation(request.mapped);
-            if (take && current == request.mapped) {
+            // Audi permits reacquisition from any eligible navigation page.
+            // Preserve Porsche raw/KDK replay and the newest page's listener.
+            if (take && navigation(current)) {
                 INTERNAL.set(new Integer(CONTEXT));
             } else if (!take && current == CONTEXT) {
                 INTERNAL.set(new Integer(-1));
             } else return;
             try {
                 // Re-enter using RAW context: Porsche applies KDK exactly once.
+                trace("switch requested terminal="+TERMINAL+" raw="+request.raw+" mapped="+request.mapped+" ready="+ready);
+                health(request,current,"switching-context");
                 request.manager.switchContext(request.raw, TERMINAL, request.listener);
+                health(request,current,"reading-switch-result");
+                int observed = request.manager.getCurrentContextID(TERMINAL);
+                trace("switch readback="+observed);
+                health(request,observed,"switch-complete");
             } finally { INTERNAL.set(null); }
         }
     }
     public void run() {
+        boolean previous = false;
+        trace("watchdog started context="+CONTEXT+" terminal="+TERMINAL);
         for (;;) {
             try {
                 ready = !stopped && freshMarker();
+                if (ready != previous) { trace("readiness="+ready); previous=ready; }
                 reconcile();
                 Thread.sleep(200);
             } catch (InterruptedException ignored) {
                 stopped = true; ready = false;
             } catch (Throwable ignored) {
-                stopped = true; ready = false;
-                try { Thread.sleep(200); } catch (InterruptedException stop) { stopped = true; }
+                lastFailure=ignored.getClass().getName();
+                trace("watchdog exception="+ignored.getClass().getName());
+                // Like Audi, retry bridge failures. Collision and explicit
+                // interruption still latch stopped; never clear that guard.
+                ready = false;
+                try { Thread.sleep(500); } catch (InterruptedException stop) { stopped = true; }
             }
         }
     }

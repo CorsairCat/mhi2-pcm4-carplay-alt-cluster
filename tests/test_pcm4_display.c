@@ -70,7 +70,7 @@ int main(void)
     assert(word(28) == 20 && word(32) == 30 && word(36) == 290 && word(40) == 330);
     assert(pcm4_display_open(&d, &api, &c) == -1); /* no double initialization */
     assert(pcm4_display_decode(&d, "test", 4, 123) == 0 && decoded == 1);
-    assert(pcm4_display_decode(&d, "test", 512001, 0) == -1 && decoded == 1);
+    assert(pcm4_display_decode(&d, "test", 2u*1024u*1024u+4097u, 0) == -1 && decoded == 1);
     assert(pcm4_display_decode(&d, NULL, 4, 0) == -1);
     assert(pcm4_display_decode(&d, "test", 0, 0) == -1);
     assert(pcm4_display_set_visible(&d, 1) == 0);
