@@ -39,6 +39,15 @@ are kept in ignored `private/` storage and are not published in this repository.
 The current local SD snapshot ZIP and its checksum are in
 `private/releases/current/`; extract its contents directly to the SD root.
 
+## Installation and development guides
+
+| Guide or upstream project | Use it for |
+| --- | --- |
+| [Install through M.I.B.](docs/INSTALL_WITH_MIB.md) | Prepare the runtime SD, choose an installer, restart, configure, collect logs and restore stock |
+| [Build and adapt to other cars](docs/BUILD_AND_PORT.md) | Set up native/Java builds, supply private firmware inputs, assemble packages and review firmware-specific porting changes |
+| [Porsche US POG11 MU1476 AIO firmware](https://github.com/harman-f/MHI2_US_POG11_K5186_1-MU1476-AIO) | Firmware background and that project's supported-train/install instructions |
+| [M.I.B. — More Incredible Bash](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) | Upstream SD launcher, GEM scripts and M.I.B. setup instructions |
+
 ## Target and scope
 
 | Item | Development baseline |
@@ -176,6 +185,7 @@ paths and feature claims are distinct from this Porsche port.
 | [fifthBro/mh2p-cluster](https://github.com/fifthBro/mh2p-cluster) | Related Porsche cluster projection and guidance work on a different platform |
 | [chefranov/mhi2-au37x-carplay](https://github.com/chefranov/mhi2-au37x-carplay) | Additional Audi MHI2 implementation reference |
 | [harman-f/MHI2_US_POG11_K5186_1-MU1476-AIO](https://github.com/harman-f/MHI2_US_POG11_K5186_1-MU1476-AIO) | Background for the supplied Porsche firmware reference |
+| [Mr-MIBonk/M.I.B._More-Incredible-Bash](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) | Runtime SD launcher and GEM script framework |
 
 The reviewed Audi receiver is pinned in the
 [session-hook analysis](docs/research/IPHONE_SESSION_HOOKS_MU1476.md) to

@@ -1,6 +1,8 @@
 # Documentation
 
-Current operation: [complete install, configuration and stock restore](../stage6/COMPLETE_INSTALL.md).
+Start with [installation through M.I.B.](INSTALL_WITH_MIB.md) or
+[building and porting to another car](BUILD_AND_PORT.md).
+The [complete installer reference](../stage6/COMPLETE_INSTALL.md) records current payload/recovery behavior.
 Choose **Install without PCM native UI** or **Install with PCM native UI**.
 
 [Safe-area configuration](../stage6/SAFE_AREA.md) covers next-connection profile changes.
