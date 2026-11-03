@@ -109,20 +109,20 @@ def main():
  manifest=SD/'SHA256SUMS-stage6-stage7'
  manifest.write_text(''.join(sha(p)+'  '+p.relative_to(SD).as_posix()+'\n' for p in sorted(SD.rglob('*')) if p.is_file() and p!=manifest))
  archives=[]
- p=ROOT/(SD.name+'.zip');zip_tree(SD,p);archives.append(p)
+ p=ROOT/'private/releases'/(SD.name+'.zip');zip_tree(SD,p);archives.append(p)
  override=BUILD/'pcm4-stage6-stage7-binary-override'
  override.mkdir()
  for stage in ['stage6','stage7']:shutil.copytree(project/stage,override/'pcm4-tests'/stage)
  shutil.copy2(SD/'README-STAGE6-STAGE7.md',override/'README.md')
- p=ROOT/'pcm4-stage6-stage7-binary-override.zip';zip_tree(override,p);archives.append(p)
+ p=ROOT/'private/releases/pcm4-stage6-stage7-binary-override.zip';zip_tree(override,p);archives.append(p)
  source=BUILD/'pcm4-stage6-stage7-source';source.mkdir()
  for folder in ['stage6','stage7','native','hmi']:
   shutil.copytree(ROOT/folder,source/folder,ignore=shutil.ignore_patterns('__pycache__','*.jar','*.class'))
  for p in (ROOT/'tests').glob('test_pcm4_hook.c'):
   (source/'tests').mkdir(exist_ok=True);shutil.copy2(p,source/'tests'/p.name)
- p=ROOT/'pcm4-stage6-stage7-source.zip';zip_tree(source,p);archives.append(p)
+ p=ROOT/'private/releases/pcm4-stage6-stage7-source.zip';zip_tree(source,p);archives.append(p)
  report['archives']={p.name:sha(p) for p in archives}
- (ROOT/'SHA256SUMS-stage6-stage7.txt').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in archives))
+ (ROOT/'private/releases/SHA256SUMS-stage6-stage7.txt').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in archives))
  (BUILD/'package-verification.json').write_text(json.dumps(report,indent=2)+'\n')
  print(json.dumps(report,indent=2))
 

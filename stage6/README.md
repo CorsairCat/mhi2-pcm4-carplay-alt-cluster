@@ -1,3 +1,6 @@
+> Current SD workflow: [Install with or without PCM native UI](../stage6/COMPLETE_INSTALL.md).
+> The staged instructions below document the earlier development workflow.
+
 # Stage6: native persistence and cluster preferences
 
 Stage6 adds a database test and a full database-backed override candidate.

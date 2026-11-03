@@ -26,7 +26,7 @@ public class Widget {
  protected void requestDDSFocus(Widget target,int p){focus=target;}protected void dropDDSFocus(Widget target){if(focus==target)focus=null;}
 }''',
 'com/elektrobit/hmi/widgets/core/ScreenWidget.java': 'public class ScreenWidget extends Widget implements de.audi.atip.hmi.view.Screen {public ScreenWidget(){super();}}',
-'com/elektrobit/hmi/widgets/core/Label.java': 'public class Label extends Widget {String text;public Label(int x,int y,int w,int h){super(x,y,w,h);}public void setText(String s){text=s;}public String getText(){return text;}public void setYBaseline(int n){}}',
+'com/elektrobit/hmi/widgets/core/Label.java': 'public class Label extends Widget {String text="";public Label(int x,int y,int w,int h){super(x,y,w,h);}public void setText(String s){if(text!=s && renderer==null)throw new NullPointerException("OEM Label.setText requires renderer");text=s;}public String getText(){return text;}public void setYBaseline(int n){}}',
 'com/elektrobit/hmi/widgets/core/Button.java': 'public class Button extends Widget {public Button(int x,int y,int w,int h){super(x,y,w,h);}public void setLongPressTime(int n){}public void fireEvent(){}}',
 'com/elektrobit/hmi/widgets/core/ListMenu.java': 'public class ListMenu extends Widget {public ListMenu(int x,int y,int w,int h){super(x,y,w,h);}public void setElementsPerPage(int n){}public void setRestoreFocusOnReEntry(boolean b){}public boolean looseFocus(){if(focus==this)focus=null;return true;}public void resetScrollPos(){}}',
 'com/elektrobit/hmi/widgets/core/renderer/WidgetRenderer.java': 'public class WidgetRenderer {}',

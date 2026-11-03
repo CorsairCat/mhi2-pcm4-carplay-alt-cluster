@@ -126,7 +126,13 @@ public final class Stage6Settings implements Runnable {
         }
         void boot() throws Exception {
             int value=store.getInt(NS,PROFILE_KEY,MISSING);
-            if(value==MISSING){loaded=false;return;}
+            if(value==MISSING){
+                loaded=false;
+                // Explicit complete-install flag authorizes initialization on the
+                // live OEM storage service at next boot; never another JVM.
+                if(full && new File(base+"initialize-settings").isFile())save(legacy());
+                return;
+            }
             if((value&~511)!=TAG || !valid(value&511))throw new IOException("profile key occupied or malformed");
             profile=value&511;loaded=true;if(full)publish();
         }

@@ -70,6 +70,26 @@ public final class BridgeTest {
             });
         manager[0].switchContext(5,1,listener);
         require(current == 72, "no takeover without heartbeat");
+        java.lang.reflect.Method valid=ProjectionBridge.class.getDeclaredMethod("validMarker",new Class[]{File.class});
+        valid.setAccessible(true);
+        final File recordFile=ready;
+        File noMetadata=new File(ready.getPath()) { public long lastModified(){return 0;} };
+        marker(recordFile,"PCM4READY2\n123\n"+System.currentTimeMillis()+"\nEND1\n");
+        require(((Boolean)valid.invoke(null,new Object[]{noMetadata})).booleanValue(),"embedded heartbeat works with zero metadata");
+        await(900,"takeover using READY2");
+        marker(recordFile,"PCM4");
+        Thread.sleep(650);require(current==900,"partial rewrite retains last complete heartbeat");
+        await(72,"partial record cannot extend heartbeat deadline");
+        marker(recordFile,"PCM4READY2\n123\n"+(System.currentTimeMillis()-5000)+"\nEND1\n");
+        require(!((Boolean)valid.invoke(null,new Object[]{ready})).booleanValue(),"fresh metadata cannot revive stale embedded timestamp");
+        marker(recordFile,"PCM4READY2\n123\n"+(System.currentTimeMillis()+60000)+"\nEND1\n");
+        require(!((Boolean)valid.invoke(null,new Object[]{noMetadata})).booleanValue(),"future heartbeat rejected");
+        marker(recordFile,"PCM4READY2\n123\n"+System.currentTimeMillis()+"\nEND1\nextra");
+        require(!((Boolean)valid.invoke(null,new Object[]{noMetadata})).booleanValue(),"trailing data rejected");
+        marker(recordFile,"PCM4READY2\n123\n"+System.currentTimeMillis()+"\nEND1\n");
+        await(900,"reacquire using READY2");
+        try(FileOutputStream stream=new FileOutputStream(disable)){stream.write(1);}
+        await(72,"explicit disable bypasses cached heartbeat");require(disable.delete(),"remove disable");
         marker(ready,"PCM4READY1\n1\n1\n"); await(900,"automatic takeover");
         require(lastRaw == 5 && observed == listener, "raw request/listener preserved");
         marker(ready,"PCM4READY1\n1\n1\ntrailing"); await(72,"invalid marker restores");
@@ -104,7 +124,18 @@ public final class BridgeTest {
         marker(ready,"PCM4READY1\n1\n3\n"); await(900,"reacquire before expiry");
         // A blocked manager cannot be repaired by retrying an exception. Keep
         // evidence of whether the worker reached the call or waits for its lock.
+        // Enter while the watchdog sleeps, then make its health report due.
+        // Otherwise it can block on this monitor on a non-reporting iteration,
+        // leaving the previous observed phase indefinitely (test scheduling).
+        java.lang.reflect.Field workerField=ProjectionBridge.class.getDeclaredField("worker");
+        workerField.setAccessible(true);
+        Thread watchdog=(Thread)workerField.get(null);
+        long sleepUntil=System.currentTimeMillis()+2000;
+        while(watchdog.getState()!=Thread.State.TIMED_WAITING && System.currentTimeMillis()<sleepUntil)Thread.sleep(1);
+        require(watchdog.getState()==Thread.State.TIMED_WAITING,"watchdog sleeping before monitor test");
         synchronized(manager[0]) {
+            java.lang.reflect.Field reportField=ProjectionBridge.class.getDeclaredField("lastHealth");
+            reportField.setAccessible(true);reportField.setLong(null,0);
             Thread.sleep(1250);
             require(health(directory).indexOf("phase=waiting-manager-lock\n")>=0,"identify blocked manager monitor");
             holdReads=true;readBlocked=false;

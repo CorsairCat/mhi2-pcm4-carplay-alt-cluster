@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only MU1476 RGI feasibility audit. No vehicle access or binary mutation.
 Consumes extracted firmware and J9 inspection reports; records static evidence,
-not runtime support. See PCM4_RGI_FEASIBILITY_20261101.md.
+not runtime support. See docs/research/PCM4_RGI_FEASIBILITY_20261101.md.
 """
 import hashlib
 import json

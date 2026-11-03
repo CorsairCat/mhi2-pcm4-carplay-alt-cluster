@@ -1,3 +1,6 @@
+> Current SD workflow: [Install with or without PCM native UI](stage6/COMPLETE_INSTALL.md).
+> The staged instructions below document the earlier development workflow.
+
 # Prerelease preparation: v0.1.0-alpha.1
 
 ## Latest candidate: r11-hybrid-db-test (2026-11-02)

@@ -130,8 +130,11 @@ public final class Stage7Page {
             super(0,0,478,120);this.panel=panel;this.index=index;
             setWidgetName("pcm4-stage7-row-"+index);setLongPressTime(0);
             setRenderer(new GroupButtonRenderer(this));
-            text=new Label(0,0,438,48);text.setText(label);text.setYBaseline(39);
+            // OEM Label.setText calls renderer.update immediately, even before
+            // screen initialization. Install the renderer/fonts before text.
+            text=new Label(0,0,438,48);
             LabelRenderer renderer=new LabelRenderer(text);renderer.setFonts(FontFactory.getFonts(1));text.setRenderer(renderer);
+            text.setText(label);text.setYBaseline(39);
             add(text);
         }
         public void fireEvent() {

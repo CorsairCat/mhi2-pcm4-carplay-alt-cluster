@@ -1,3 +1,6 @@
+> Current SD workflow: [Install with or without PCM native UI](../stage6/COMPLETE_INSTALL.md).
+> The staged instructions below document the earlier development workflow.
+
 Current live speed-limit, ETA and turn-card placement actions: see PCM4_CLUSTER_OPTIONS_20261101.md.
 
 Current cluster content selector: see PCM4_CLUSTER_VIEW_20261101.md in the release. GEM PCM4_Cluster_View offers combined, map only and instruction card only, persisted with live showUI/keyframe after the matched binary upgrade.

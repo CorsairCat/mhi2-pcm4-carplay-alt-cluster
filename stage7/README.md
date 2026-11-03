@@ -1,3 +1,6 @@
+> Current SD workflow: [Install with or without PCM native UI](../stage6/COMPLETE_INSTALL.md).
+> The staged instructions below document the earlier development workflow.
+
 # Stage7: a CarPlay settings subpage in CAR settings
 
 Stage7 builds on Stage6. It adds Java UI overrides only; the full display hook is

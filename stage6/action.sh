@@ -35,6 +35,15 @@ stage7_payload() {
     "$verify" "$base/stage7/$name" "$expected" || fail 'Stage7 payload differs'
 }
 verify_current() {
+    if [ -f "$app/complete-install" ]; then
+        complete_mode=$(cat "$app/complete-install")
+        case "$complete_mode" in stage6|stage7) ;; *) fail 'Invalid complete-install receipt';;esac
+        while IFS='|' read -r name target mode expected original; do
+            "$verify" "$base/$complete_mode/full/$name" "$expected" || fail "Complete payload differs: $name"
+            "$verify" "$prefix$target" "$expected" || fail "Installed complete dependency differs: $name"
+        done < "$base/$complete_mode/full/manifest"
+        return
+    fi
     payload
     while IFS='|' read -r name target mode expected original; do
         "$verify" "$base/integration/$name" "$expected" || fail "Stage5 recovery payload differs: $name"
@@ -137,6 +146,10 @@ request() {
     fail 'Database request timed out; no success assumed. Check Stage6 health/status before retrying.'
 }
 case "${1-}" in
+  stage6-collect)
+    exec /bin/sh "$base/controlled/collect.sh" "$base/logs/complete-$("$base/pcm4tools.exe" stamp)-$$-collection" ;;
+  stage6-install-all|stage7-install-all|stage6-revert-stock|stage7-revert-stock|stage6-stop-all)
+    exec /bin/sh "$here/complete.sh" "$1" ;;
   stage6-safe-status|stage6-safe-default|stage6-safe-tall|stage6-safe-custom)
     exec /bin/sh "$here/safe-area/action.sh" "$1" ;;
   stage6-status|stage7-status)

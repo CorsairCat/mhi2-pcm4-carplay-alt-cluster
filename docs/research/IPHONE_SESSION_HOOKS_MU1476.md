@@ -184,5 +184,5 @@ The offline integration candidate now implements guarded session hooks, a
 separate renderer and readiness publisher, context900=[60] declaration, Java
 handover, and private packaging/rollback. See
 [the current implementation and validation record](PCM4_MU1476_DISPLAY_PORT.md)
-and [the test procedure](integration/README.md). These implementations do not
+and [the test procedure](../../integration/README.md). These implementations do not
 convert conditional firmware findings into vehicle runtime proof.

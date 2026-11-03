@@ -56,19 +56,19 @@ def main():
     manifest=OUT/'SHA256SUMS-safe-area'
     manifest.write_text(''.join(sha(p)+'  '+p.relative_to(OUT).as_posix()+'\n' for p in sorted(OUT.rglob('*')) if p.is_file() and p!=manifest))
     archives=[]
-    targets=[(OUT,ROOT/(OUT.name+'.zip'))]
+    targets=[(OUT,ROOT/'private/releases'/(OUT.name+'.zip'))]
     source=BUILD/('pcm4-'+revision+'-source');source.mkdir()
     for name in ['native','stage6','stage7']:
         shutil.copytree(ROOT/name,source/name,ignore=shutil.ignore_patterns('__pycache__','*.jar','*.class'))
     (source/'tests').mkdir();shutil.copy2(ROOT/'tests/test_pcm4_hook.c',source/'tests/test_pcm4_hook.c')
-    targets.append((source,ROOT/('pcm4-'+revision+'-source.zip')))
+    targets.append((source,ROOT/'private/releases'/('pcm4-'+revision+'-source.zip')))
     for folder,path in targets:
         with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as z:
             for p in sorted(folder.rglob('*')):
                 if p.is_file():z.write(p,folder.name+'/'+p.relative_to(folder).as_posix())
         with zipfile.ZipFile(path) as z:assert z.testzip() is None
         archives.append(path)
-    (ROOT/('SHA256SUMS-'+revision+'.txt')).write_text(''.join(sha(p)+'  '+p.name+'\n' for p in archives))
+    (ROOT/'private/releases'/('SHA256SUMS-'+revision+'.txt')).write_text(''.join(sha(p)+'  '+p.name+'\n' for p in archives))
     report={'revision':revision,'stage5_preserved':True,'previous_files_preserved':unchanged,
             'launcher_previous_prefix_preserved':True,'new_actions':4,'hook_sha256':sha(stage/'libpcm4-carplay-stage6.so'),
             'vehicle_tested':False,'sd_card_updated':False,'archives':{p.name:sha(p) for p in archives}}

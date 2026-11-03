@@ -46,10 +46,14 @@ static int emit(void *opaque, const void *data, size_t length, uint64_t timestam
     }
     if (rc) { pcm4_trace("decode-failed",rc,length); return -1; }
     if (p->publish) {
-        if (p->accepted_frames==INT64_MAX ||
-            pcm4_display_set_visible(p->display,1) ||
-            p->publish(p->publisher,p->stream.generation,p->accepted_frames+1)) return -1;
-        p->accepted_frames++;p->last_frame_ms=p->last_heartbeat_ms=p->now_ms;
+        if (p->accepted_frames==INT64_MAX || pcm4_display_set_visible(p->display,1)) return -1;
+        /* Publish first picture immediately; further decoded pictures only renew
+         * the heartbeat when 500 ms has elapsed, like the quiet receive loop. */
+        if (!p->ready_published || p->now_ms-p->last_heartbeat_ms>=500) {
+            if(p->publish(p->publisher,p->stream.generation,p->accepted_frames+1))return -1;
+            p->last_heartbeat_ms=p->now_ms;
+        }
+        p->accepted_frames++;p->last_frame_ms=p->now_ms;
         p->ready_published=1;p->idle_reported=0;return 0;
     }
     return pcm4_handover_frame(&p->handover, p->now_ms);

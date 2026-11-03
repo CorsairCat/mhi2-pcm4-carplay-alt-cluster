@@ -1,5 +1,3 @@
-Current supervision candidate: **r8-menu20-shell-fixes**. See [shell supervision and upgrade](PCM4_SHELL_SUPERVISION_20261101.md). Native supervision is no longer used; vehicle validation remains pending.
-
 # Porsche PCM4 CarPlay Cluster Projection
 
 > **Experimental prerelease — use at your own risk. The latest Stage6/7 changes
@@ -16,20 +14,30 @@ related projects to Porsche-specific firmware, graphics routing and HMI logic.
 It uses wired CarPlay and the existing navigation display connection. It requests
 an additional presentation from the phone rather than mirroring the center screen.
 
-**Latest owner test candidate: r11-hybrid-db-test.** The owner reported working
-cluster video and Stage5 automatic operation on the development vehicle. This
-is limited vehicle evidence, not broad compatibility or reliability validation.
-Stage6 database persistence, Stage7 CAR settings integration and configurable
-safe-area changes remain pending vehicle tests. Native code cross-compiles for
-QNX ARM; host tests, desktop Java verification, static firmware import checks
-and isolated installer/rollback tests provide offline validation only.
+**Current owner test candidate: r13, with two installation choices.**
 
-Start with the [Stage6 test alongside Stage5 rendering](stage6/HYBRID_TEST.md),
-then the [full Stage6 database override](stage6/README.md) and
-[Stage7 CAR settings page](stage7/README.md). The r11 update changes installer
-logic and guides; compiled binaries are unchanged from r10. Stage5 recovery
-payloads are preserved. Generated SD bundles and OEM-derived Java binaries stay
-local and are not included in the source repository.
+- **Install without PCM native UI** installs the complete cluster override,
+  persistent preferences, renderer and shell supervisor.
+- **Install with PCM native UI** installs the same override and adds a CarPlay
+  settings page under the PCM CAR settings.
+
+Both install actions enable automatic startup. Read the
+[complete install and stock restore instructions](stage6/COMPLETE_INSTALL.md).
+Internal `stage6/` and `stage7/` names remain for compatibility with installed
+scripts and older recovery exports; the GEM uses the descriptive names above.
+
+The owner verified cluster video, automatic operation and database persistence
+on the development vehicle. The returned run still lost the override while
+native frame processing continued. The current candidate replaces per-frame
+marker recreation with one heartbeat file updated about every 500 ms and adds a
+Java timestamp fallback. It also corrects settings-page widget initialization.
+These fixes pass offline checks but still need a vehicle retest. The actual PCM
+J9 probe has not successfully started in the generic QNX QEMU guest.
+
+Generated SD packages, firmware, OEM-derived Java binaries and vehicle evidence
+are kept in ignored `private/` storage and are not published in this repository.
+The current local SD snapshot ZIP and its checksum are in
+`private/releases/current/`; extract its contents directly to the SD root.
 
 ## Target and scope
 
@@ -40,7 +48,7 @@ local and are not included in the source repository.
 | Inspected development reference | `MHI2_US_POG11_K5186_1`, MU1476, supplied AIO reference |
 | Intended test baseline | MU1476; installed component identities must match the inspected reference |
 | Connection | Wired CarPlay |
-| Candidate video profile | 448×448, up to30fps; default safe area300×300 at(74,74), physical metadata121×121mm |
+| Candidate video profile | 448×448, up to30fps; fresh-install safe area240×360 at(104,44), physical metadata121×121mm |
 | Candidate graphics/HMI route | NvSS output0, logical displayable60, terminal1, context900=[60] |
 
 Output0 follows a conditional offline boot/driver trace. Displayable60 and
@@ -82,38 +90,31 @@ and map displayables. Other-page requests pass through.
 
 ## Start here
 
-See [PRERELEASE.md](PRERELEASE.md) for the test ZIP inventory, release scope and
-the distinction between public test assets and the private integration package.
+Use the [complete install guide](stage6/COMPLETE_INSTALL.md) for the current
+combined install/enable actions and full project rollback. Both installation
+choices work from stock or a recognized previous project installation; neither
+requires running the older staged tests first. Restart PCM after a successful
+install or stock restore.
 
-Read the [on-car onboarding and test guide](controlled-test/ONBOARDING_TEST_GUIDE.md)
-for prerequisites, exact staged commands, pass/fail gates, evidence to return,
-and disable/restore steps. Begin with QNX mocks and stock evidence collection;
-installation and live graphics follow the documented target checks.
+The [documentation index](docs/README.md) separates current operation from
+historical firmware analysis. [PRERELEASE.md](PRERELEASE.md), the older
+[controlled test guide](controlled-test/ONBOARDING_TEST_GUIDE.md), and the
+[GEM stage guide](gem/README.md) retain the earlier development workflows for
+reference. They do not describe the current SD menu.
 
-For operation through the existing M.I.B. Green Engineering Menu, see the
-[GEM stage menu](gem/README.md). It supplies stage actions, private SD preparation,
-logs, Stop/Disable and Restore; its vehicle behavior is not yet validated.
-
-Optional [Stage5](integration/STAGE5_AUTOSTART.md) adds hook-launched renderer
-supervision after successful Stage4 tests. It is disabled by default. Removal
-requires restoring the two replaced stock application files using their backup.
-
-The [backup and restore guide](integration/BACKUP_RESTORE.md) covers explicit
-SD backups, self-contained recovery exports and Stage4/5 stop-and-restore.
-
-- [Requirements and research](PCM4_CARPLAY_CLUSTER_RESEARCH.md): owner baseline,
+- [Requirements and research](docs/research/PCM4_CARPLAY_CLUSTER_RESEARCH.md): owner baseline,
   scope, preferred features and source history.
-- [Audi versus Porsche comparison](AUDI_PCM4_METHOD_COMPARISON.md): architectural
+- [Audi versus Porsche comparison](docs/research/AUDI_PCM4_METHOD_COMPARISON.md): architectural
   references and why their existing installers are not interchangeable.
-- [MU1476 engineering record](PCM4_MU1476_DISPLAY_PORT.md): current implementation,
+- [MU1476 engineering record](docs/research/PCM4_MU1476_DISPLAY_PORT.md): current implementation,
   firmware findings, verification and remaining vehicle gates.
 - [Controlled test kit](controlled-test/README.md): Stage0–2 collection, synthetic
   tests and bounded pattern rendering.
 - [Integration procedure](integration/README.md): disabled installation, loading,
   enablement and guarded rollback.
-- [Session hooks](IPHONE_SESSION_HOOKS_MU1476.md),
-  [Java composition](JAVA_COMPOSITION_MU1476.md) and
-  [output/context trace](NVSS_OUTPUT_CONTEXT_TRACE_MU1476.md): supporting analysis.
+- [Session hooks](docs/research/IPHONE_SESSION_HOOKS_MU1476.md),
+  [Java composition](docs/research/JAVA_COMPOSITION_MU1476.md) and
+  [output/context trace](docs/research/NVSS_OUTPUT_CONTEXT_TRACE_MU1476.md): supporting analysis.
 
 Some research sections describe earlier states of the investigation. Use the
 implementation follow-ups and latest engineering record for current status.
@@ -127,11 +128,12 @@ implementation follow-ups and latest engineering record for current status.
 | `profiles/` | Canonical MU1476 development profile |
 | `controlled-test/` | Standalone test kit, evidence collector and onboarding guide |
 | `integration/` | Installer, explicit controls, rollback and operating instructions |
-| `stage6/` | Database preferences, Stage5 coexistence test, configurable safe area and overlay installer |
-| `stage7/` | CAR settings page construction test and Java UI integration |
+| `stage6/` | Complete install/restore, persistent preferences, GEM options and safe-area configuration |
+| `stage7/` | Optional PCM CAR settings page and Java UI integration |
 | `tests/` | Host fixtures and isolated integration tests |
 | `tools/` | Analysis, profile generation, build and packaging helpers |
-| `private/` | Ignored local firmware, derived artifacts, evidence and test ZIPs |
+| `docs/research/` | Dated engineering notes, firmware findings and Audi comparisons |
+| `private/` | Ignored local firmware, derived artifacts, evidence and packages; see below |
 
 Host-side checks and profile generation:
 
@@ -157,9 +159,9 @@ helpers, not a clean-checkout toolchain installer; see the engineering record
 and `hmi/README.md` for the setup and inputs.
 
 Generated private archives contain the compiled test components; source checkout
-alone does not include ignored binaries or firmware inputs. The integration
-candidate installs application files, not a new firmware-update bundle. It is
-disabled by default and does not automatically remount or restart services.
+alone does not include ignored binaries or firmware inputs. The current combined installer installs application files and enables automatic
+startup for the next PCM boot; it is not a firmware-update bundle. The earlier
+low-level integration installer remains available for development.
 
 ## References and acknowledgements
 
@@ -176,7 +178,7 @@ paths and feature claims are distinct from this Porsche port.
 | [harman-f/MHI2_US_POG11_K5186_1-MU1476-AIO](https://github.com/harman-f/MHI2_US_POG11_K5186_1-MU1476-AIO) | Background for the supplied Porsche firmware reference |
 
 The reviewed Audi receiver is pinned in the
-[session-hook analysis](IPHONE_SESSION_HOOKS_MU1476.md) to
+[session-hook analysis](docs/research/IPHONE_SESSION_HOOKS_MU1476.md) to
 [commit d5b51417185fa0afefe726fa2df82815693723fd](https://github.com/aberbic/Audi-MHI2-Virtual-Cockpit-Altscreen-CarPlay-AndroidAuto/blob/d5b51417185fa0afefe726fa2df82815693723fd/carplay/src/native/libaltscreen111_mu1438.c).
 That implementation captures the session master key through a caller-checked
 CBC hook; this port hooks the stock session-security setter directly and binds
@@ -196,3 +198,19 @@ Project code is licensed under the **GNU General Public License, version3 only
 contributors. See [NOTICE.md](NOTICE.md) for upstream references and attribution.
 Existing third-party notices and licenses remain applicable. This license does
 not grant rights to Porsche/Harman/Apple/QNX firmware, libraries or OEM classes.
+
+## Local workspace storage
+
+| Path (ignored by Git) | Contents |
+| --- | --- |
+| `private/releases/current/` | Current SD snapshot ZIP and checksum |
+| `private/releases/` | Build candidates and release staging trees |
+| `private/archive/root-bundles/` | Preserved older SD trees, ZIPs and validation reports |
+| `private/firmware/original-inputs/` | Original supplied firmware archives and patch tree |
+| `private/reference/layout/` | Owner photographs and generated safe-area drawings |
+| `private/analysis/` | Firmware extraction, offline probes and QNX/QEMU results |
+| `private/vehicle-diagnostics/` | Captured run evidence |
+| `private/backups/` | Preserved SD contents, logs and recovery copies |
+
+The cleanup move inventory is stored locally under `private/workspace-cleanup/`.
+The SD card and compiled payload behavior are unchanged by this reorganization.

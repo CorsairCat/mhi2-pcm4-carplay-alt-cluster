@@ -167,7 +167,7 @@ int main(int argc,char **argv)
          }
          if(receiver.accepted_frames!=last_frames){last_frames=receiver.accepted_frames;
              p.last_frame_ms=milliseconds(); /* Decode completion, not pre-decode receive time. */
-             p.last_heartbeat_ms=p.last_frame_ms;
+             /* Heartbeat time changes only on publication, not on every decode. */
              if(last_frames==1 || last_frames%100==0)pcm4_trace("frames-ready",generation,last_frames);}}
         if(pcm4_projection_tick(&p,milliseconds()) || !p.stream.emit)goto session_end;
         continue;

@@ -23,6 +23,13 @@ public final class Stage6SettingsTest {
         File root=new File(args[0]);check(root.mkdirs());String base=root.getPath()+"/",prefix=base+"ram-";
         final DB db=new DB();final Stage6Settings.Engine test=new Stage6Settings.Engine(db.store(),db.provider(),base,prefix,false);
         test.boot();check(db.writes==0&&db.flushes==0);
+        DB initial=new DB();
+        Stage6Settings.Engine firstBoot=new Stage6Settings.Engine(initial.store(),initial.provider(),base,base+"initial-",true);
+        firstBoot.boot();check(initial.writes==0);
+        File initialize=new File(base+"initialize-settings");check(initialize.createNewFile());
+        firstBoot.boot();check(initial.writes==1&&initial.flushes==1);
+        check((initial.memory.get(Stage6Settings.PROFILE_KEY).intValue()&Stage6Settings.OVERRIDE_ON)!=0);
+        firstBoot.boot();check(initial.writes==1);check(initialize.delete());
         int probe=Stage6Settings.PROBE_TAG|1234;
         check(test.command("probe-write",Integer.toString(probe)).startsWith("OK"));check(db.writes==1&&db.flushes==1);
         DB after=db.restart();new Stage6Settings.Engine(after.store(),after.provider(),base,prefix,false).command("probe-read",Integer.toString(probe));

@@ -8,10 +8,14 @@ public final class Stage7PageTest {
     static void check(boolean good){if(!good)throw new AssertionError();}
     static ScreenWidget stock() {
         ScreenWidget root=new ScreenWidget();ListMenu list=new ListMenu(319,50,481,360);list.setWidgetName("listMenu");root.add(list);
-        Label title=new Label(0,0,400,48);title.setWidgetName("screenTitleLabel");title.setText("Car settings");root.add(title);
+        Label title=new Label(0,0,400,48);title.setWidgetName("screenTitleLabel");
+        title.setRenderer(new com.elektrobit.hmi.widgets.core.renderer.LabelRenderer(title));
+        title.setText("Car settings");root.add(title);
         for(int i=0;i<4;i++){Button row=new Button(0,0,478,120);row.setWidgetName("stock-row-"+i);list.add(row);}return root;
     }
     public static void main(String[] args)throws Throwable {
+        try {new Label(0,0,1,1).setText("before renderer");throw new AssertionError("missing OEM renderer failure");}
+        catch(NullPointerException expected) { }
         ScreenWidget root=stock();ListMenu list=(ListMenu)Stage7Page.find(root,"listMenu");
         check(Stage7Page.decorate(root,"off\n")==root&&list.getChildren().size()==4);
         check(Stage7Page.decorate(root,"test\n")==root&&list.getChildren().size()==4&&root.getChildren().size()==2);

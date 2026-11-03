@@ -55,14 +55,14 @@ JVM `-D` options only after explicit enablement. Current runtime configuration i
   DSI call. A conflicting declaration leaves stock intact and disables takeover.
   The bridge remains disabled when the property is absent.
 - `pcm4.cluster.marker`: absolute renderer heartbeat path, default
-  `/tmp/pcm4-cluster-ready`. The required ASCII content is `PCM4READY1`, positive
-  decimal session generation and decoded-frame count, each followed by newline.
-  A marker older than three seconds, malformed content, a clock reversal, or
-  the disable file causes release. The separate native runtime now publishes
-  this protocol after accepted decoding. QNX shmem has no atomic rename: the
-  native publisher alternates the configured path and its `.next` sibling,
-  keeping a complete fresh slot readable while replacing the other. The bridge
-  validates either slot; failure, session end and termination withdraw both.
+  `/tmp/pcm4-cluster-ready`. New renderer builds publish `PCM4READY2`, the
+  renderer PID, wall-clock milliseconds, and `END1`, each followed by newline.
+  The single file is rewritten after first decode and approximately every 500 ms.
+  Java requires a fresh complete embedded heartbeat; it can read this even when
+  file modification metadata is unavailable. The last complete record covers
+  rewrite races only until its original three-second deadline. Legacy READY1
+  generation/frame records still require fresh file metadata and can use the
+  `.next` sibling for compatibility with the unchanged recovery payload.
 - `pcm4.cluster.disable`: override marker, default `/tmp/pcm4-cluster-disable`.
 
 The native renderer must publish readiness only after accepted decoding and must
@@ -81,3 +81,19 @@ class selection without initializing OEM HMI. Desktop JVM tests pass; actual J9
 loading, native declaration acknowledgement, warnings/page priority and map
 restoration remain vehicle checks. Stock
 guidance labels/arrows/speed limits are not modified by this bridge.
+
+Readiness heartbeat revision (2026-11-02): the renderer now rewrites one stable
+`/tmp/pcm4-cluster-ready` object after first decode and at most once per 500 ms.
+`PCM4READY2\n<pid>\n<CLOCK_REALTIME milliseconds>\nEND1\n` is bounded to 96 bytes.
+The Java bridge reads the contents even when `lastModified()` returns zero and
+accepts only a positive PID and an embedded timestamp younger than 3 seconds.
+Fresh metadata cannot revive stale content. A complete record is retained only
+until its embedded timestamp expires, covering truncate/write overlaps without
+extending a dead renderer's lease. Disable clears this cache immediately.
+Transient writer I/O failures are logged once per failure episode and retried;
+they do not terminate video. The old READY1 two-slot reader is retained for the
+unchanged Stage5 recovery payload. Renderer PID is diagnostic, not Java liveness
+proof. No separate heartbeat thread is created. Session release removes the
+primary and any legacy `.next` marker; Java may take up to 3 seconds to expire
+its last complete READY2 record. All times use the same PCM wall clock; future
+or expired timestamps are rejected. Vehicle/J9 validation remains required.

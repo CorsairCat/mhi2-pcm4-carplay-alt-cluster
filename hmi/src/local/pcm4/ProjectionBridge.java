@@ -33,6 +33,10 @@ public final class ProjectionBridge implements Runnable {
     private static Thread worker;
     private static volatile boolean stopped;
     private static long lastHealth;
+    // Only a fully parsed READY2 record can extend this deadline. Failed reads
+    // cannot renew it, including when a truncated file gets a fresh mtime.
+    private static long lastRecordStamp;
+    private static String readinessSource = "none";
     private static String lastFailure = "none";
     private static void health(Request request, int current, String phase) {
         FileOutputStream stream = null;
@@ -43,6 +47,7 @@ public final class ProjectionBridge implements Runnable {
                 "\nrequested_raw="+(request==null?-1:request.raw)+
                 "\nrequested_mapped="+(request==null?-1:request.mapped)+
                 "\ncurrent="+current+"\nready="+ready+"\nstopped="+stopped+
+                "\nreadiness_source="+readinessSource+"\nrecord_stamp="+lastRecordStamp+
                 "\nprimary_stamp="+MARKER.lastModified()+"\nnext_stamp="+NEXT_MARKER.lastModified()+
                 "\ndisabled="+DISABLE.exists()+"\nlast_failure="+lastFailure+"\nEND1\n";
             stream = new FileOutputStream(file, false);
@@ -117,14 +122,18 @@ public final class ProjectionBridge implements Runnable {
         return ready && navigation(mapped) ? CONTEXT : mapped;
     }
     private static boolean freshMarker() {
-        if (DISABLE.exists()) return false;
-        // Native shmem cannot rename: one slot stays complete while the other
-        // is replaced. Recheck the first if publication crossed our two reads.
-        return validMarker(MARKER) || validMarker(NEXT_MARKER) || validMarker(MARKER);
+        if (DISABLE.exists()) { lastRecordStamp=0; readinessSource="disabled"; return false; }
+        // READY1 remains readable for the unchanged Stage5 recovery payload.
+        if(validMarker(MARKER) || validMarker(NEXT_MARKER) || validMarker(MARKER))return true;
+        // A single-file truncate/rewrite can cross a read. Hold only until the
+        // last complete embedded timestamp expires; never refresh on failure.
+        if(freshStamp(lastRecordStamp,System.currentTimeMillis())) {
+            readinessSource="last-complete-record";return true;
+        }
+        readinessSource="none";return false;
     }
     private static boolean validMarker(File marker) {
         long stamp = marker.lastModified(), now = System.currentTimeMillis();
-        if (stamp <= 0 || now < stamp || now - stamp >= TTL) return false;
         FileInputStream stream = null;
         try {
             stream = new FileInputStream(marker);
@@ -133,15 +142,33 @@ public final class ProjectionBridge implements Runnable {
             while (count < bytes.length && (n = stream.read(bytes, count, bytes.length-count)) > 0) count += n;
             if (stream.read() != -1) return false;
             String value = new String(bytes, 0, count, "US-ASCII");
-            if (!value.startsWith("PCM4READY1\n") || !value.endsWith("\n")) return false;
+            if(value.startsWith("PCM4READY2\n")) {
+                int split=value.indexOf('\n',11),end=value.indexOf('\n',split+1);
+                if(split<0 || end<0 || !value.substring(end).equals("\nEND1\n"))return false;
+                String pid=value.substring(11,split),clock=value.substring(split+1,end);
+                if(!decimal(pid) || !decimal(clock) || Long.parseLong(pid)<=1)return false;
+                long embedded=Long.parseLong(clock);
+                // An embedded heartbeat must be fresh even if truncation or a
+                // failed write updated metadata. Mtime alone cannot renew it.
+                if(!freshStamp(embedded,now))return false;
+                lastRecordStamp=embedded;
+                readinessSource=freshStamp(stamp,now)?"metadata-and-record":"record-fallback";
+                return true;
+            }
+            if (!freshStamp(stamp,now) || !value.startsWith("PCM4READY1\n") || !value.endsWith("\n")) return false;
             int split = value.indexOf('\n', 11);
             if (split < 0 || split == value.length()-1) return false;
             String session = value.substring(11, split);
             String frames = value.substring(split+1, value.length()-1);
             if (!decimal(session) || !decimal(frames)) return false;
-            return Long.parseLong(session) > 0 && Long.parseLong(frames) > 0;
+            boolean valid=Long.parseLong(session)>0 && Long.parseLong(frames)>0;
+            if(valid)readinessSource="legacy-metadata";
+            return valid;
         } catch (Throwable ignored) { return false; }
         finally { if (stream != null) try { stream.close(); } catch (Throwable ignored) { } }
+    }
+    private static boolean freshStamp(long stamp,long now) {
+        return stamp>0 && now>=stamp && now-stamp<TTL;
     }
     private static boolean decimal(String text) {
         if (text.length() == 0 || text.length() > 19) return false;

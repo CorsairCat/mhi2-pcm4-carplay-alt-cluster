@@ -27,15 +27,26 @@ def await_marker(present):
     raise AssertionError(f'marker present should be {present}')
 
 def await_record(generation,frames):
-    expected=f'PCM4READY1\n{generation}\n{frames}\n'
     until=time.monotonic()+3
     while time.monotonic()<until:
-        for slot in [marker,Path(str(marker)+'.next')]:
-            try:
-                if slot.read_text()==expected and time.time()-slot.stat().st_mtime<1.5:return
-            except OSError:pass
+        try:
+            lines=marker.read_text().splitlines()
+            if (len(lines)==4 and lines[0]=='PCM4READY2' and lines[3]=='END1'
+                and int(lines[1])==p.pid and 0<=time.time()*1000-int(lines[2])<1500):
+                return
+        except (OSError,ValueError):pass
         time.sleep(.01)
-    raise AssertionError(f'fresh two-slot record missing: {generation}/{frames}')
+    raise AssertionError('fresh PID/timestamp heartbeat missing')
+
+def await_frames(generation,frames):
+    until=time.monotonic()+3
+    while time.monotonic()<until:
+        try:
+            health=Path('/tmp/pcm4-runtime-health.txt').read_text()
+            if f'generation={generation}\n' in health and f'decoded_frames={frames}\n' in health:return
+        except OSError:pass
+        time.sleep(.02)
+    raise AssertionError(f'decode count missing: {generation}/{frames}')
 
 p=subprocess.Popen([sys.argv[1], '--enable', str(Path(sys.argv[2]).resolve())])
 try:
@@ -52,15 +63,23 @@ try:
     with client:
         client.sendall(message(1,config)+message(0,idr))
         await_marker(True)
-        assert marker.read_text()=='PCM4READY1\n1\n1\n'
+        await_record(1,1)
         duplicate=subprocess.run([sys.argv[1], '--enable', str(Path(sys.argv[2]).resolve())],timeout=3)
         assert duplicate.returncode==1 and p.poll() is None
-        assert marker.read_text()=='PCM4READY1\n1\n1\n', 'Duplicate must not remove owner readiness'
+        await_record(1,1) # Duplicate must not remove owner readiness
+        first_stamp=int(marker.read_text().splitlines()[2])
+        first_inode=marker.stat().st_ino
+        for frame in range(15):
+            client.sendall(message(0,idr))
+            time.sleep(.1)
+        await_record(1,16)
+        assert int(marker.read_text().splitlines()[2])>=first_stamp+1000, 'continuous decoding must renew heartbeat'
+        assert marker.stat().st_ino==first_inode, 'heartbeat must retain object identity'
     await_marker(False)
     with socket.create_connection(('127.0.0.1',19820)) as client:
         client.sendall(message(1,config)+message(0,idr))
         await_marker(True)
-        assert marker.read_text()=='PCM4READY1\n2\n1\n'
+        await_record(2,1)
         # Exceed both the old1.5s idle cutoff and Java's3s marker TTL.
         # Keep the last picture visible with a live heartbeat and no fake frame.
         time.sleep(4.2);await_record(2,1)
@@ -77,10 +96,8 @@ try:
         client.sendall(payload[:3]);client.sendall(payload[3:11]);client.sendall(payload[11:])
         await_marker(True)
         client.sendall(au(b'\0\0\0\1\x41\xaa')+au(b'\0\0\0\1\x41\xaa'))
-        until=time.monotonic()+3
-        while marker.read_text()!='PCM4READY1\n3\n3\n' and time.monotonic()<until:
-            time.sleep(.01)
-        assert marker.read_text()=='PCM4READY1\n3\n3\n'
+        await_frames(3,3)
+        await_record(3,3)
     await_marker(False)
     with socket.create_connection(('127.0.0.1',19820)) as client:
         client.sendall(b'P4AU'+(2*1024*1024+4097).to_bytes(4,'little'))

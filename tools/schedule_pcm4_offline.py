@@ -12,12 +12,12 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPT = """Continue the PCM4 MU1476 offline display port in this workspace.
-Read PCM4_MU1476_DISPLAY_PORT.md, AUDI_PCM4_METHOD_COMPARISON.md and
-PCM4_CARPLAY_CLUSTER_RESEARCH.md first. The owner accepts upgrading to MU1476;
+Read docs/research/PCM4_MU1476_DISPLAY_PORT.md, docs/research/AUDI_PCM4_METHOD_COMPARISON.md and
+docs/research/PCM4_CARPLAY_CLUSTER_RESEARCH.md first. The owner accepts upgrading to MU1476;
 MU0809 is not a blocker. Wireless is out of scope. Prioritize resolving NVIDIA
 cluster output mapping and visibility, then Porsche Java HMI takeover and stock
 restoration. Continue useful implementation and static analysis, recording
-reproducible evidence and limitations in PCM4_MU1476_DISPLAY_PORT.md. Run relevant
+reproducible evidence and limitations in docs/research/PCM4_MU1476_DISPLAY_PORT.md. Run relevant
 checks. Never execute vendor firmware binaries, flash or connect to a car, publish
 private firmware, or commit/push. Keep derived artifacts under private/. Preserve
 existing changes. Make meaningful progress through the offline tasks; finish with

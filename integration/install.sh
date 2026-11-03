@@ -10,6 +10,7 @@ else
     [ -z "$prefix" ] || { echo 'Alternate root is a host-test option only.' >&2; exit 2; }
 fi
 verify=$base/pcm4-verify
+known_variants=
 fail() { echo "$*" >&2; exit 2; }
 hex() { [ "${#1}" = 64 ] && case "$1" in *[!0-9a-f]*) return 1 ;; *) return 0 ;; esac; }
 validate_manifest() {
@@ -108,11 +109,21 @@ quiet() {
         [ "$active" = 0 ] || fail 'Renderer/supervisor still running; stop or restart manually'
     fi
 }
+known_current() {
+    [ -n "$known_variants" ] || return 1
+    current_hash=$("$verify" "$prefix$target") || return 1
+    while IFS='|' read -r known_target known_hash extra; do
+        [ -z "$extra" ] && hex "$known_hash" || fail 'Invalid known-variant registry'
+        if [ "$known_target" = "$target" ] && [ "$known_hash" = "$current_hash" ]; then return 0; fi
+    done < "$known_variants"
+    return 1
+}
 check_current() {
     while IFS='|' read -r source target mode expected original; do
         if [ -e "$prefix$target" ]; then
             if ! "$verify" "$prefix$target" "$expected" 2>/dev/null; then
-                [ "$original" != NEW ] && "$verify" "$prefix$target" "$original" || fail "Unrecognized later edit: $target"
+                if [ "$original" != NEW ] && "$verify" "$prefix$target" "$original" 2>/dev/null; then :
+                else known_current || fail "Unrecognized later edit: $target";fi
             fi
         fi
     done < "$1/manifest"
@@ -139,16 +150,23 @@ restore_files() (
     while IFS='|' read -r source target mode expected original; do
         if [ "$original" = NEW ] && [ -e "$prefix$target" ]; then
             # Keep removed candidate files in recovery backup; never overwrite them.
-            if [ -e "$directory/$source.removed" ]; then
-                "$verify" "$directory/$source.removed" "$expected"
+            removed=$directory/$source.removed
+            removed_hash=$("$verify" "$prefix$target")
+            if [ "$removed_hash" != "$expected" ]; then removed=$removed.$removed_hash;fi
+            if [ -e "$removed" ]; then
+                "$verify" "$removed" "$removed_hash"
                 rm -f "$prefix$target"
-            else mv "$prefix$target" "$directory/$source.removed"; fi
+            else mv "$prefix$target" "$removed"; fi
         fi
     done < "$directory/manifest"
     rm -f "$prefix/mnt/app/root/pcm4-projection/backup-path"
     : > "$directory/restored"
 )
 case "${1-}" in
+  --check-payload)
+    [ "$#" = 1 ];validate_manifest "$base/manifest"
+    while IFS='|' read -r source target mode expected original; do "$verify" "$base/$source" "$expected";done < "$base/manifest"
+    echo 'PASS: complete payload identities; no target changes.' ;;
   --check) [ "$#" = 1 ]; check_payload; echo 'PASS: payload and baseline identities; unchanged.' ;;
   --backup)
     [ "$#" = 2 ]; check_payload; make_backup "$2" ;;
@@ -187,8 +205,12 @@ case "${1-}" in
     trap - EXIT HUP INT TERM
     echo "Installed DISABLED; self-contained recovery: $backup"
     echo 'Copy/export backup off-unit before enabling; restart manually.' ;;
-  --restore)
-    [ "$#" = 2 ];backup=$2
+  --restore|--restore-known)
+    if [ "$1" = --restore-known ]; then
+        [ "$#" = 3 ] && [ -f "$3" ] || fail 'Known-variant registry required'
+        known_variants=$3
+    else [ "$#" = 2 ];fi
+    backup=$2
     verify_backup "$backup";check_current "$backup";quiet
     restore_files "$backup"
     echo 'Originals restored; addons retained in backup. Restart PCM manually.' ;;

@@ -77,7 +77,7 @@ stock map recovery and main-display CarPlay after each test. Automatic HMI
 handover belongs to the separate integration track.
 
 `bin/`, `media/` and `results/` contents are ignored. Keep this folder together
-when transferring it. Canonical renderer source lives in `../native/`; update
+when transferring it. Canonical renderer source lives in `native/`; update
 this snapshot whenever those files change.
 
 The enabled GEM collector also runs `performance.sh`: five read-only process CPU
@@ -85,3 +85,7 @@ snapshots spaced two seconds apart, monotonic timing and thread snapshots. It
 adds no background monitor. GPU usage is explicitly unavailable without a verified
 vendor counter. Decode-call wall timing is recorded separately in the runtime log.
 Analyze returned samples with `tools/analyze_pcm4_performance.py` on the host.
+
+Shared display and binding sources in `src/` link to `native/` in the repository.
+The reference profile links to `profiles/pcm4-mu1476-display.json`.
+The kit packager dereferences those links, so exported kits remain self-contained.

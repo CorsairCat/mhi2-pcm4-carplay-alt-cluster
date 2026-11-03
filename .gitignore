@@ -21,3 +21,7 @@ __pycache__/
 /PCM4_*SAFE_AREA*.png
 /PCM4_*SAFE_AREA*.svg
 /PCM4_*SAFE_AREA*.pdf
+
+# Local archives, firmware, evidence and generated media live under private/.
+# Retain root patterns as a guard for older packaging helpers.
+/pcm4-*.zip.sha256
