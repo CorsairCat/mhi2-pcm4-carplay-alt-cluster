@@ -79,13 +79,13 @@ with tempfile.TemporaryDirectory(prefix='pcm4-stage6-install-') as temporary:
     assert (app / 'safe-area.conf').read_text() == 'PCM4SAFE1\n104 44 240 360\nEND1\n'
     run('safe-status')
     run('safe-default')
-    assert (app / 'safe-area.conf').read_text() == 'PCM4SAFE1\n74 74 300 300\nEND1\n'
+    assert (app / 'safe-area.conf').read_text() == 'PCM4SAFE1\n104 44 240 360\nEND1\n'
     custom = stage / 'safe-area/custom.conf'
     for text in ['PCM4SAFE1\n0 0 448 448\nEND1\n', 'PCM4SAFE1\n104 44 0 360\nEND1\n',
                  'PCM4SAFE1\n104 44 9999999999 360\nEND1\n', 'PCM4SAFE1\n104 44 240 360\nEND1\nextra\n']:
         custom.write_text(text)
         run('safe-custom', okay=False)
-        assert (app / 'safe-area.conf').read_text() == 'PCM4SAFE1\n74 74 300 300\nEND1\n'
+        assert (app / 'safe-area.conf').read_text() == 'PCM4SAFE1\n104 44 240 360\nEND1\n'
     custom.write_text('PCM4SAFE1\n104 44 240 360\nEND1\n')
     run('safe-custom')
     assert (app / 'safe-area.conf').read_text() == custom.read_text()

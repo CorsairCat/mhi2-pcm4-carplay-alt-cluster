@@ -15,6 +15,15 @@ public final class Stage6Settings implements Runnable {
     private static Stage6Settings running;
     private static volatile int uiProfile=-1;
     private static volatile String uiResult="Database not loaded";
+    public interface UiListener { void changed(); }
+    private static UiListener uiListener;
+    public static synchronized void observe(UiListener listener) {uiListener=listener;}
+    public static synchronized void unobserve(UiListener listener) {if(uiListener==listener)uiListener=null;}
+    private static void notifyUi() {
+        UiListener listener;synchronized(Stage6Settings.class){listener=uiListener;}
+        if(listener!=null)try{listener.changed();}catch(Throwable ignored) { }
+    }
+    public static synchronized boolean uiBusy() {return running!=null && (running.uiBusy || running.uiPending!=null);}
     private String uiPending;
     private boolean uiBusy;
     public static int currentProfile(){return uiProfile;}
@@ -23,7 +32,7 @@ public final class Stage6Settings implements Runnable {
     public static synchronized boolean selectFromUi(String action) {
         if(running==null || !running.engine.full || running.uiBusy || running.uiPending!=null)return false;
         try {if(!"migrate".equals(action))change(0,action);}catch(IOException bad){return false;}
-        running.uiPending=action;uiResult="Saving; select Refresh to check";return true;
+        running.uiPending=action;uiResult="Saving settings...";return true;
     }
     private final Engine engine;
     private final String mode;
@@ -67,22 +76,26 @@ public final class Stage6Settings implements Runnable {
         try {String[] old=split(read("/tmp/pcm4-db-request",128));
             if(old.length==6 && "PCM4DBREQ1".equals(old[0]) && integer(old[1])>0)lastNonce=old[1];
         }catch(Throwable ignored) { }
-        try {engine.boot();health("ready");}catch(Throwable failure){health("db-unavailable");}
+        try {engine.boot();health("ready");notifyUi();}catch(Throwable failure){health("db-unavailable");}
         int attempts=0;long retryAt=0;
         for(;;) {
             try {
-                if(!mode.equals(read(BASE+"stage6-db-enabled",32)))return;
+                if(!mode.equals(read(engine.base+"stage6-db-enabled",32)))return;
                 String selection;
                 synchronized(Stage6Settings.class){selection=uiPending;if(selection!=null){uiPending=null;uiBusy=true;}}
                 if(selection!=null) {
-                    try {uiResult=engine.command("migrate".equals(selection)?"migrate":"setting",selection);}
+                    try {
+                        engine.command("migrate".equals(selection)?"migrate":"setting",selection);
+                        uiResult="override-on".equals(selection)?"Saved ON - reconnect CarPlay to apply":
+                            "override-off".equals(selection)?"Saved OFF - reconnect CarPlay to apply":"Settings saved";
+                    }
                     catch(Throwable failure){uiResult="ERROR "+failure.getClass().getName();}
                     finally {synchronized(Stage6Settings.class){uiBusy=false;}}
-                    health(uiResult);
+                    health(uiResult);notifyUi();
                 }
                 if(engine.full && !engine.loaded && attempts<15 && System.currentTimeMillis()>=retryAt) {
                     attempts++;retryAt=System.currentTimeMillis()+2000;
-                    try {engine.boot();}catch(Throwable ignored){}
+                    try {engine.boot();notifyUi();}catch(Throwable ignored){}
                 }
                 String raw=read("/tmp/pcm4-db-request",128);
                 String[] part=split(raw);
@@ -93,7 +106,7 @@ public final class Stage6Settings implements Runnable {
                         try {result=engine.command(part[2],part[3]);}
                         catch(Throwable failure){result="ERROR "+failure.getClass().getName();}
                         write("/tmp/pcm4-db-response","PCM4DBRESP1\n"+nonce+"\n"+session+"\n"+result+"\nEND1\n");
-                        health(result);
+                        health(result);notifyUi();
                     }
                 }
             }catch(Throwable ignored) { }
@@ -183,7 +196,7 @@ public final class Stage6Settings implements Runnable {
             // one complete older slot while replacing the other.
             write(prefix+((next&1)==0?"settings-a":"settings-b"),"PCM4DB1\n"+next+"\n"+profile+"\n"+check+"\nEND1\n");
             sequence=next;
-            uiProfile=profile;uiResult="Saved; override changes apply after reconnect";
+            uiProfile=profile;uiResult="Settings loaded";
         }
         private int legacy() {
             int p=OVERRIDE_ON;String s=legacyValue("cluster-view");

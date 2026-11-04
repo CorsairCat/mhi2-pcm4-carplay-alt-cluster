@@ -139,7 +139,7 @@ rm -f "$state/pending-backup-path"
 # do not reactivate old hooks while their on-disk replacements await restart.
 # Preserve only user preferences when switching/upgrading; never carry old
 # executables or enable flags forward. A fresh install uses the selected tall area.
-for name in cluster-view speed-limit arrival-info turn-card-placement safe-area.conf; do
+for name in cluster-view speed-limit arrival-info turn-card-placement safe-area.conf cluster-knob; do
     if [ -n "$previous_settings" ] && [ -f "$previous_settings/$name" ];then
         cp "$previous_settings/$name" "$app/$name";chmod 644 "$app/$name"
     fi

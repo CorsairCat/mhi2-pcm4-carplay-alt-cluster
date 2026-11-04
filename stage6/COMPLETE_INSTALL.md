@@ -22,17 +22,51 @@ vehicle logs, and recovery backups are preserved separately.
 5. Use the GEM options to set map/instructions, speed limit, ETA, turn-card
    placement (automatic/left/top/right), and safe area. APPLY custom.conf uses
    pcm4-tests/stage6/safe-area/custom.conf for calibration on the next connection.
-   Existing geometry preferences survive upgrades; a fresh install selects the
-   requested 240 x 360 safe area. This option does not add a CAR settings page.
+   Existing geometry preferences survive upgrades; the compiled default and
+   fresh-install safe area are 240 x 360 at (104,44). This option does not add a CAR settings page.
 
 ## Install with PCM native UI
 
 Use GEM > Install_with_PCM_native_UI > Install with PCM native UI, then fully restart PCM.
 This works from stock or an identified earlier project installation, including
 Stage6; it does not require installing Stage6 first. Open CAR vehicle settings
-and select CarPlay settings. The Label renderer initialization fix is included.
+and select CarPlay settings. The subpage uses the full settings width, hides the
+vehicle illustration while open, and uses the stock Porsche checkbox graphics.
+Checkboxes update automatically after the database confirms the save. Repeated
+taps while a save is pending are ignored. Override ON/OFF is a saved connection
+preference: disconnect/reconnect CarPlay after changing it, as the page status
+says. Mode/speed-limit/ETA use the existing live command path.
 The installed file set otherwise matches Stage6 except for the Stage7 Java JAR
 and page-enable flag. No prior-test unlock gates are added.
+
+## Text-size trial
+
+This build advertises 110 x 110 mm instead of 121 x 121 mm, while keeping the
+448 x 448 raster and tall 240 x 360 safe area. This is a logical layout adjustment;
+the actual measured display size remains 121 x 121 mm. It is expected to enlarge
+CarPlay text and controls, but the exact layout needs a phone-connected test.
+Install the updated payload, restart PCM and reconnect CarPlay to apply it.
+
+## Optional knob advertisement / frame-rate test
+
+Both installers include the updated sender: header and payload are submitted
+together, TCP_NODELAY is enabled on the private video socket, and successful
+sends no longer sleep. Empty/full socket waits remain to avoid CPU spinning.
+
+After installation and a full PCM restart, use GEM > PCM4_Override_Options >
+Input - knob (FPS test), then disconnect/reconnect CarPlay. This advertises
+display features=2 and an independent knob descriptor linked to the cluster,
+created by the stock Porsche HIDKnobCreateDescriptor function. It is advertised
+on every connection while selected, even if no stock Eso_Knob is present.
+It registers no HID device and generates no button events. If the descriptor
+API is unavailable or fails, the hook retains features=0 and logs the fallback.
+Input - passive (baseline) restores the previous advertisement on the next
+connection. Input advertisement - status shows the saved request; actual
+advertisement is recorded in collected hook logs as cluster-input-advertised
+(a=2,b=1 for knob, a=0,b=0 for passive). A fresh install defaults to passive;
+the saved preference survives upgrades. No 30 fps improvement is claimed before
+a phone-connected test. This option is shared by both install choices and is
+not a new native CAR settings page item.
 
 ## Restore stock from either menu
 

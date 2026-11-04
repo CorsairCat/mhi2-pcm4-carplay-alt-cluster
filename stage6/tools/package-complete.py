@@ -3,11 +3,11 @@
 import hashlib,json,re,shutil,subprocess,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
-REV='r13-stage6-stage7-only'
+REV='r17-larger-text'
 BASE=ROOT/'private/releases/pcm4-gem-r11-hybrid-db-test-sd'
 OUT=ROOT/'private/releases'/('pcm4-gem-'+REV+'-sd')
 CAND=ROOT/'private/releases/complete-build'
-HOOK=BASE/'pcm4-tests/stage6/libpcm4-carplay-stage6.so'
+HOOK=ROOT/'private/releases/stage6-db-build/native/libpcm4-carplay-stage6.so'
 GROUPS=[('Install_without_PCM_native_UI','main',[
 ('stage6-install-all','Install without PCM native UI'),
 ('stage6-revert-stock','Revert everything to stock'),
@@ -19,11 +19,13 @@ GROUPS=[('Install_without_PCM_native_UI','main',[
 ('stage6-cluster-card','Map + instructions'),('stage6-cluster-map','Map only'),
 ('stage6-cluster-instruction','Instructions only'),('stage6-cluster-speed-on','Speed limit - ON'),
 ('stage6-cluster-speed-off','Speed limit - OFF'),('stage6-cluster-eta-on','ETA - ON'),
-('stage6-cluster-eta-off','ETA - OFF'),('stage6-safe-default','Safe area - default 300 x 300'),
-('stage6-safe-tall','Safe area - tall 240 x 360'),('stage6-safe-status','Safe area - status'),
+('stage6-cluster-eta-off','ETA - OFF'),('stage6-safe-default','Safe area - default 240 x 360'),
+('stage6-safe-square','Safe area - square 300 x 300'),('stage6-safe-status','Safe area - status'),
 ('stage6-safe-custom','Safe area - APPLY custom.conf'),
 ('stage6-cluster-turn-auto','Turn card - automatic'),('stage6-cluster-turn-left','Turn card - left'),
-('stage6-cluster-turn-top','Turn card - top'),('stage6-cluster-turn-right','Turn card - right')]),
+('stage6-cluster-turn-top','Turn card - top'),('stage6-cluster-turn-right','Turn card - right'),
+('stage6-input-knob','Input - knob (FPS test)'),('stage6-input-passive','Input - passive (baseline)'),
+('stage6-input-status','Input advertisement - status')]),
 ('Install_with_PCM_native_UI','main',[
 ('stage7-install-all','Install with PCM native UI'),
 ('stage7-revert-stock','Revert everything to stock'),
@@ -61,6 +63,7 @@ def main():
     for name in ['action.sh','entry.sh','dispatch.sh','complete.sh','collect.sh']:
         shutil.copy2(ROOT/'stage6'/name,project/'stage6'/name)
     shutil.copy2(ROOT/'stage6/current-action.sh',project/'stage6/action.sh')
+    shutil.copy2(ROOT/'stage6/safe-area/action.sh',project/'stage6/safe-area/action.sh')
     shutil.copy2(ROOT/'integration/install.sh',project/'integration/install.sh')
     for stage in ['stage6','stage7']:
         shutil.copy2(CAND/('pcm4-cluster-addon-'+stage+'.jar'),project/stage/('pcm4-cluster-addon-'+stage+'.jar'))
@@ -118,6 +121,8 @@ def main():
     shutil.copy2(ROOT/'stage6/COMPLETE_INSTALL.md',OUT/'README-INSTALL.md')
     shutil.copy2(ROOT/'stage6/COMPLETE_INSTALL.md',project/'stage6/COMPLETE_INSTALL.md')
     record={'revision':REV,'vehicle_tested':False,'menus':[x[0] for x in GROUPS],
+            'native_hook_sha256':sha(HOOK),'cluster_input_default':'passive; optional independent OEM-generated knob advertisement + features=2',
+            'video_forwarding':'combined header/body sendmsg; TCP_NODELAY; writable wait only on EAGAIN',
             'known_variant_rows':len(known),'heartbeat':'single file PID + embedded realtime, 500ms',
             'stage6_full_manifest_sha256':sha(project/'stage6/full/manifest'),
             'stage7_full_manifest_sha256':sha(project/'stage7/full/manifest'),

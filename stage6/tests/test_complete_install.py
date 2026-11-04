@@ -2,7 +2,7 @@
 import hashlib,os,shutil,subprocess,tempfile,threading,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
-SOURCE=ROOT/'private/releases/pcm4-gem-r13-stage6-stage7-only-sd/pcm4-tests'
+SOURCE=Path(os.environ.get('PCM4_COMPLETE_TEST_SOURCE',str(ROOT/'private/releases/pcm4-gem-r17-larger-text-sd/pcm4-tests')))
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 with tempfile.TemporaryDirectory(prefix='pcm4-complete-') as temp:
     work=Path(temp);bundle=work/'pcm4-tests';shutil.copytree(SOURCE,bundle)
@@ -43,8 +43,16 @@ with tempfile.TemporaryDirectory(prefix='pcm4-complete-') as temp:
     assert (app/'enabled').exists() and (app/'autostart').exists() and (app/'initialize-settings').exists()
     assert (app/'complete-install').read_text()=='stage6\n'
     assert not (app/'stage7-page-enabled').exists()
+    assert not (app/'cluster-knob').exists(), 'new advertisement experiment must remain opt-in'
     assert (unit/'tmp/pcm4-cluster-disable').exists(), 'old loaded hooks must remain disabled until reboot'
     run('stage6-status')
+    run('stage6-input-knob');assert (app/'cluster-knob').read_text()=='on\n'
+    run('stage6-input-status')
+    run('stage6-input-passive');assert (app/'cluster-knob').read_text()=='off\n'
+    run('stage6-safe-square')
+    assert (app/'safe-area.conf').read_text()=='PCM4SAFE1\n74 74 300 300\nEND1\n'
+    run('stage6-safe-default')
+    assert (app/'safe-area.conf').read_text()=='PCM4SAFE1\n104 44 240 360\nEND1\n'
     run('stage6-safe-tall');run('stage6-safe-custom');run('stage6-safe-status')
     assert (app/'safe-area.conf').read_text()==(bundle/'stage6/safe-area/custom.conf').read_text()
     # Model the already-tested Java DB worker to verify the shipped config IPC.
@@ -71,7 +79,9 @@ with tempfile.TemporaryDirectory(prefix='pcm4-complete-') as temp:
     assert (app/'stage7-page-enabled').read_text()=='add\n'
     run('stage7-status')
     (app/'safe-area.conf').write_text('PCM4SAFE1\n74 74 300 300\nEND1\n')
+    run('stage6-input-knob')
     run('stage6-install-all')
+    assert (app/'cluster-knob').read_text()=='on\n', 'input experiment preference must survive upgrades'
     assert (app/'safe-area.conf').read_text()=='PCM4SAFE1\n74 74 300 300\nEND1\n'
     assert not (app/'stage7-page-enabled').exists()
     assert jar.read_bytes()==(bundle/'stage6/full/pcm4-cluster-addon.jar').read_bytes()

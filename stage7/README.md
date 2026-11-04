@@ -1,80 +1,40 @@
-> Current SD workflow: [Install with or without PCM native UI](../stage6/COMPLETE_INSTALL.md).
-> The staged instructions below document the earlier development workflow.
+# PCM CAR CarPlay settings page
 
-# Stage7: a CarPlay settings subpage in CAR settings
+Use [the complete installation workflow](../stage6/COMPLETE_INSTALL.md). Select
+**Install with PCM native UI** directly; it contains the whole override. Restart
+PCM after PASS. No separate Stage6 installation is required.
 
-Stage7 builds on Stage6. It adds Java UI overrides only; the full display hook is
-the exact Stage6 binary. All Stage5 payloads and recovery files remain on SD.
-There are no new action locks and no prior-test/review receipts required to
-select the test, add-page or restore actions. Run one installation action at a
-time. Binary identity and inactive-renderer checks still report actual errors.
+The exact stock CAR settings factory is decorated before screen initialization.
+A CarPlay settings entry opens a local full-width ListMenu, temporarily hiding
+the vehicle image and stock landing list. Back and screen disconnection restore
+the original visibility, title and focus. No global screen/event/model IDs are
+allocated; the OEM class names are retained for linkage.
 
-The implementation uses the stock Porsche/Elektrobit widgets and font family.
-It decorates only the exact CAR vehicle-settings factory return. It constructs
-a native ListMenu subpage and entry before screen initialization. The entry
-switches from the stock list to our list inside the existing CAR screen, rather
-than allocating an unverified global screen/event/model ID. Existing stock
-widgets are retained. A Back row and the stock Back keys (15/41, verified from
-KeyEvent.keycode2Text) return to the stock list. On screen disconnection, the
-stock list/title are restored. Back dispatch runs after stock popup handling
-and its consumed-event check. No other hard key is intercepted.
+The page provides override enable, cluster mode, speed limit and ETA controls.
+The three boolean controls use the stock CheckBoxRenderer with the Porsche
+bitmap IDs 1083/1084/1603/1604 and stock 45x46 icon size. The DB worker remains
+the persistence owner; a widget's confirmed state is fed into the stock Button
+choice state and its FLAG_CHOICE_VALUE_CHANGED renderer notification.
 
-## Test first, then add
+A click queues one bounded asynchronous save. Controls are temporarily disabled
+while it runs. Completion posts the stock RunnableEvent to the HMI dispatcher,
+which updates the confirmed checkboxes and save result; the worker never changes
+widgets. There is no new polling thread or timer. Leaving the page unregisters
+the listener, and an already queued event checks the page is still open.
 
-These are recommended steps, not unlock gates. The card must stay inserted.
+Override enable applies after a CarPlay reconnect, since the phone negotiates
+the extra display at connection time. The page explicitly shows this requirement.
+Other navigation settings retain the live command path. The status row can reload
+settings if the DB is unavailable and refresh the page manually as a fallback.
 
-1. Use existing STOP/DISABLE, then restart PCM before changing loaded binaries.
-2. Under **PCM4 Stage7 CAR Page**, choose **INSTALL PAGE CONSTRUCTION TEST**.
-   This replaces the addon JAR, leaves the current recognized native hook
-   unchanged, and selects test mode. Restart PCM manually.
-3. Run **J9 PAGE LINKAGE PROBE**. Then open the normal **CAR > vehicle settings**
-   page. There should be no new visible item in construction-test mode.
-4. Return to GEM and select **READ PAGE TEST RESULT**. Expect a construction-only
-   pass after opening CAR settings. This exercises construction in the live HMI
-   context; it does not initialize/render/focus the new page and writes no DB
-   preference. Read-only test evidence does not establish full UI correctness.
-5. Select **ADD CARPLAY SETTINGS PAGE**, then restart PCM manually. This installs
-   the full Stage6 hook and Stage7 addon and selects full DB/page mode. It does
-   not start rendering automatically or require a prior test receipt.
-6. Open **CAR > vehicle settings > CarPlay settings**. The new entry may require
-   scrolling. The subpage provides:
-   - Cluster CarPlay override, displayed as [x]/[ ].
-   - Cluster mode, cycling both / map / instructions.
-   - Show speed limit, on/off.
-   - Show ETA, on/off.
-   It also has Load/migrate, Refresh and Back actions.
-7. If DB settings are not loaded, select **Load / migrate current settings**,
-   then **Refresh**. Migration retains existing valid DB settings and otherwise
-   copies legacy files. Use Stage6 GEM actions to test DB access independently.
-8. Selecting a control queues one request to the Stage6 worker. Select **Refresh**
-   after the request completes to see confirmed values/status. The UI does not
-   claim a successful save immediately or block the HMI thread on DB access.
-   Unknown/unset legacy speed/ETA policies are shown honestly as Phone default;
-   selecting either control makes the on/off choice explicit.
-9. Enable automatic rendering through **Stage6 > ENABLE STAGE6 AUTO**, restart
-   PCM and reconnect CarPlay after the HMI has loaded settings. Override on/off
-   takes effect on the next connection; mode/speed/ETA use the live command path.
+Build both complete Java variants using `bash stage7/tools/build-all-home.sh`.
+It compiles against the exact saved MU1476 stock interfaces, targets Java 1.4,
+checks pinned factory/ScreenWidget hashes and ASM control flow, and runs JVM
+linkage probes. Production Stage6 entries are retained byte-for-byte in Stage7.
 
-## Restore
-
-STOP/DISABLE and restart first. **RESTORE STAGE6 FULL BINARIES** removes the UI
-override and returns to the Stage6 full addon/hook with saved DB preferences.
-Restart PCM. **Stage6 > RESTORE STAGE5 BINARIES** restores the exact Stage5 JAR
-and hook and removes both new mode markers. DB preferences remain available for
-a later reinstall. Stage5 legacy setting files are not changed by Stage6/7.
-
-## Evidence and limits
-
-Both stock classes are pinned by exact converted-class SHA256. The build
-requires one factory seam, two popup-first Back seams and one disconnect seam;
-ASM verification checks the modified methods. The Stage7 addon contains all
-Stage6 addon entries byte-for-byte. Java 1.4 production compilation and JVM
-linkage tests run against the saved stock interfaces. Widget-stub tests cover
-construction isolation, duplicate prevention, rollback, labels/all 216 profiles,
-focus requests, consumed-popup events, both Back keys and restoration. Stubs
-do not validate OEM rendering/input implementation.
-
-No Stage6 or Stage7 runtime vehicle test has occurred yet. The actual page
-layout, touch/rotary selection, popup behavior and focus restoration still need
-on-car validation. Installation success and the J9 linkage probe do not prove
-the entire HMI will initialize or that the page will display correctly.
+The widget tests cover all 216 valid profiles, native checkbox state, real DB
+worker save completion through a simulated UI dispatcher, a blocked flush and
+repeat tap, off/on persistence, wide layout, image restoration, attach rollback,
+Back and listener cleanup. They do not render the proprietary graphics engine.
+The previous page displayed on the vehicle; this revised layout needs a vehicle
+visual/input check after installation.

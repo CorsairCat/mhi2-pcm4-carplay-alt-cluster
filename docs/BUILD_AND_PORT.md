@@ -183,6 +183,15 @@ with the native checkout.
    `private/releases/complete-build/` as `pcm4-projection-runtime`,
    `pcm4-cluster-addon-stage6.jar` and `pcm4-cluster-addon-stage7.jar`.
 
+For an incremental rebuild that preserves an already-reviewed Stage6 bridge,
+run `PCM4_JAVA_BASE=/path/to/stable-stage6.jar bash stage7/tools/build-all-home.sh`
+from the local checkout with the configured `home` SSH alias. This strips only
+the replaceable Stage6 storage classes, uploads that explicit base, builds both
+Java variants in order and retrieves the outputs. Use a Stage6 JAR, not the
+Stage7 variant with its patched screen classes. Compare the retained bridge
+classes with the selected stable input before packaging; an old remote base can
+silently discard runtime fixes even when compilation passes.
+
 The stock JXE remains intact. The modified classes are supplied in an addon JAR
 through the reviewed stock startup/class-loading path. The with-native-UI build
 additionally patches `CarScreenFactory` and `ScreenWidget` seams; it does not
@@ -199,11 +208,11 @@ QEMU guest, so no successful guest Java endurance test is claimed.
 - `BASE`: the private `pcm4-gem-r11-hybrid-db-test-sd` staging tree, including the
   reviewed startup wrappers, diagnostics, original hashes and menu base.
 - `CAND`: the three current renderer/JAR candidates listed above.
-- `HOOK`: a DB-aware hook path currently selected from that baseline tree.
+- `HOOK`: the freshly compiled DB-aware hook under `private/releases/stage6-db-build/native/`.
 - Historical private manifests used to recognize previous project versions for
   full stock restore.
 
-Before rebuilding after native changes, explicitly point `HOOK` at the newly
+Before rebuilding after native changes, verify `HOOK` points at the newly
 built DB-aware hook. Do not assume the packager automatically selects it. Use a
 new `REV`/output directory; the script refuses an existing release directory.
 Run `python3 stage6/tools/package-complete.py` only after those inputs are ready.

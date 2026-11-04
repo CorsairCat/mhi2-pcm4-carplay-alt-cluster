@@ -40,6 +40,7 @@ typedef int Status;
 typedef unsigned char Boolean;
 static struct {
     CF (*string)(void *,const char *,uint32_t);
+    CF (*data)(void *,const unsigned char *,Index);
     unsigned long (*type)(CF),(*dict_type)(void),(*array_type)(void);
     unsigned char (*equal)(CF,CF);
     Index (*dict_count)(CF),(*array_count)(CF);
@@ -52,6 +53,9 @@ static struct {
     Mutable (*array)(void *,Index,const void *);
     const void *key_callbacks,*value_callbacks,*array_callbacks;CF boolean_false;
 } cf;
+/* Optional advertisement support; absence never disables passive projection.
+ * MU1476 ABI: malloc-owned bytes, size_t length, two Boolean descriptor flags. */
+static Status (*knob_descriptor)(unsigned char **,size_t *,const unsigned char *);
 static struct pcm4_crypto_api crypto_api;
 static Status (*stock_security)(void *,const unsigned char *,const unsigned char *);
 static Status (*stock_setup)(void *,CF,CF *);
@@ -145,6 +149,7 @@ static int projection_disabled(void)
  * negotiating a session. Retained identity prevents pointer reuse collisions. */
 static void *db_session;
 static int db_session_enabled;
+static int db_session_knob;
 static struct pcm4_safe_geometry db_geometry;
 static int cluster_session_enabled(void *session)
 {
@@ -155,6 +160,7 @@ static int cluster_session_enabled(void *session)
         if(session) {
             if(db_session)cf.release(db_session);
             db_session=(void *)cf.retain(session);db_session_enabled=selected;
+            db_session_knob=configured_value("cluster-knob")==1;
             db_geometry=pcm4_safe_load();
         }
     } else selected=db_session_enabled;
@@ -166,9 +172,16 @@ static void cluster_session_end(void *session)
     if(db_session==session){cf.release(db_session);db_session=NULL;db_session_enabled=0;}
     pthread_mutex_unlock(&life);
 }
+static int cluster_knob_enabled(void *session)
+{
+    int selected;pthread_mutex_lock(&life);
+    selected=session && db_session==session?db_session_knob:configured_value("cluster-knob")==1;
+    pthread_mutex_unlock(&life);return selected;
+}
 #else
 static int cluster_session_enabled(void *session){(void)session;return 1;}
 static void cluster_session_end(void *session){(void)session;}
+static int cluster_knob_enabled(void *session){(void)session;return configured_value("cluster-knob")==1;}
 #endif
 
 static struct pcm4_crypto cipher;
@@ -210,6 +223,48 @@ static Mutable copy_array(CF source)
     if(!result)return NULL;
     if(n<0 || n>128){cf.release(result);return NULL;}
     for(i=0;i<n;i++)cf.append(result,cf.at(source,i));return result;
+}
+/* Advertisement only: independently describe a cluster knob on every /info.
+ * Never register a HID device, change stock capabilities or emit input reports.
+ * The OEM descriptor generator is used even when no stock knob is present. */
+static int cluster_input(Mutable info,Mutable alt,int selected)
+{
+    static const char *knob_uuid="5a924e64-639d-4ac3-bf30-50434d340061";
+    /* Match Porsche's stock descriptor settings: acHome=false, acBack=true.
+     * The generator reads precisely these two bytes; select/axes are built in. */
+    static const unsigned char descriptor_flags[2]={0,1};
+    CF devices=NULL,id=NULL,unique=NULL,data=NULL;
+    Mutable knob=NULL,all=NULL;Index i,n;int result=-1;Status status;
+    unsigned char *bytes=NULL;size_t length=0;
+    if(!selected)return 0;
+    if(!knob_descriptor || !cf.data)goto unavailable;
+    if(get_checked(info,"hidDevices",&devices))goto done;
+    if(devices && !is_type(devices,cf.array_type))goto unavailable;
+    n=devices?cf.array_count(devices):0;if(n<0 || n>128)goto unavailable;
+    unique=str(knob_uuid);if(!unique)goto done;
+    for(i=0;i<n;i++){
+        CF entry=cf.at(devices,i);
+        if(!is_type(entry,cf.dict_type))goto unavailable;
+        if(get_checked(entry,"uuid",&id))goto done;
+        if(id && cf.equal(id,unique))goto unavailable;
+    }
+    status=knob_descriptor(&bytes,&length,descriptor_flags);
+    if(status || !bytes || !length || length>4096)goto unavailable;
+    data=cf.data(NULL,bytes,(Index)length);
+    if(!data)goto done;
+    knob=dict();all=copy_array(devices);
+    if(!knob || !all || put_text(knob,"name","PCM4_ClusterKnob") ||
+       put(knob,"uuid",unique) || put_text(knob,"displayUUID",uuid) ||
+       put_int(knob,"vendorID",0x1a96) || put_int(knob,"productID",0x2019) ||
+       put_int(knob,"countryCode",9) || put(knob,"hidDescriptor",data))goto done;
+    cf.append(all,knob);
+    if(put(info,"hidDevices",all) || put(alt,"primaryInputDevice",unique) || put_int(alt,"features",2))goto done;
+    result=1;goto done;
+unavailable:
+    pcm4_trace("cluster-knob-unavailable",0,0);result=0;
+done:
+    free(bytes);if(data)cf.release(data);if(knob)cf.release(knob);
+    if(all)cf.release(all);if(unique)cf.release(unique);return result;
 }
 static CF streams(CF request)
 {CF v;if(!is_type(request,cf.dict_type))return NULL;v=get(request,"streams");return is_type(v,cf.array_type)?v:NULL;}
@@ -275,6 +330,9 @@ static CF info_hook(void *session,CF properties,unsigned char *mac,Status *error
        put_int(alt,"features",0)||put_int(alt,"widthPixels",width)||put_int(alt,"heightPixels",height)||
        put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session))goto failed;
     if(physical_w && (put_int(alt,"widthPhysical",physical_w)||put_int(alt,"heightPhysical",physical_h)))goto failed;
+    {int input=cluster_input(result,alt,cluster_knob_enabled(session));
+     if(input<0)goto failed;
+     pcm4_trace("cluster-input-advertised",input?2:0,input);}
     {static const char *roles[]={"maps:/car/instrumentcluster","maps:/car/instrumentcluster/map","maps:/car/instrumentcluster/instructioncard"};
      Mutable urls=array();unsigned index;
      if(!urls)goto failed;
@@ -654,6 +712,8 @@ static int bind_api(void *module)
     LOAD(crypto_api.derive,"AirPlay_DeriveAESKeySHA512ForScreen");LOAD(crypto_api.init,"AES_CTR_Init");
     LOAD(crypto_api.update,"AES_CTR_Update");LOAD(crypto_api.final,"AES_CTR_Final");LOAD(send_command,"AirPlayReceiverSessionSendCommand");
 #undef LOAD
+    *(void **)(&knob_descriptor)=dlsym(module,"HIDKnobCreateDescriptor");
+    *(void **)(&cf.data)=dlsym(module,"CFDataCreate");
     return 0;
 }
 #ifndef PCM4_HOOK_TEST

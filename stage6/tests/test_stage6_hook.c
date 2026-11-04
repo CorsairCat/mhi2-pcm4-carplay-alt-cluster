@@ -16,6 +16,7 @@ static void expect_geometry(CF response,unsigned x,unsigned y,unsigned w,unsigne
     assert(integer(safe,"originXPixels",NULL)==x && integer(safe,"originYPixels",NULL)==y);
     assert(integer(safe,"widthPixels",NULL)==w && integer(safe,"heightPixels",NULL)==h);
     assert(integer(display,"widthPixels",NULL)==448 && integer(display,"heightPixels",NULL)==448);
+    assert(integer(display,"widthPhysical",NULL)==110 && integer(display,"heightPhysical",NULL)==110);
 }
 int main(void)
 {
@@ -44,7 +45,7 @@ int main(void)
      snprintf(path,sizeof(path),"%ssettings-a",prefix);assert(!unlink(path));
      snprintf(path,sizeof(path),"%ssettings-b",prefix);
      for(i=0;i<sizeof(bad)/sizeof(bad[0]);i++){FILE *f=fopen(path,"w");assert(f);fputs(bad[i],f);fclose(f);assert(!pcm4_db_profile(&got));}}
-    cf.string=text_new;cf.type=kind;cf.equal=cf_equal;cf.boolean_false=make(5);cf.dict_type=dictionary_kind;cf.array_type=array_kind;
+    cf.string=text_new;cf.data=data_new;knob_descriptor=knob_new;cf.type=kind;cf.equal=cf_equal;cf.boolean_false=make(5);cf.dict_type=dictionary_kind;cf.array_type=array_kind;
     cf.dict_count=count;cf.array_count=count;cf.keys=all_keys;cf.get=lookup;cf.at=element;
     cf.retain=retained;cf.release=released;cf.set=set_value;cf.remove=remove_value;
     cf.append=append_value;cf.integer=get_integer;cf.set_integer=set_integer;cf.dictionary=new_dictionary;cf.array=new_array;
@@ -70,7 +71,7 @@ int main(void)
     /* Geometry is latched per retained session and reloaded after full teardown. */
     snapshot(prefix,"a",14,256);
     snprintf(path,sizeof(path),"%s/safe.conf",root);assert(!setenv("PCM4_TEST_SAFE_CONFIG",path,1));
-    {struct pcm4_safe_geometry g=pcm4_safe_load();assert(g.source==0 && g.w==300);}
+    {struct pcm4_safe_geometry g=pcm4_safe_load();assert(g.source==0 && g.w==240);}
     safe_config(path,"PCM4SAFE1\n104 44 240 360\nEND1\n");
     response=info_hook((void *)session,NULL,NULL,&error);expect_geometry(response,104,44,240,360);cf.release(response);
     safe_config(path,"PCM4SAFE1\n74 74 300 300\nEND1\n");
@@ -79,12 +80,25 @@ int main(void)
     response=info_hook((void *)session,NULL,NULL,&error);expect_geometry(response,74,74,300,300);cf.release(response);
     teardown_hook((void *)session,NULL,0,&done);
     safe_config(path,"PCM4SAFE1\n0 0 448 448\nEND1\n");
-    {struct pcm4_safe_geometry g=pcm4_safe_load();assert(g.source==2 && g.w==300);}
-    response=info_hook((void *)session,NULL,NULL,&error);expect_geometry(response,74,74,300,300);cf.release(response);
+    {struct pcm4_safe_geometry g=pcm4_safe_load();assert(g.source==2 && g.w==240);}
+    response=info_hook((void *)session,NULL,NULL,&error);expect_geometry(response,104,44,240,360);cf.release(response);
     teardown_hook((void *)session,NULL,0,&done);
     assert(!unlink(path));assert(!mkfifo(path,0600));
-    {struct pcm4_safe_geometry g=pcm4_safe_load();assert(g.source==2 && g.w==300);}
+    {struct pcm4_safe_geometry g=pcm4_safe_load();assert(g.source==2 && g.w==240);}
     assert(!unlink(path));assert(!unsetenv("PCM4_TEST_SAFE_CONFIG"));
+    /* The input experiment is latched at /info like the display geometry. */
+    { /* No stock HID list: advertisement must still work and latch. */
+     assert(!setenv("PCM4_TEST_CLUSTER_CONFIG",root,1));save_setting(root,"cluster-knob","on\n");
+     response=info_hook((void *)session,NULL,NULL,&error);
+     assert(integer(cf.at(get(response,"displays"),1),"features",NULL)==2);cf.release(response);
+     save_setting(root,"cluster-knob","off\n");
+     response=info_hook((void *)session,NULL,NULL,&error);
+     assert(integer(cf.at(get(response,"displays"),1),"features",NULL)==2);cf.release(response);
+     teardown_hook((void *)session,NULL,0,&done);
+     response=info_hook((void *)session,NULL,NULL,&error);
+     assert(integer(cf.at(get(response,"displays"),1),"features",NULL)==0);cf.release(response);
+     teardown_hook((void *)session,NULL,0,&done);
+     snprintf(path,sizeof(path),"%s/cluster-knob",root);assert(!unlink(path));assert(!unsetenv("PCM4_TEST_CLUSTER_CONFIG"));}
     cf.release(session);cf.release(other);cf.release(result);cf.release(cf.boolean_false);assert(!live);
     snprintf(path,sizeof(path),"%ssettings-a",prefix);assert(!unlink(path));snprintf(path,sizeof(path),"%ssettings-b",prefix);assert(!unlink(path));assert(!rmdir(root));
     puts("PASS: Stage6 all 216 profiles, torn/corrupt/missing snapshots, sequence selection, stock delegation, both advertisement gates, reconnect-only enable and retained session cleanup");

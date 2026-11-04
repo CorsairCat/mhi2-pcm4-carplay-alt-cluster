@@ -7,12 +7,14 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 static pthread_mutex_t video_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -41,9 +43,12 @@ static void pause_ms(unsigned ms)
 {struct timespec t;t.tv_sec=ms/1000;t.tv_nsec=(long)(ms%1000)*1000000;nanosleep(&t,NULL);}
 static int open_consumer(void)
 {
-    int fd=socket(AF_INET,SOCK_STREAM,0),error;struct sockaddr_in a;uint64_t until=milliseconds()+1500;
+    int fd=socket(AF_INET,SOCK_STREAM,0),error,yes=1;struct sockaddr_in a;uint64_t until=milliseconds()+1500;
     if(fd<0)return -1;
     if(fd>=FD_SETSIZE || fcntl(fd,F_SETFL,O_NONBLOCK))goto failed;
+    /* Only this private video connection: do not hold a frame behind Nagle's
+     * small-write buffering, as in Audi's framed runtime path. */
+    if(setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof(yes)))goto failed;
     memset(&a,0,sizeof(a));a.sin_family=AF_INET;a.sin_port=htons(PCM4_CFG_PORT);a.sin_addr.s_addr=htonl(0x7f000001u);
     if(!connect(fd,(struct sockaddr *)&a,sizeof(a)))return fd;
     if(errno!=EINPROGRESS && errno!=EWOULDBLOCK)goto failed;
@@ -101,23 +106,31 @@ static void *output_worker(void *unused)
         }
         /* Serialize each nonblocking send with generation validation and
          * advance, as Audi does. No borrowed pointer survives an unlock. */
-        {ssize_t n;int failed=0;
-         if(header_sent<8) {
-             n=send(fd,header+header_sent,8-header_sent,0);
-             if(n>0)header_sent+=(size_t)n;
-             else if(!n || (errno!=EINTR && errno!=EAGAIN && errno!=EWOULDBLOCK))failed=1;
-         }else {
-             unsigned primed=video.consumer_primed;
-             n=send(fd,bytes,size>65536?65536:size,0);
-             if(n>0) {
-                 if(alt111_video_advance(&video,&ticket,(size_t)n)!=ALT111_OK)failed=1;
+        {ssize_t n;int failed=0,blocked=0;size_t prefix=8-header_sent;
+         struct iovec parts[2];struct msghdr message;unsigned primed=video.consumer_primed;
+         memset(&message,0,sizeof(message));
+         /* Submit the remaining header and body together. A short write can
+          * end inside either one; only body bytes advance the queue ticket. */
+         parts[0].iov_base=header+header_sent;parts[0].iov_len=prefix;
+         parts[1].iov_base=(void *)bytes;parts[1].iov_len=size>65536?65536:size;
+         message.msg_iov=parts+(prefix?0:1);message.msg_iovlen=prefix?2:1;
+         n=sendmsg(fd,&message,0);
+         if(n>0) {
+             size_t sent=(size_t)n,h=sent<prefix?sent:prefix;
+             header_sent+=h;sent-=h;
+             if(sent) {
+                 if(alt111_video_advance(&video,&ticket,sent)!=ALT111_OK)failed=1;
                  if(!primed && video.consumer_primed)pcm4_trace("consumer-primed",consumer,video.delivered_aus);
-             }else if(!n || (errno!=EINTR && errno!=EAGAIN && errno!=EWOULDBLOCK))failed=1;
-         }
-         if(failed){alt111_video_detach(&video);close(fd);fd=-1;header_sent=0;request=1;}}
-        pthread_mutex_unlock(&video_lock);
+             }
+         }else if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK))blocked=1;
+         else if(!n || errno!=EINTR)failed=1;
+         if(failed){alt111_video_detach(&video);close(fd);fd=-1;header_sent=0;request=1;}
+         pthread_mutex_unlock(&video_lock);
+         /* A full socket needs a readiness wait, not a spin or a delay after
+          * every successful send. Release the core lock before waiting. */
+         if(blocked){fd_set writes;struct timeval delay={0,100000};
+             FD_ZERO(&writes);FD_SET(fd,&writes);(void)select(fd+1,NULL,&writes,NULL,&delay);}}
         if(request){pcm4_trace("renderer-disconnected",0,0);request_keyframe();}
-        pause_ms(1);
     }
     if(fd>=0)close(fd);video_health(0);return NULL;
 }

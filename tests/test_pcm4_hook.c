@@ -96,7 +96,7 @@ static Status start_hook(void *session,void *info)
 /* Retaining synthetic CF implementation: exercises actual hook dictionary
  * ownership and stock delegation without loading a firmware library. */
 struct value {unsigned refs,kind,count;char *text;int64_t number;CF keys[128],values[128];};
-static unsigned live,stock_calls,commands,profile_info_cases;
+static unsigned live,stock_calls,commands,profile_info_cases,input_info_cases;
 static char last_command_url[192];
 static unsigned last_command_layout=PCM4_CLUSTER_UNKNOWN;
 static unsigned open_test_descriptors(void)
@@ -147,6 +147,24 @@ static Mutable new_dictionary(void *a,Index n,const void *k,const void *v)
 {(void)a;(void)n;(void)k;(void)v;return maybe_make(2);}
 static Mutable new_array(void *a,Index n,const void *v)
 {(void)a;(void)n;(void)v;return maybe_make(3);}
+/* A binary CFData surrogate and OEM-generator fault injection. */
+static const unsigned char test_knob_bytes[]={0x05,0x01,0x09,0x08,0xa1,0x01,0xc0};
+static int knob_failure;
+static CF data_new(void *allocator,const unsigned char *bytes,Index n)
+{
+    struct value *p=maybe_make(6);(void)allocator;if(!p)return NULL;
+    p->text=malloc((size_t)n);assert(p->text);memcpy(p->text,bytes,(size_t)n);p->number=n;return p;
+}
+static Status knob_new(unsigned char **bytes,size_t *n,const unsigned char *flags)
+{
+    assert(flags && flags[0]==0 && flags[1]==1);
+    *n=knob_failure==3?4097:sizeof(test_knob_bytes);
+    if(knob_failure==2)return 0;
+    *bytes=malloc(*n);assert(*bytes);
+    memcpy(*bytes,test_knob_bytes,sizeof(test_knob_bytes));
+    if(knob_failure==4)*n=0;
+    return knob_failure==1?-1:0;
+}
 static CF stock_response;
 static Status security_stock(void *s,const unsigned char *key,const unsigned char *iv)
 {(void)s;(void)key;(void)iv;return security_error;}
@@ -354,6 +372,68 @@ static void save_setting(const char *root,const char *name,const char *value)
     fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);
     assert(write(fd,value,n)==(ssize_t)n);assert(!close(fd));
 }
+static void cluster_input_test(Mutable stock)
+{
+    char root[]="/tmp/pcm4-input-test-XXXXXX",path[256];
+    Mutable devices=array(),knob=dict();CF response,alt,clone;Status error=0;
+    unsigned baseline,allocations,i,before=stock_calls;int fd=mkstemp(root);assert(fd>=0);
+    close(fd);assert(!unlink(root));assert(!mkdir(root,0700));
+    assert(!setenv("PCM4_TEST_CLUSTER_CONFIG",root,1));
+    save_setting(root,"cluster-knob","on\n");
+    response=info_hook(NULL,NULL,NULL,&error);alt=cf.at(get(response,"displays"),1);
+    assert(integer(alt,"features",NULL)==2 && count(get(response,"hidDevices"))==1);cf.release(response);
+    put_text(knob,"name","Eso_Knob");put_text(knob,"uuid","stock-knob");
+    put_text(knob,"displayUUID","stock");put_text(knob,"hidDescriptor","opaque-stock-descriptor");
+    cf.append(devices,knob);put(stock,"hidDevices",devices);
+    baseline=live;creation_calls=0;
+    response=info_hook(NULL,NULL,NULL,&error);allocations=creation_calls;
+    alt=cf.at(get(response,"displays"),1);clone=cf.at(get(response,"hidDevices"),1);
+    assert(integer(alt,"features",NULL)==2 && count(get(response,"hidDevices"))==2);
+    assert(equal(get(alt,"primaryInputDevice"),get(clone,"uuid")));
+    assert(equal(get(alt,"uuid"),get(clone,"displayUUID")));
+    {const struct value *data=get(clone,"hidDescriptor");
+     assert(data->kind==6 && data->number==sizeof(test_knob_bytes));
+     assert(!memcmp(data->text,test_knob_bytes,sizeof(test_knob_bytes)));
+     assert(integer(clone,"vendorID",NULL)==0x1a96 && integer(clone,"productID",NULL)==0x2019);}
+    assert(get(clone,"hidDescriptor")!=get(knob,"hidDescriptor"));
+    assert(cf.at(get(response,"hidDevices"),0)==knob && count(devices)==1);
+    assert(!strcmp(((const struct value *)get(knob,"uuid"))->text,"stock-knob"));
+    cf.release(response);assert(live==baseline);
+    for(i=0;i<allocations;i++){
+        creation_calls=0;fail_creation=(int)i;response=info_hook(NULL,NULL,NULL,&error);
+        fail_creation=-1;assert(response==stock);cf.release(response);assert(live==baseline);
+    }
+    /* Repeated /info calls clone once per response; never grow stock arrays. */
+    response=info_hook(NULL,NULL,NULL,&error);assert(count(get(response,"hidDevices"))==2);cf.release(response);
+    save_setting(root,"cluster-knob","off\n");
+    response=info_hook(NULL,NULL,NULL,&error);alt=cf.at(get(response,"displays"),1);
+    assert(integer(alt,"features",NULL)==0 && !get(alt,"primaryInputDevice"));
+    assert(count(get(response,"hidDevices"))==1);cf.release(response);
+    save_setting(root,"cluster-knob","on\n");
+    put_text(knob,"uuid","5a924e64-639d-4ac3-bf30-50434d340061");
+    response=info_hook(NULL,NULL,NULL,&error);alt=cf.at(get(response,"displays"),1);
+    assert(integer(alt,"features",NULL)==0 && !get(alt,"primaryInputDevice"));cf.release(response);
+    put_text(knob,"uuid","stock-knob");
+    save_setting(root,"cluster-knob","on\n");cf.append(devices,knob);
+    response=info_hook(NULL,NULL,NULL,&error);alt=cf.at(get(response,"displays"),1);
+    assert(integer(alt,"features",NULL)==2 && count(get(response,"hidDevices"))==3);cf.release(response);
+    /* Generator failures, including allocated output on error, remain passive. */
+    for(knob_failure=1;knob_failure<=4;knob_failure++){
+        response=info_hook(NULL,NULL,NULL,&error);alt=cf.at(get(response,"displays"),1);
+        assert(integer(alt,"features",NULL)==0 && !get(alt,"primaryInputDevice"));cf.release(response);
+    }
+    knob_failure=0;
+    knob_descriptor=NULL;
+    response=info_hook(NULL,NULL,NULL,&error);alt=cf.at(get(response,"displays"),1);
+    assert(integer(alt,"features",NULL)==0 && !get(alt,"primaryInputDevice"));cf.release(response);
+    knob_descriptor=knob_new;
+    {CF key=str("hidDevices");cf.remove(stock,key);cf.release(key);}
+    cf.release(devices);cf.release(knob);
+    snprintf(path,sizeof(path),"%s/cluster-knob",root);assert(!unlink(path));assert(!rmdir(root));
+    assert(!unsetenv("PCM4_TEST_CLUSTER_CONFIG"));
+    input_info_cases+=stock_calls-before;
+    puts("PASS: actual hook knob advertisement, independent binary descriptor, repeated info, generator failure fallback and every allocation failure");
+}
 int main(void)
 {
     Mutable display,displays,result,feature_values,descriptor,request,requested;
@@ -371,7 +451,7 @@ int main(void)
         assert(!resolve_hook((void *)123,"AirPlayReceiverSessionTearDown",image,offset,4));
         puts("PASS: actual hook resolver: global collision, NEXT match, wrong-image candidates and missing teardown retain exact target guard");
     }
-    cf.string=text_new;cf.type=kind;cf.equal=cf_equal;cf.boolean_false=make(5);stock_platform=inbound_stock;stock_control=inbound_stock;cf.dict_type=dictionary_kind;cf.array_type=array_kind;
+    cf.string=text_new;cf.data=data_new;knob_descriptor=knob_new;cf.type=kind;cf.equal=cf_equal;cf.boolean_false=make(5);stock_platform=inbound_stock;stock_control=inbound_stock;cf.dict_type=dictionary_kind;cf.array_type=array_kind;
     cf.dict_count=count;cf.array_count=count;cf.keys=all_keys;cf.get=lookup;cf.at=element;
     cf.retain=retained;cf.release=released;cf.set=set_value;cf.remove=remove_value;
     cf.append=append_value;cf.integer=get_integer;cf.set_integer=set_integer;
@@ -390,19 +470,20 @@ int main(void)
     selected=element(get(response,"displays"),1);
     assert(integer(selected,"type",&okay)==111 && okay);
     assert(integer(selected,"widthPixels",NULL)==448 && !get(selected,"primaryInputDevice"));
-    assert(integer(selected,"widthPhysical",NULL)==121);
-    assert(integer(selected,"heightPhysical",NULL)==121);
+    assert(integer(selected,"widthPhysical",NULL)==110);
+    assert(integer(selected,"heightPhysical",NULL)==110);
     {CF view=cf.at(get(selected,"viewAreas"),0),safe=get(view,"safeArea");
      assert(integer(view,"widthPixels",NULL)==448 && integer(view,"heightPixels",NULL)==448);
-     assert(integer(safe,"originXPixels",NULL)==74 && integer(safe,"originYPixels",NULL)==74);
-     assert(integer(safe,"widthPixels",NULL)==300 && integer(safe,"heightPixels",NULL)==300);
+     assert(integer(safe,"originXPixels",NULL)==104 && integer(safe,"originYPixels",NULL)==44);
+     assert(integer(safe,"widthPixels",NULL)==240 && integer(safe,"heightPixels",NULL)==360);
      assert(get(view,"drawUIOutsideSafeArea")==cf.boolean_false);
-     assert(2*150*150<224*224); /* All four corners fit inside the assumed circle. */}
+     assert(120*120+180*180<224*224); /* All four corners fit inside the assumed circle. */}
     assert(count(get(selected,"altScreenSuggestUIURLs"))==3);
     assert(kind(get(cf.at(get(selected,"viewAreas"),0),"viewAreaTransitionControl"))==5);
     assert(count(get(response,"enabledFeatures"))==2);
     assert(integer(display,"widthPixels",NULL)==800 && get(display,"primaryInputDevice"));
     cf.release(response);
+    cluster_input_test(result);
     {unsigned i,baseline=live;
      for(i=0;i<info_allocations;i++) {
          fail_creation=(int)i;creation_calls=0;response=info_hook(NULL,NULL,NULL,&error);
@@ -549,7 +630,8 @@ int main(void)
      cf.release(session);}
     cf.release(request);cf.release(requested);cf.release(descriptor);
     cf.release(cf.boolean_false);cf.release(feature_values);cf.release(displays);cf.release(display);cf.release(result);
-    assert(!live && stock_calls==115+profile_info_cases+allocation_cases+teardown_cases);
+    assert(!live);
+    assert(stock_calls==115+profile_info_cases+input_info_cases+allocation_cases+teardown_cases);
     puts("PASS: auxiliary descriptor, stock features/ownership preserved, repeated info, missing-key and duplicate-stream delegation");
     puts("PASS: stock info/setup/security/start errors preserved; command reentry outside lifecycle lock; 100 auxiliary setup/teardown cycles with stable descriptors and CF objects");
     printf("PASS: %u individual CF string/dictionary/array creation failures across info/setup; stock result/ownership and cleanup retained\n",allocation_cases);

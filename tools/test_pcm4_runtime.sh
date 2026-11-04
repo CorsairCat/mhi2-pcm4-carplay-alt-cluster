@@ -17,6 +17,8 @@ $cc $common native/pcm4_command.c native/audi_alt111/alt111_control.c tests/test
 "$run_dir/command-test"
 $cc $common tests/test_pcm4_autostart.c -o "$run_dir/autostart-test"
 "$run_dir/autostart-test"
+$cc $common native/audi_alt111/alt111_video.c tests/test_pcm4_video_output.c $runtime_libs -o "$run_dir/video-output-test"
+"$run_dir/video-output-test"
 $cc $common -Wno-unused-function native/pcm4_crypto.c native/pcm4_identity.c \
     native/pcm4_arm_hook.c native/audi_alt111/alt111_resync.c native/audi_alt111/alt111_video.c native/pcm4_video_output.c tests/test_pcm4_hook.c $runtime_libs -o "$run_dir/hook-test"
 "$run_dir/hook-test"

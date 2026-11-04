@@ -50,8 +50,8 @@ class ShellSupervisorTests(unittest.TestCase):
             try: p.wait(timeout=4)
             except subprocess.TimeoutExpired: p.kill(); p.wait()
 
-    def until(self, predicate):
-        end = time.monotonic() + 4
+    def until(self, predicate, timeout=4):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             if predicate(): return
             time.sleep(.02)
@@ -249,7 +249,9 @@ while True:
             self.assertIsNone(p.poll()); self.assertNotIn('timeout:', self.log.read_text())
             data = b'\0\0\0\1\x67\0\0\0\0\1\x68\0\0\0\0\1\x65\xaa'
             client.sendall(b'P4AU' + len(data).to_bytes(4, 'little') + data)
-            self.until(lambda: 'progress timeout:' in self.log.read_text())
+            # Fifteen 250ms polls plus the final 1s health publication and shell
+            # overhead can exceed the ordinary 4s fixture wait.
+            self.until(lambda: 'progress timeout:' in self.log.read_text(), timeout=8)
             (self.ram / 'pcm4-renderer-stop').touch()
             self.assertEqual(p.wait(timeout=5), 0)
             self.assertFalse(marker.exists())

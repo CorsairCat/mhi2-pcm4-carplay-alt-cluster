@@ -54,12 +54,30 @@ case "${1-}" in
   stage6-install-all|stage7-install-all|stage6-revert-stock|stage7-revert-stock|stage6-stop-all)
     exec /bin/sh "$here/complete.sh" "$1" ;;
   stage6-collect) exec /bin/sh "$here/collect.sh" ;;
-  stage6-safe-status|stage6-safe-default|stage6-safe-tall|stage6-safe-custom)
+  stage6-safe-status|stage6-safe-default|stage6-safe-tall|stage6-safe-square|stage6-safe-custom)
     exec /bin/sh "$here/safe-area/action.sh" "$1" ;;
+  stage6-input-status)
+    echo 'Knob input advertisement experiment (applies on next CarPlay connection):'
+    if [ -f "$app/cluster-knob" ];then cat "$app/cluster-knob";else echo 'off (passive baseline)';fi
+    echo 'Requested ON uses features=2 and an independent OEM-generated knob descriptor.'
+    echo 'Collected hook logs report cluster-input-advertised: a=2,b=1 means knob advertised; a=0,b=0 means passive.' ;;
+  stage6-input-knob|stage6-input-passive)
+    verify_current
+    case "$1" in stage6-input-knob) value=on;;*) value=off;;esac
+    pending=$app/cluster-knob.new-$$
+    cleanup_input(){
+        rm -f "$pending"
+        if [ -z "$prefix" ];then sync && mount -ur /mnt/app || exit 2;fi
+    }
+    if [ -z "$prefix" ];then mount -uw /mnt/app || exit 2;fi
+    trap cleanup_input EXIT
+    echo "$value" > "$pending";chmod 644 "$pending";mv -f "$pending" "$app/cluster-knob"
+    echo "Saved knob advertisement: $value. Disconnect and reconnect CarPlay to apply."
+    echo 'ON advertises a knob on every connection; no HID registration or button events.' ;;
   stage6-status|stage7-status)
     verify_current
     echo "Complete installation: $mode"
-    for name in enabled autostart stage6-db-enabled stage7-page-enabled safe-area.conf;do
+    for name in enabled autostart stage6-db-enabled stage7-page-enabled safe-area.conf cluster-knob;do
         if [ -f "$app/$name" ];then echo "$name:";cat "$app/$name";else echo "ABSENT: $name";fi
     done
     for name in health response settings-a settings-b;do

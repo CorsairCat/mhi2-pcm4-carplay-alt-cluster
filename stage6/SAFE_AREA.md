@@ -2,27 +2,23 @@
 
 This Stage6/7 native-hook update adds calibration settings. Stage5 recovery
 binaries and scripts are preserved. The Java JARs, renderer, supervisor, video
-resolution (448x448), physical-size metadata and drawUIOutsideSafeArea=false
-are unchanged. No extra monitor or timer is added.
+resolution (448x448) and drawUIOutsideSafeArea=false are unchanged. The current
+build advertises 110x110 mm for a larger-text trial; the actual owner-measured
+display remains 121x121 mm. No extra monitor or timer is added.
 
-## One-time upgrade
+## Upgrade and controls
 
-Copy the contents of the new SD bundle's top-level folder onto the test SD card.
-Use the existing STOP/DISABLE action, then restart PCM before replacing binaries.
-If using Stage6 full, choose Stage6 INSTALL FULL DB OVERRIDE. If using the Stage7
-CAR page, choose Stage7 ADD CARPLAY SETTINGS PAGE to retain that page.
-Both use the new native hook; Java files have the same bytes as before.
-Restart PCM, check the existing DB status/migration as needed, then use Stage6
-ENABLE AUTO and restart as in the existing installation guide. Do not use the
-Stage5 installer for this feature: the preserved Stage5 hook has fixed geometry.
-No previous test receipt is required to install the updated Stage6/7 build.
+Use either complete installer described in [the installation guide](COMPLETE_INSTALL.md),
+then restart PCM. Both include the configurable hook. Existing saved geometry is
+preserved. The compiled default and fresh-install preference are now the
+owner-selected tall 240x360 rectangle at (104,44).
 
-## GEM controls: PCM4_SafeArea
+GEM > PCM4_Override_Options provides:
 
-- STATUS: saved rectangle and the configurable hook's last advertised rectangle.
-- DEFAULT 300x300: origin74,74; right/bottom374,374.
-- TALL 240x360: origin104,44; right/bottom344,404.
-- APPLY CUSTOM FROM SD: reads pcm4-tests/stage6/safe-area/custom.conf.
+- Safe area - default 240 x 360: origin104,44; right/bottom344,404.
+- Safe area - square 300 x 300: origin74,74; right/bottom374,374.
+- Safe area - status: saved rectangle and last advertised rectangle.
+- Safe area - APPLY custom.conf: reads pcm4-tests/stage6/safe-area/custom.conf.
 
 The custom file format is exactly:
 
@@ -56,7 +52,7 @@ existing updateViewArea command carries a viewAreaIndex, not new rectangle
 coordinates. Live preset switching needs a separate adapter/control integration
 and phone validation; editing custom.conf is not a live resize command.
 
-Missing configuration uses the compiled default74,74,300,300. Invalid, oversized,
+Missing configuration uses the compiled default104,44,240,360. Invalid, oversized,
 partial or nonregular configuration also falls back to that default. The native
 read is bounded96bytes and nonblocking; it does not affect frame handling.
 

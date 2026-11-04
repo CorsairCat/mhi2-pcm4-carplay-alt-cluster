@@ -114,16 +114,16 @@
   },
   "carplay": {
     "safe_area": {
-      "x": 74,
-      "y": 74,
-      "width": 300,
-      "height": 300
+      "x": 104,
+      "y": 44,
+      "width": 240,
+      "height": 360
     },
-    "physical_width_mm": 121,
-    "physical_height_mm": 121,
-    "geometry_selection": "Layout test candidate: owner-supplied 121x121 mm assumption; centered circular 448px aperture with 300px inscribed safe square. Physical dimensions and bezel alignment require validation; not inferred from PCM5 metadata.",
+    "physical_width_mm": 110,
+    "physical_height_mm": 110,
+    "geometry_selection": "Owner-selected tall 240x360 safe area at (104,44) within the centered 448px circular aperture. Advertised physical size reduced to 110x110 mm for a larger-text layout trial; owner-supplied actual display size remains 121x121 mm. Exact iPhone UI scaling requires vehicle confirmation.",
     "safe_area_shape": "centered_circle",
-    "layout_runtime_verified": false
+    "layout_runtime_verified": true
   },
   "blockers": [
     "Validate target startup/ARM text permissions and actual hook call ordering; compiled hooks are a vehicle-test candidate.",

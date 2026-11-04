@@ -14,7 +14,7 @@ related projects to Porsche-specific firmware, graphics routing and HMI logic.
 It uses wired CarPlay and the existing navigation display connection. It requests
 an additional presentation from the phone rather than mirroring the center screen.
 
-**Current owner test candidate: r13, with two installation choices.**
+**Current owner test candidate: r17, with two installation choices.**
 
 - **Install without PCM native UI** installs the complete cluster override,
   persistent preferences, renderer and shell supervisor.
@@ -27,17 +27,33 @@ Internal `stage6/` and `stage7/` names remain for compatibility with installed
 scripts and older recovery exports; the GEM uses the descriptive names above.
 
 The owner verified cluster video, automatic operation and database persistence
-on the development vehicle. The returned run still lost the override while
-native frame processing continued. The current candidate replaces per-frame
-marker recreation with one heartbeat file updated about every 500 ms and adds a
-Java timestamp fallback. It also corrects settings-page widget initialization.
-These fixes pass offline checks but still need a vehicle retest. The actual PCM
-J9 probe has not successfully started in the generic QNX QEMU guest.
+on the development vehicle, and now reports that the override keeps running.
+The stable heartbeat and Java timestamp fallback are retained. The current
+candidate adds a full-width CAR settings page with OEM checkboxes and confirmed
+save feedback, a tall 240x360 safe-area default, and a 110x110 mm display-size
+advertisement for a larger-text trial. The measured display remains 121x121 mm;
+the new settings-page appearance and exact phone text scaling need a vehicle
+retest. The actual PCM J9 probe has not successfully started in the generic QNX
+QEMU guest.
 
 Generated SD packages, firmware, OEM-derived Java binaries and vehicle evidence
 are kept in ignored `private/` storage and are not published in this repository.
 The current local SD snapshot ZIP and its checksum are in
 `private/releases/current/`; extract its contents directly to the SD root.
+
+## Vehicle demos
+
+Owner-supplied photos from the development vehicle, before the r16/r17 settings-page
+and text-size updates. They demonstrate cluster navigation and the CAR menu entry;
+they do not verify the current settings subpage or the 110 mm scaling trial.
+
+![CarPlay navigation on the PCM4 main display and instrument cluster](docs/images/cluster-navigation-demo.jpg)
+
+*Separate navigation views on the center display and cluster, using the tall cluster layout.*
+
+![CarPlay settings entry added to the stock PCM CAR vehicle settings](docs/images/carplay-settings-entry-demo.jpg)
+
+*CarPlay settings entry in the stock CAR menu. The updated full-width subpage is not pictured.*
 
 ## Installation and development guides
 

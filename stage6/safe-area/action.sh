@@ -12,14 +12,14 @@ app=$prefix/mnt/app/root/pcm4-projection
 fail() { echo "$*" >&2; exit 2; }
 show() {
     echo 'Saved for the next CarPlay connection:'
-    if [ -f "$app/safe-area.conf" ]; then cat "$app/safe-area.conf";else echo 'Absent: compiled default (74,74), 300x300';fi
+    if [ -f "$app/safe-area.conf" ]; then cat "$app/safe-area.conf";else echo 'Absent: compiled default (104,44), 240x360';fi
     echo 'Last advertised geometry (diagnostic record, not proof the process is still running):'
     if [ -f "$prefix/tmp/pcm4-safe-area-active" ]; then cat "$prefix/tmp/pcm4-safe-area-active";else echo 'No record from the configurable hook yet';fi
 }
 case "${1-}" in
   stage6-safe-status) show;exit 0 ;;
-  stage6-safe-default) x=74;y=74;w=300;h=300 ;;
-  stage6-safe-tall) x=104;y=44;w=240;h=360 ;;
+  stage6-safe-square) x=74;y=74;w=300;h=300 ;;
+  stage6-safe-default|stage6-safe-tall) x=104;y=44;w=240;h=360 ;;
   stage6-safe-custom)
     file=$here/custom.conf
     [ -f "$file" ] || fail 'Missing SD stage6/safe-area/custom.conf'
