@@ -1,14 +1,15 @@
 # Install the CarPlay cluster override through M.I.B.
 
-This guide describes the current combined installers. The prepared card offers
-**Install without PCM native UI** and **Install with PCM native UI**. Both install
-the cluster video override; the second also adds a CarPlay settings page to CAR.
-The internal `stage6` and `stage7` file names identify those two payloads.
+This guide covers the public v0.4.2 wired SD installers. In the regional GEM
+menu, **Install Wired CarPlay + Alt Screen** adds the CAR settings page.
+**Install Alt Screen without CAR page** provides the same cluster override
+with settings in GEM. Internal `stage6` and `stage7` names identify the two payloads.
 
-The development baseline is Porsche Macan PCM4/MHI2, US POG11 MU1476. Database
-persistence and an earlier video implementation worked on the owner's vehicle.
-The latest readiness and native settings-page fixes still need a vehicle retest.
-This package is not an installer for arbitrary MHI2, MHI2Q or PCM5 units.
+Use the card for your exact PCM4 train and MU. The release supports CN
+`MHI2_CN_POG11_K0816` / MU0815, EU `MHI2_ER_POG11_K5126_1` / MU1394,
+and US `MHI2_US_POG11_K5186_1` / MU1476. The archived v0.4.2 installers
+passed offline checks. USB projection and display rendering still need
+validation on the matching car. [Download the latest wired release](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest)
 
 ## 1. Establish M.I.B. access
 
@@ -37,16 +38,12 @@ vehicle power during installation and retain a recovery route for your unit.
 1. Use a full-size SD card with an MBR partition table and FAT32 filesystem for
    this tested workflow. Leave its write-protect switch unlocked. The M.I.B.
    upstream guide also specifies FAT32 and a full-size card.
-2. Obtain a complete prepared runtime SD package matching this firmware. In the
-   development workspace, the current snapshot and checksum are under
-   `private/releases/current/`. This source repository does not contain the
-   proprietary-derived payloads. See [building and porting](BUILD_AND_PORT.md)
-   if you are assembling a package.
+2. Download the wired ZIP matching your train and MU, together with
+   `SHA256SUMS.txt` from the same release. [v0.4.2 assets](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.4.2)
 3. Verify the accompanying ZIP checksum on the computer. On macOS, for example,
    run `shasum -a 256 package.zip` and compare it with the supplied checksum.
-4. Extract the ZIP and copy the **contents** to the card root. The current
-   `pcm4-current-sd-native-ui-*.zip` has files directly at its archive root.
-   Some older archives contain a wrapping directory: copy its contents instead.
+4. Extract the v0.4.2 ZIP directly to the card root. It contains `esd/`,
+   `pcm4-tests/`, and `README-INSTALL.md` at the archive root.
 5. Check that the following paths exist directly on the SD:
 
    ```text
@@ -61,10 +58,9 @@ vehicle power during installation and retain a recovery route for your unit.
    README-INSTALL.md
    ```
 
-6. Use the prepared **runtime** card, separate from a firmware-update card.
-   The current runtime package omits update triggers and firmware-update
-   metadata. Do not add `Swdlautorun.txt` or `metainfo2.txt` from an AIO/M.I.B.
-   installer to it: those belong to the separate update/setup process.
+6. Use the prepared runtime card through GEM. Keep `Swdlautorun.txt`,
+   `metainfo2.txt`, and other firmware update files on the separate
+   firmware or M.I.B. setup media.
 7. Where supplied, verify `SHA256SUMS` against the extracted files or card.
    On Linux, run `sha256sum -c SHA256SUMS` from the directory containing it.
    Eject the card normally after copying finishes, then insert it in **SD1**.
@@ -75,26 +71,26 @@ write failure is an installation failure, not a reason to skip diagnostics.
 
 ## 3. Choose one installation
 
-Open GEM. Depending on how GEM renders screen identifiers, underscores may
-appear in the submenu titles.
+Open **PCM4_CN_Wired_CarPlay**, **PCM4_EU_Wired_CarPlay**, or
+**PCM4_US_Wired_CarPlay** in GEM. The display may render underscores as spaces.
 
-| Choice | GEM screen | Install action | Result |
-| --- | --- | --- | --- |
-| Without native settings UI | `Install_without_PCM_native_UI` | **Install without PCM native UI** | Cluster override; settings through GEM |
-| With native settings UI | `Install_with_PCM_native_UI` | **Install with PCM native UI** | Same override plus a CarPlay settings page under CAR |
+| Install action | Result |
+| --- | --- |
+| **Install Wired CarPlay + Alt Screen** | Cluster override and a CarPlay settings page under CAR |
+| **Install Alt Screen without CAR page** | Cluster override with settings in GEM |
 
-1. Select **one** install action. Both work from stock or a recognized earlier
-   project installation. You do not need to install one before the other, run
-   the old Stage0–5 actions, or perform a separate DB migration test.
-2. Allow it to finish. Do not remove the card or interrupt the action. Success
+1. Run **Back up CarPlay recovery files** and copy the exported folder to your
+   computer. Then select one install action from the table. Both work from
+   stock or a recognized earlier project installation.
+2. Leave the card inserted until the action finishes. Success
    requires the project action's final **PASS**; a generic M.I.B. completion
    banner alone does not establish success.
 3. The action verifies payloads and existing identities, preserves stock files,
    installs the chosen Java addon and native components, and enables automatic
    startup. It exports recovery files to `pcm4-tests/backups/` on SD.
-4. If it reports a live renderer or a retained supervisor lock, restart PCM and
-   retry the same install action. Do not delete the lock manually or bypass an
-   unknown-file/hash refusal. Inspect the error and keep the backup.
+4. If it reports a live renderer or a retained lock from an older installer,
+   fully restart PCM and retry. For an unknown-file or integrity error, keep
+   the error and the backup for review.
 5. After **PASS**, perform a **full PCM restart** using the documented method for
    your unit. Switching the screen off is not proof of a full process restart.
    Restart loads the replaced hook and Java classes; the installer does not
@@ -155,9 +151,10 @@ Java readiness and a visible cluster surface are distinct observations.
 
 ## 6. Disable or restore stock
 
-**STOP / DISABLE override** stops current rendering and automatic operation. To
-remove the installation, choose **Revert everything to stock** in either install
-menu, wait for **PASS**, and fully restart PCM.
+**STOP / DISABLE override** stops current rendering and automatic operation.
+To restore stock, choose **Restore Stock CarPlay Files** in the regional menu,
+wait for **PASS**, and fully restart PCM. If a wireless test is staged, reset
+it from the matching wireless card and restart before running wired restore.
 
 Both restore actions cover recognized earlier project stages and restore the
 verified stock `dio_manager` and `lsd.sh` files. They remove/archive the project

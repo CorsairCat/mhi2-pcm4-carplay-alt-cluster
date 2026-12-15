@@ -1,5 +1,11 @@
 # CarPlay cluster override installation
 
+For the public CN, EU, and US v0.4.2 cards, use the
+[regional SD1 installation guide](../docs/INSTALL_WITH_MIB.md). The regional
+menu includes **Back up CarPlay recovery files**, **Install Wired CarPlay +
+Alt Screen**, **Install Alt Screen without CAR page**, and **Restore Stock
+CarPlay Files**. The prepared SD card runs through GEM on the matched firmware.
+
 The GEM offers Install without PCM native UI, its options submenu, and
 Install with PCM native UI. The native UI means the added CAR settings page;
 both options include the CarPlay cluster override. Earlier stage menus are removed from this release. Old release archives,
@@ -36,6 +42,9 @@ Checkboxes update automatically after the database confirms the save. Repeated
 taps while a save is pending are ignored. Override ON/OFF is a saved connection
 preference: disconnect/reconnect CarPlay after changing it, as the page status
 says. Mode/speed-limit/ETA use the existing live command path.
+
+For center-screen-only CarPlay, turn off **Cluster CarPlay override**, wait for
+the save confirmation, then disconnect and reconnect CarPlay.
 The installed file set otherwise matches Stage6 except for the Stage7 Java JAR
 and page-enable flag. No prior-test unlock gates are added.
 

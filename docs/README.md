@@ -2,8 +2,18 @@
 
 Start with [installation through M.I.B.](INSTALL_WITH_MIB.md) or
 [building and porting to another car](BUILD_AND_PORT.md).
+The [latest public release](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest)
+contains the wired SD cards. Experimental wireless trial notes are available
+for [CN MU0815](CN_MU0815_RUNTIME_TRIAL.md) and [US MU1476](US_MU1476_RUNTIME_TRIAL.md).
+The [CN K0816 / MU0815 port record](CN_K0816_MU0815_PORT.md) covers the
+firmware, Java, wireless and recovery changes from US MU1476 to CN Full R2.
+The [EU K5126_1 / MU1394 wired port record](EU_K5126_MU1394_WIRED_PORT.md)
+covers the wired Alt Screen release through v0.4.2.
+The [v0.4 wired release audit](research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
+checks the CN, EU and US ZIPs against the returned vehicle logs.
 The [complete installer reference](../stage6/COMPLETE_INSTALL.md) records current payload/recovery behavior.
-Choose **Install without PCM native UI** or **Install with PCM native UI**.
+The regional menu offers **Install Wired CarPlay + Alt Screen** and
+**Install Alt Screen without CAR page**.
 
 [Safe-area configuration](../stage6/SAFE_AREA.md) covers next-connection profile changes.
 

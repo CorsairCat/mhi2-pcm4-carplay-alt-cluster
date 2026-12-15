@@ -1,0 +1,18 @@
+--- a/wireless/si/si_controller.c
++++ b/wireless/si/si_controller.c
+@@ -375,6 +375,15 @@
+         }
+         pthread_mutex_unlock(&lock);
+         result=valid?(unsigned)control.ops.child_state(ctx,r.event_kind,r.native_state,r.event_cookie):SI_STALE;
++        if (result==SI_OK && r.event_kind==SI_ASI_STATE &&
++            (r.native_state==3 || r.native_state==5)) {
++            const char *receipt="/ramdisk/var/run/pcm4-wireless/session.verified";
++            int fd=open(receipt,O_WRONLY|O_CREAT|O_EXCL,0600);
++            if (fd>=0) {
++                int published=write(fd,"1\n",2)==2;
++                if (close(fd) || !published) unlink(receipt);
++            }
++        }
+         pthread_mutex_lock(&lock);t->state=3;t->reply.result=result;fill(&t->reply,p);
+         pthread_mutex_unlock(&lock);return;
+     }

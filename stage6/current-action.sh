@@ -54,6 +54,7 @@ case "${1-}" in
   stage6-install-all|stage7-install-all|stage6-revert-stock|stage7-revert-stock|stage6-stop-all)
     exec /bin/sh "$here/complete.sh" "$1" ;;
   stage6-collect) exec /bin/sh "$here/collect.sh" ;;
+  stage7-wireless-baseline) exec /bin/sh "$base/stage7/wireless-baseline.sh" "$verify" ;;
   stage6-safe-status|stage6-safe-default|stage6-safe-tall|stage6-safe-square|stage6-safe-custom)
     exec /bin/sh "$here/safe-area/action.sh" "$1" ;;
   stage6-input-status)

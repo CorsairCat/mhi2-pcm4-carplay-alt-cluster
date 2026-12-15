@@ -2,6 +2,9 @@ package local.pcm4;
 
 import java.io.*;
 import java.util.ArrayList;
+import java.util.Locale;
+import de.audi.atip.i18n.ILanguageManager;
+import de.audi.atip.i18n.Language;
 import com.elektrobit.hmi.widgets.core.*;
 import com.elektrobit.hmi.widgets.core.renderer.*;
 import de.audi.atip.hmi.view.Screen;
@@ -44,7 +47,7 @@ public final class Stage7Page {
         if(!(candidate instanceof ListMenu) || candidate.getParent()==null){health("ERROR stock list absent");return original;}
         ListMenu stock=(ListMenu)candidate;
         Panel panel=new Panel(stock,find(root,"screenTitleLabel"),find(root,"carImage"));
-        Row entry=new Row(panel,-1,"CarPlay settings");
+        Entry entry=new Entry(panel);
         if("test\n".equals(mode)) {
             health("PASS construction-only; controls=4; stock tree unchanged; no DB writes");return original;
         }
@@ -71,8 +74,101 @@ public final class Stage7Page {
         try {Widget found=find(root,MARKER);if(found instanceof Panel)((Panel)found).close(false);}
         catch(Throwable failure){health("ERROR leave "+failure.getClass().getName());}
     }
+    private static Locale displayLocale() {
+        try {
+            ILanguageManager manager=Widget.framework==null?null:Widget.framework.getLanguageMgr();
+            Language language=manager==null?null:manager.getCurrentLanguage("LANG_COMPONENT_HMI");
+            Locale locale=language==null?null:language.getLocale();
+            if(locale!=null)return locale;
+        }catch(RuntimeException unavailable) { }
+        return Locale.getDefault();
+    }
+
+    static final class Text {
+        // English message key, German, French, Italian, Spanish.
+        private static final String[][] EUROPEAN={
+            {"CarPlay settings","CarPlay-Einstellungen","Réglages CarPlay","Impostazioni CarPlay","Ajustes de CarPlay"},
+            {"Cluster CarPlay override","CarPlay im Kombiinstrument","CarPlay au combiné","CarPlay nel quadro strumenti","CarPlay en el cuadro de instrumentos"},
+            {"Mode: ","Modus: ","Mode : ","Modalità: ","Modo: "},
+            {"unknown","unbekannt","inconnu","sconosciuta","desconocido"},
+            {"Map only","Nur Karte","Carte seule","Solo mappa","Solo mapa"},
+            {"Instructions only","Nur Navigationshinweise","Guidage seul","Solo indicazioni","Solo indicaciones"},
+            {"Map + instructions","Karte und Navigationshinweise","Carte et guidage","Mappa e indicazioni","Mapa e indicaciones"},
+            {"Speed limit","Tempolimit","Limitation de vitesse","Limite di velocità","Límite de velocidad"},
+            {"Arrival info (ETA)","Voraussichtliche Ankunft","Heure d’arrivée estimée","Arrivo previsto","Hora estimada de llegada"},
+            {"Back to vehicle settings","Zurück zu den Fahrzeugeinstellungen","Retour aux réglages du véhicule","Torna alle impostazioni del veicolo","Volver a los ajustes del vehículo"},
+            {" - unavailable"," – nicht verfügbar"," – indisponible"," – non disponibile"," – no disponible"},
+            {" (phone default)"," (Telefoneinstellung)"," (selon le téléphone)"," (come sul telefono)"," (según el teléfono)"},
+            {"Database not loaded","Einstellungen nicht geladen","Réglages non chargés","Impostazioni non caricate","Ajustes sin cargar"},
+            {"Settings loaded","Einstellungen geladen","Réglages chargés","Impostazioni caricate","Ajustes cargados"},
+            {"Saving settings...","Einstellungen werden gespeichert…","Enregistrement des réglages…","Salvataggio impostazioni…","Guardando ajustes…"},
+            {"Settings saved","Einstellungen gespeichert","Réglages enregistrés","Impostazioni salvate","Ajustes guardados"},
+            {"Saved ON - reconnect CarPlay to apply","Aktiviert. CarPlay neu verbinden.","Activé. Reconnectez CarPlay.","Attivato. Ricollega CarPlay.","Activado. Vuelve a conectar CarPlay."},
+            {"Saved OFF - reconnect CarPlay to apply","Deaktiviert. CarPlay neu verbinden.","Désactivé. Reconnectez CarPlay.","Disattivato. Ricollega CarPlay.","Desactivado. Vuelve a conectar CarPlay."},
+            {"Unable to save settings","Speichern fehlgeschlagen","Échec de l’enregistrement","Salvataggio non riuscito","No se pudieron guardar los ajustes"},
+            {"Settings unavailable - try again","Einstellungen nicht verfügbar. Erneut versuchen.","Réglages indisponibles. Réessayez.","Impostazioni non disponibili. Riprova.","Ajustes no disponibles. Inténtalo de nuevo."}
+        };
+        final boolean chinese,traditional;
+        private final int european;
+        Text(Locale locale) {
+            String language=locale.getLanguage();
+            chinese="zh".equals(language);
+            String country=locale.getCountry();
+            traditional="TW".equals(country)||"HK".equals(country)||"MO".equals(country);
+            european="de".equals(language)?1:"fr".equals(language)?2:
+                "it".equals(language)?3:"es".equals(language)?4:0;
+        }
+        String label(String en,String cn,String tw) {
+            if(chinese)return traditional?tw:cn;
+            if(european!=0)for(int i=0;i<EUROPEAN.length;i++){
+                if(en.equals(EUROPEAN[i][0]))return EUROPEAN[i][european];
+            }
+            return en;
+        }
+        String title() {return label("CarPlay settings","CarPlay 设置","CarPlay 設定");}
+        String result(String english) {
+            if("Database not loaded".equals(english))return label(english,"尚未加载设置","尚未載入設定");
+            if("Settings loaded".equals(english))return label(english,"设置已加载","設定已載入");
+            if("Saving settings...".equals(english))return label(english,"正在保存…","正在儲存…");
+            if("Settings saved".equals(english))return label(english,"设置已保存","設定已儲存");
+            if("Saved ON - reconnect CarPlay to apply".equals(english))
+                return label(english,"已开启，请重新连接 CarPlay","已開啟，請重新連接 CarPlay");
+            if("Saved OFF - reconnect CarPlay to apply".equals(english))
+                return label(english,"已关闭，请重新连接 CarPlay","已關閉，請重新連接 CarPlay");
+            if(english.startsWith("ERROR ") && (chinese || european!=0))
+                return label("Unable to save settings","无法保存设置","無法儲存設定");
+            return english;
+        }
+    }
+
+    static final class Entry extends Button {
+        final Panel panel;
+        Entry(Panel panel) {
+            super(0,0,478,120);
+            this.panel=panel;
+            setWidgetName("pcm4-stage7-row--1");setLongPressTime(0);
+            setRenderer(new GroupButtonRenderer(this));
+            // Match the stock CAR landing list: Button > VGroup > HGroup > label.
+            VGroup column=new VGroup(0,0,478,120);
+            column.setRenderer(new VGroupRenderer(column));
+            column.setItemSpacing(new int[]{0,0});
+            HGroup line=new HGroup(0,0,478,52);
+            line.setRenderer(new HGroupRenderer(line));
+            line.setItemSpacing(new int[]{20,0});
+            Label heading=new Label(0,0,438,48);
+            LabelRenderer renderer=new LabelRenderer(heading);
+            renderer.setFonts(FontFactory.getFonts(1));heading.setRenderer(renderer);
+            heading.setButtonType(1);heading.setTouchAreaMode(1);heading.setYBaseline(39);
+            heading.setText(panel.labels.title());
+            line.add(heading);column.add(line);add(column);
+        }
+        public void fireEvent(){
+            try {panel.show();}
+            catch(Throwable failure){health("ERROR action "+failure.getClass().getName());}
+        }
+    }
     static final class Panel extends ListMenu implements Stage6Settings.UiListener {
-        final ListMenu stock;final Label title;final Widget carImage;final Row[] rows=new Row[6];
+        final ListMenu stock;final Label title;final Widget carImage;final Row[] rows=new Row[6];final Text labels=new Text(displayLocale());
         String stockTitle;boolean open,stockVisible,imageVisible;
         private boolean refreshQueued;
         Panel(ListMenu stock,Widget title,Widget carImage) {
@@ -102,23 +198,35 @@ public final class Stage7Page {
         }
         void refresh() {
             int p=Stage6Settings.currentProfile();boolean known=p>=0,busy=Stage6Settings.uiBusy();
-            rows[0].text.setText("Cluster CarPlay override");rows[0].checked(known && (p&256)!=0);
-            rows[1].text.setText("Mode: "+(!known?"unknown":(p&3)==1?"Map only":(p&3)==2?"Instructions only":"Map + instructions"));
-            rows[2].text.setText("Speed limit"+policy(p,2));rows[2].checked(known && (p&12)==4);
-            rows[3].text.setText("Arrival info (ETA)"+policy(p,4));rows[3].checked(known && (p&48)==16);
-            rows[4].text.setText(Stage6Settings.currentResult());rows[5].text.setText("Back to vehicle settings");
+            rows[0].text.setText(labels.label("Cluster CarPlay override","仪表盘 CarPlay 显示","儀錶板 CarPlay 顯示"));rows[0].checked(known && (p&256)!=0);
+            rows[1].text.setText(labels.label("Mode: ","模式：","模式：")+(!known?labels.label("unknown","未知","未知"):
+                (p&3)==1?labels.label("Map only","仅地图","僅地圖"):
+                (p&3)==2?labels.label("Instructions only","仅导航提示","僅導航提示"):
+                labels.label("Map + instructions","地图和导航提示","地圖和導航提示")));
+            rows[2].text.setText(labels.label("Speed limit","限速提示","速限提示")+policy(p,2));rows[2].checked(known && (p&12)==4);
+            rows[3].text.setText(labels.label("Arrival info (ETA)","预计到达时间","預計抵達時間")+policy(p,4));rows[3].checked(known && (p&48)==16);
+            rows[4].text.setText(labels.result(Stage6Settings.currentResult()));
+            rows[5].text.setText(labels.label("Back to vehicle settings","返回车辆设置","返回車輛設定"));
             for(int i=0;i<4;i++)rows[i].setEnabled(known && !busy);
             setInvalid(true);
         }
-        static String policy(int p,int shift) {return p<0?" - unavailable":((p>>shift)&3)==0?" (phone default)":"";}
+        String policy(int p,int shift) {
+            return p<0?labels.label(" - unavailable","（不可用）","（無法使用）"):
+                ((p>>shift)&3)==0?labels.label(" (phone default)","（跟随手机）","（依手機設定）"):"";
+        }
         void show() {
             if(open)return;
             refresh();stockTitle=title==null?null:title.getText();stockVisible=stock.isVisible();
             imageVisible=carImage!=null && carImage.isVisible();
+            // The OEM scroll reset moves only the first item. Lay out the
+            // entire list before showing it or handing focus back to it.
+            resetScrollPos();
+            alignToTop();
+            updateItemPositions(true,0,true,-1);
             stock.setVisible(false);if(carImage!=null)carImage.setVisible(false);
             setVisible(true);open=true;Stage6Settings.observe(this);
-            if(title!=null)title.setText("CarPlay settings");
-            stock.looseFocus();requestDDSFocus(this,getDDSFocusPriority());resetScrollPos();
+            if(title!=null)title.setText(labels.title());
+            stock.looseFocus();requestDDSFocus(this,getDDSFocusPriority());
             health("OPEN CarPlay page");
         }
         void close(boolean focus) {
@@ -130,7 +238,7 @@ public final class Stage7Page {
             health("CLOSED CarPlay page");
         }
         void selected(int index) {
-            if(index==-1){show();return;}if(index==5){close(true);return;}
+            if(index==5){close(true);return;}
             int p=Stage6Settings.currentProfile();String action;
             if(index==4){if(p>=0){refresh();return;}action="migrate";}
             else if(p<0 || Stage6Settings.uiBusy()){refresh();return;}
@@ -139,7 +247,7 @@ public final class Stage7Page {
             else if(index==2)action=(p&12)==4?"cluster-speed-off":"cluster-speed-on";
             else action=(p&48)==16?"cluster-eta-off":"cluster-eta-on";
             boolean accepted=Stage6Settings.selectFromUi(action);refresh();
-            if(!accepted)rows[4].text.setText("Settings unavailable - try again");
+            if(!accepted)rows[4].text.setText(labels.label("Settings unavailable - try again","设置暂不可用，请重试","設定暫時無法使用，請重試"));
             health(accepted?"QUEUED "+action:"NOT QUEUED "+action);
         }
     }
@@ -161,14 +269,14 @@ public final class Stage7Page {
     static final class Row extends Button {
         final Panel panel;final int index;final Label text;final Tick tick;
         Row(Panel panel,int index,String label) {
-            super(0,0,index==-1?478:756,index==-1?120:72);this.panel=panel;this.index=index;
+            super(0,0,756,72);this.panel=panel;this.index=index;
             setWidgetName("pcm4-stage7-row-"+index);setLongPressTime(0);
             setRenderer(new GroupButtonRenderer(this));
             tick=index==0 || index==2 || index==3?new Tick(panel,index):null;
-            int offset=tick==null?(index==-1?0:24):84;
+            int offset=tick==null?24:84;
             text=new Label(offset,0,getWidth()-offset-20,52);
             LabelRenderer renderer=new LabelRenderer(text);renderer.setFonts(FontFactory.getFonts(1));text.setRenderer(renderer);
-            text.setText(label);text.setYBaseline(index==-1?39:48);
+            text.setText(label);text.setYBaseline(48);
             add(text);if(tick!=null)add(tick);
         }
         void checked(boolean value){if(tick!=null)tick.checked(value);}

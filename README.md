@@ -1,9 +1,7 @@
 # Porsche PCM4 CarPlay Cluster Projection
 
-> **Experimental prerelease — use at your own risk. The latest Stage6/7 changes
-> have not been tested on a real car.** It may disrupt PCM or cluster operation and require
-> recovery. It is provided without warranty; offline test results do not establish
-> vehicle safety, compatibility or reliability.
+[![Latest release](https://img.shields.io/github/v/release/CorsairCat/mhi2-pcm4-carplay-alt-cluster?sort=date&label=latest%20release)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest)
+[![Total release downloads](https://img.shields.io/github/downloads/CorsairCat/mhi2-pcm4-carplay-alt-cluster/total?label=release%20downloads)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases)
 
 A development project to bring a separate, iPhone-generated CarPlay navigation
 view to the instrument cluster of a Porsche Macan with PCM4/MHI2, while keeping
@@ -14,32 +12,46 @@ related projects to Porsche-specific firmware, graphics routing and HMI logic.
 It uses wired CarPlay and the existing navigation display connection. It requests
 an additional presentation from the phone rather than mirroring the center screen.
 
-**Current owner test candidate: r17, with two installation choices.**
+## Download wired v0.4.2
 
-- **Install without PCM native UI** installs the complete cluster override,
-  persistent preferences, renderer and shell supervisor.
-- **Install with PCM native UI** installs the same override and adds a CarPlay
-  settings page under the PCM CAR settings.
+Choose the ZIP that matches the PCM firmware train and MU. These are experimental
+SD installers. The region checks, backup, install, and restore paths passed
+offline. USB projection and screen rendering on each vehicle remain field checks.
 
-Both install actions enable automatic startup. Read the
-[complete install and stock restore instructions](stage6/COMPLETE_INSTALL.md).
-Internal `stage6/` and `stage7/` names remain for compatibility with installed
-scripts and older recovery exports; the GEM uses the descriptive names above.
+| Region | PCM4 firmware | SD package |
+| --- | --- | --- |
+| CN | `MHI2_CN_POG11_K0816` / MU0815 | [CN wired Alt Screen ZIP][cn-wired] |
+| EU | `MHI2_ER_POG11_K5126_1` / MU1394 | [EU wired Alt Screen ZIP][eu-wired] |
+| US | `MHI2_US_POG11_K5186_1` / MU1476 | [US wired Alt Screen ZIP][us-wired] |
 
-The owner verified cluster video, automatic operation and database persistence
-on the development vehicle, and now reports that the override keeps running.
-The stable heartbeat and Java timestamp fallback are retained. The current
-candidate adds a full-width CAR settings page with OEM checkboxes and confirmed
-save feedback, a tall 240x360 safe-area default, and a 110x110 mm display-size
-advertisement for a larger-text trial. The measured display remains 121x121 mm;
-the new settings-page appearance and exact phone text scaling need a vehicle
-retest. The actual PCM J9 probe has not successfully started in the generic QNX
-QEMU guest.
+[Latest GitHub release][latest-release] · [v0.4.2 SHA-256 checksums][wired-checksums] · [Wired release verification](docs/research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
 
-Generated SD packages, firmware, OEM-derived Java binaries and vehicle evidence
-are kept in ignored `private/` storage and are not published in this repository.
-The current local SD snapshot ZIP and its checksum are in
-`private/releases/current/`; extract its contents directly to the SD root.
+### Prepare and install from SD1
+
+1. Confirm you can open the M.I.B. Green Engineering Menu (GEM) before preparing this card.
+2. Verify the ZIP checksum. Extract its contents directly to a writable FAT32 SD card root, then insert it in SD1.
+3. Open **PCM4_CN_Wired_CarPlay**, **PCM4_EU_Wired_CarPlay**, or **PCM4_US_Wired_CarPlay** in GEM. Run **Back up CarPlay recovery files** and keep a copy of `pcm4-tests/backups/`.
+4. Select **Install Wired CarPlay + Alt Screen** for the CAR settings page, or **Install Alt Screen without CAR page** for GEM controls. Wait for **PASS**, fully restart PCM, and reconnect the iPhone by USB.
+5. To undo the installation, select **Restore Stock CarPlay Files**, wait for **PASS**, and fully restart PCM.
+
+Use this card through GEM. The ZIP installs application files on the matching
+firmware. Firmware flashing and M.I.B. setup use their own update media and
+procedures. If an older installer left a lock, fully restart PCM before using
+v0.4.2. [Full SD setup and recovery instructions](docs/INSTALL_WITH_MIB.md)
+
+### Wireless field-test builds
+
+CN MU0815 and US MU1476 have separate Full R2 test builds with a one-boot
+trial, an immediate local-only discovery path when the PCM reports no uplink,
+and saved firewall profiles after a successful trial. iPhone pairing, the
+first installed reboot, and USB handoff still need vehicle verification.
+The public v0.4.2 release contains the wired cards. [CN trial notes](docs/CN_MU0815_RUNTIME_TRIAL.md) · [US trial notes](docs/US_MU1476_RUNTIME_TRIAL.md)
+
+[latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
+[cn-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-cn-k0816-mu0815-wired-alt-screen-v0.4.2-sd.zip
+[eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.2-sd.zip
+[us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-us-mu1476-wired-alt-screen-v0.4.2-sd.zip
+[wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/SHA256SUMS.txt
 
 ## Vehicle demos
 
@@ -71,9 +83,9 @@ they do not verify the current settings subpage or the 110 mm scaling trial.
 | Vehicle | 2017 Porsche Macan, PCM4/MHI2 |
 | Original owner-reported firmware | `MHI2_US_POG11_P3300`, MU0809, hardware051 |
 | Inspected development reference | `MHI2_US_POG11_K5186_1`, MU1476, supplied AIO reference |
-| Intended test baseline | MU1476; installed component identities must match the inspected reference |
-| Connection | Wired CarPlay |
-| Candidate video profile | 448×448, up to30fps; fresh-install safe area240×360 at(104,44), physical metadata121×121mm |
+| Release compatibility | CN MU0815, EU MU1394 and US MU1476 with matching component identities |
+| Connection | USB in v0.4.2; experimental wireless builds for CN and US |
+| Candidate video profile | 448×448, up to 30 fps; fresh-install safe area 240×360 at (104,44); 110×110 mm advertised size |
 | Candidate graphics/HMI route | NvSS output0, logical displayable60, terminal1, context900=[60] |
 
 Output0 follows a conditional offline boot/driver trace. Displayable60 and
@@ -84,8 +96,8 @@ is not a recommendation to install that firmware package.
 The first goal is auxiliary map video with automatic navigation-page handover
 and restoration of the latest stock request. Native turn arrows and speed-limit
 fields are preferred follow-on work. They require a separate Porsche guidance
-data path and are not implemented by this video candidate. Wireless CarPlay and
-Android Auto implementation are outside this project's scope.
+data path. The released cluster view displays the auxiliary presentation
+rendered by the iPhone.
 
 ## How it works
 
@@ -155,6 +167,7 @@ implementation follow-ups and latest engineering record for current status.
 | `integration/` | Installer, explicit controls, rollback and operating instructions |
 | `stage6/` | Complete install/restore, persistent preferences, GEM options and safe-area configuration |
 | `stage7/` | Optional PCM CAR settings page and Java UI integration |
+| `wireless-us/` | CN and US test-card scripts, packagers, build patches and host checks |
 | `tests/` | Host fixtures and isolated integration tests |
 | `tools/` | Analysis, profile generation, build and packaging helpers |
 | `docs/research/` | Dated engineering notes, firmware findings and Audi comparisons |

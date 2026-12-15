@@ -1,7 +1,9 @@
 # Build the project and adapt it to another car
 
-This is a source-level porting guide. The existing target is Porsche PCM4/MHI2
-US POG11 MU1476, with QNX 6.5 ARM code and a J9 Java 1.4 HMI. A matching video
+This source-level porting guide uses Porsche PCM4/MHI2 US POG11 MU1476 as
+its baseline, with QNX 6.5 ARM code and a J9 Java 1.4 HMI. See the
+[CN K0816 / MU0815 port record](CN_K0816_MU0815_PORT.md) for the changes
+needed to build the CN wired and wireless release. A matching video
 resolution or an MHI2 badge does not establish compatibility with another unit.
 
 The public checkout contains original source and patching tools. It does **not**
@@ -46,6 +48,8 @@ does not itself consume another launch.
 | Persistent settings / advertisement | `stage6/java/`, `stage6/native/`, `native/pcm4_command.h` |
 | Optional CAR settings integration | `stage7/java/`, `stage7/tools/PatchStage7.java` |
 | Complete SD menu and payload assembly | `stage6/tools/package-complete.py` |
+| v0.4.2 wired repack and QNX lock cleanup | `stage6/tools/package-v042.py` |
+| Wireless trial, saved firewall and GEM regression checks | `wireless-us/package_cn_saved.py`, `wireless-us/gem_gate.py`, `wireless-us/test_cn_firewall.py` |
 
 Some filenames/classes retain Audi names because the OEM framework uses those
 names. Renaming them for branding would break class linkage. Existing upstream
@@ -230,6 +234,34 @@ paths, original-file hashes, exported recovery, and archive contents. The
 without-UI and with-UI choices must have the intended Java JARs and the same
 reviewed native runtime/hook. Re-run install/restore regression fixtures for the
 new package, including refusal on unknown edits and corrupt backups.
+
+### Rebuild the regional release cards
+
+`python3 stage6/tools/package-v042.py OUTPUT_DIRECTORY` regenerates the three
+wired v0.4.2 ZIPs from the archived regional cards under `private/releases/`.
+It verifies the inputs and keeps each region's wired payload while applying
+the QNX lock cleanup and regenerating checksums. See the
+[v0.4.2 wired verification](research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
+for the offline checks and remaining in-car checks.
+
+For a wireless field-test ZIP, use the matching regional Full R2 card with
+GEM status and evidence actions, both stock `efs-system.img` variants, and
+the QNX ARM daemon built with `--features local-only-without-uplink` after
+applying `wireless-us/cn-uplink-fallback.patch` in the donor daemon crate.
+Perform native target builds on the configured QNX build host. Supply the
+channel-parser helper as `--channel-autoconf` when the base card has the
+older parser. A current CN base already includes the fix.
+
+```sh
+python3 wireless-us/package_cn_saved.py --profile "$profile" --install-only \
+  --uplink-daemon "$daemon" "$regional_full_r2_zip" "$efs50" "$efs70" "$output_zip"
+python3 wireless-us/gem_gate.py "$output_zip"
+```
+
+Use `cn-k0816-mu0815` or `us-mu1476` for `profile`. Follow the
+[CN trial notes](CN_MU0815_RUNTIME_TRIAL.md) or
+[US trial notes](US_MU1476_RUNTIME_TRIAL.md) for the SD1 workflow. Keep generated
+test cards, donor firmware and the evidence captures in local private storage.
 
 ## 7. What must change for another car?
 

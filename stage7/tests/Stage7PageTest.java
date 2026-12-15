@@ -19,7 +19,7 @@ public final class Stage7PageTest {
         public synchronized de.esolutions.fw.util.commons.job.Job postEvent(de.audi.atip.hmi.event.ATIPEvent e){queue.add(e);return null;}
         synchronized void drain(){while(!queue.isEmpty())((de.audi.atip.hmi.event.ATIPEvent)queue.remove(0)).dispatch();}
     }
-    static void asyncSave(ScreenWidget root,Stage7Page.Panel panel,Stage7Page.Row entry)throws Exception {
+    static void asyncSave(ScreenWidget root,Stage7Page.Panel panel,Stage7Page.Entry entry)throws Exception {
         final java.util.Map values=new java.util.HashMap();values.put(Integer.valueOf(Stage6Settings.PROFILE_KEY),Integer.valueOf(Stage6Settings.TAG|36));
         final int[] writes={0};
         de.audi.atip.storage.IStorageAccess store=(de.audi.atip.storage.IStorageAccess)java.lang.reflect.Proxy.newProxyInstance(
@@ -60,9 +60,54 @@ public final class Stage7PageTest {
             java.io.File[] files=temp.listFiles();for(int i=0;i<files.length;i++)check(files[i].delete());check(temp.delete());
         }
     }
+    static void localizedEntry(final java.util.Locale locale,String title)throws Throwable {
+        localizedEntry(locale,title,null,null);
+    }
+    static void localizedEntry(final java.util.Locale locale,String title,String override,String saved)throws Throwable {
+        Widget.framework=new de.audi.atip.base.IFrameworkAccess(){
+            public de.audi.atip.i18n.ILanguageManager getLanguageMgr() {
+                return new de.audi.atip.i18n.ILanguageManager(){
+                    public de.audi.atip.i18n.Language getCurrentLanguage(String component){
+                        check("LANG_COMPONENT_HMI".equals(component));return new de.audi.atip.i18n.Language(locale);
+                    }
+                };
+            }
+        };
+        try {
+            ScreenWidget root=stock();
+            Stage7Page.decorate(root,"add\n");
+            ListMenu list=(ListMenu)Stage7Page.find(root,"listMenu");
+            Stage7Page.Entry entry=(Stage7Page.Entry)list.getChildren().get(4);
+            check(entry.getWidth()==478&&entry.getHeight()==120);
+            VGroup column=(VGroup)entry.getChildren().get(0);
+            HGroup line=(HGroup)column.getChildren().get(0);
+            Label heading=(Label)line.getChildren().get(0);
+            check(heading.getWidth()==438&&heading.getHeight()==48&&title.equals(heading.getText()));
+            entry.fireEvent();
+            check(title.equals(((Label)Stage7Page.find(root,"screenTitleLabel")).getText()));
+            if(override!=null) {
+                check(override.equals(entry.panel.rows[0].text.getText()));
+                check(saved.equals(entry.panel.labels.result("Saved OFF - reconnect CarPlay to apply")));
+            }
+            Stage7Page.leaving(root);
+        }finally{Widget.framework=null;}
+    }
     public static void main(String[] args)throws Throwable {
         try {new Label(0,0,1,1).setText("before renderer");throw new AssertionError("missing OEM renderer failure");}
         catch(NullPointerException expected) { }
+        localizedEntry(java.util.Locale.SIMPLIFIED_CHINESE,"CarPlay 设置");
+        localizedEntry(java.util.Locale.TRADITIONAL_CHINESE,"CarPlay 設定");
+        localizedEntry(java.util.Locale.US,"CarPlay settings");
+        localizedEntry(new java.util.Locale("de","AT"),"CarPlay-Einstellungen",
+                       "CarPlay im Kombiinstrument","Deaktiviert. CarPlay neu verbinden.");
+        localizedEntry(java.util.Locale.FRANCE,"Réglages CarPlay",
+                       "CarPlay au combiné","Désactivé. Reconnectez CarPlay.");
+        localizedEntry(java.util.Locale.ITALY,"Impostazioni CarPlay",
+                       "CarPlay nel quadro strumenti","Disattivato. Ricollega CarPlay.");
+        localizedEntry(new java.util.Locale("es","ES"),"Ajustes de CarPlay",
+                       "CarPlay en el cuadro de instrumentos","Desactivado. Vuelve a conectar CarPlay.");
+        localizedEntry(new java.util.Locale("nl","NL"),"CarPlay settings",
+                       "Cluster CarPlay override","Saved OFF - reconnect CarPlay to apply");
         ScreenWidget root=stock();ListMenu list=(ListMenu)Stage7Page.find(root,"listMenu");
         check(Stage7Page.decorate(root,"off\n")==root&&list.getChildren().size()==4);
         check(Stage7Page.decorate(root,"test\n")==root&&list.getChildren().size()==4&&root.getChildren().size()==3);
@@ -71,7 +116,7 @@ public final class Stage7PageTest {
         check(panel!=null&&!panel.isVisible()&&panel.getX()==22&&panel.getWidth()==756);
         check(panel.rows[0].tick.getRenderer() instanceof com.elektrobit.hmi.widgets.core.renderer.CheckBoxRenderer);
         Stage7Page.decorate(root,"add\n");check(list.getChildren().size()==5&&root.getChildren().size()==4);
-        Stage7Page.Row entry=(Stage7Page.Row)list.getChildren().get(4);entry.fireEvent();
+        Stage7Page.Entry entry=(Stage7Page.Entry)list.getChildren().get(4);entry.fireEvent();
         check(panel.open&&panel.isVisible()&&!list.isVisible()&&Widget.focus==panel);
         check(!Stage7Page.find(root,"carImage").isVisible());
         check(((Label)Stage7Page.find(root,"screenTitleLabel")).getText().equals("CarPlay settings"));
@@ -91,13 +136,19 @@ public final class Stage7PageTest {
         check(Stage7Page.back(root,new KeyEvent(15),true)&&!panel.open&&list.isVisible()&&Widget.focus==list);
         check(((Label)Stage7Page.find(root,"screenTitleLabel")).getText().equals("Car settings"));
         check(!Stage7Page.back(root,new KeyEvent(15),true));
-        entry.fireEvent();check(Stage7Page.back(root,new KeyEvent(41),true)&&!panel.open);
+        // Simulate leaving with the second row at the top of the viewport.
+        for(int i=0;i<panel.rows.length;i++)panel.rows[i].setY((i-1)*72);
+        entry.fireEvent();
+        check(panel.open&&panel.rows[0].getY()==0);
+        for(int i=1;i<panel.rows.length;i++)
+            check(panel.rows[i].getY()>=panel.rows[i-1].getY()+panel.rows[i-1].getHeight());
+        check(Stage7Page.back(root,new KeyEvent(41),true)&&!panel.open);
         entry.fireEvent();Stage7Page.leaving(root);check(!panel.open&&list.isVisible());
         ScreenWidget bad=stock();Widget.failName="pcm4-stage7-row--1";
         try {Stage7Page.decorate(bad,"add\n");throw new AssertionError();}catch(IllegalStateException expected){}finally{Widget.failName=null;}
         check(bad.getChildren().size()==3&&Stage7Page.find(bad,"pcm4-stage7-panel")==null);
         ScreenWidget live=stock();live.setInited(true);Stage7Page.decorate(live,"add\n");check(live.getChildren().size()==3);
         asyncSave(root,panel,entry);
-        System.out.println("PASS: Stage7 construction-only isolation, duplicate prevention, attach rollback, native checkbox state/all 216 profiles, wide layout, vehicle-image restoration, actual asynchronous UI save/dispatch, unavailable DB honesty, local page focus, both Back keys, stock title and disconnect restoration (widget stubs; OEM rendering untested)");
+        System.out.println("PASS: Stage7 re-entry after scrolling, construction-only isolation, duplicate prevention, attach rollback, native checkbox state/all 216 profiles, wide layout, vehicle-image restoration, actual asynchronous UI save/dispatch, unavailable DB honesty, local page focus, both Back keys, stock title and disconnect restoration (widget stubs; OEM rendering untested)");
     }
 }

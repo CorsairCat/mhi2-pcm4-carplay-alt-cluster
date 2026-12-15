@@ -27,6 +27,20 @@ the extra display at connection time. The page explicitly shows this requirement
 Other navigation settings retain the live command path. The status row can reload
 settings if the DB is unavailable and refresh the page manually as a fallback.
 
+For center-screen-only CarPlay, open **CAR → CarPlay settings**, turn off
+**Cluster CarPlay override**, wait for the save confirmation, and reconnect
+CarPlay. Turn the same setting back on and reconnect to restore the cluster stream.
+
+The US MU1476 SD menu can collect a wireless baseline under **Install with PCM
+native UI → Wireless CarPlay baseline**. Run parked with the PCM hotspot enabled
+and the iPhone unplugged. The action verifies the expected receiver and radio
+utility and saves radio status, management-frame information element slot use,
+interface state, relevant processes and active hotspot firewall rules under
+`pcm4-tests/logs/`. The existing US MU1476 captures cover the hotspot,
+firewall and wired receiver. Collect live management-frame slots during the
+first wireless acceptance session so the vehicle only needs one planned test
+session.
+
 Build both complete Java variants using `bash stage7/tools/build-all-home.sh`.
 It compiles against the exact saved MU1476 stock interfaces, targets Java 1.4,
 checks pinned factory/ScreenWidget hashes and ASM control flow, and runs JVM

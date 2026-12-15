@@ -30,6 +30,7 @@ GROUPS=[('Install_without_PCM_native_UI','main',[
 ('stage7-install-all','Install with PCM native UI'),
 ('stage7-revert-stock','Revert everything to stock'),
 ('stage7-status','Installed status'),('stage7-page-result','CAR page result'),
+('stage7-wireless-baseline','Wireless CarPlay baseline'),
 ('stage6-collect','Collect diagnostic logs')])]
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
@@ -79,6 +80,7 @@ def main():
             row=line.split('|');row[3]=sha(full/row[0]);rows.append('|'.join(row))
         (full/'manifest').write_text('\n'.join(rows)+'\n')
         (full/'SHA256SUMS').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in sorted(full.iterdir()) if p.is_file() and p.name!='SHA256SUMS'))
+    shutil.copy2(ROOT/'stage7/wireless-baseline.sh',project/'stage7/wireless-baseline.sh')
     common=project/'integration'
     (common/'SHA256SUMS').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in sorted(common.iterdir()) if p.is_file() and p.name!='SHA256SUMS'))
     # Compatibility overlay actions and their status checks also get new payload hashes.
@@ -145,7 +147,7 @@ def main():
     for p in list((project/'integration').iterdir()):
         if p.name not in {'install.sh','pcm4-verify'}:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
-    for stage,keep in [('stage6',{'action.sh','entry.sh','dispatch.sh','complete.sh','collect.sh','full','safe-area','known-variants.manifest','BUILD_RECORD.json','COMPLETE_INSTALL.md'}),('stage7',{'full'})]:
+    for stage,keep in [('stage6',{'action.sh','entry.sh','dispatch.sh','complete.sh','collect.sh','full','safe-area','known-variants.manifest','BUILD_RECORD.json','COMPLETE_INSTALL.md'}),('stage7',{'full','wireless-baseline.sh'})]:
         for p in list((project/stage).iterdir()):
             if p.name not in keep:shutil.rmtree(p) if p.is_dir() else p.unlink()
     for stage in ['stage6','stage7']:

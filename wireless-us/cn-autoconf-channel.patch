@@ -1,0 +1,24 @@
+--- a/wireless/integration/wireless_autoconf.c
++++ b/wireless/integration/wireless_autoconf.c
+@@ -678,7 +678,20 @@
+         } else if (klen == 7 && memcmp(p, "Channel", 7) == 0) {
+             char *end = NULL;
+             long ch = strtol(val, &end, 10);
+-            if (!end || *end != '\0' || ch < 1 || ch > 13) { fclose(f); return -1; }
++            if (ch < 1 || ch > 13) { fclose(f); return -1; }
++            /* PCM4's uaputl can report a primary channel and a radio mode.
++             * CarPlay uses the primary channel. ACS has no fixed channel
++             * in the configuration, so accept only fixed-channel modes. */
++            if (*end == ',') {
++                const char *mode_text = end + 1;
++                long mode = strtol(mode_text, &end, 10);
++                if (end == mode_text ||
++                    !(mode == 0 || (mode == 2 && ch <= 7) ||
++                      (mode == 4 && ch >= 5 && ch <= 11))) {
++                    fclose(f); return -1;
++                }
++            }
++            if (*end != '\0') { fclose(f); return -1; }
+             *channel = (int)ch;
+             ++got_ch;
+         } else if (broadcast_ssid && klen == 13 && memcmp(p, "BroadcastSSID", 13) == 0) {

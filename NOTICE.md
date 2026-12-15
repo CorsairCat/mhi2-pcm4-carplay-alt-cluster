@@ -48,6 +48,15 @@ This project is independent of, and not endorsed by, the vehicle, phone or
 platform vendors. Experimental software: use at your own risk; it has not been
 tested on a real car and is provided without warranty under the GPL terms.
 
+## Wireless build patches
+
+The patches in `wireless-us/` apply to the MU1476 donor build context derived
+from luka-dev's GPLv3
+[mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi/tree/a76f46935a3047b9b3c1928cd58731a80218fbf7)
+sources. The patch set covers hotspot channel parsing, a verified-session
+receipt, and the no-uplink startup fallback. The regional SD tooling uses
+the matching compiled QNX helper and firmware inputs supplied separately.
+
 ## Reused Audi control and resynchronization core
 
 `native/audi_alt111/alt111.h`, `alt111_control.c`, `alt111_resync.c` and `alt111_video.c`

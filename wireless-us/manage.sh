@@ -1,0 +1,337 @@
+#!/bin/sh
+# Test, promote and restore the exact pre-trial wired binaries.
+set -eu
+umask 077
+export PATH=/proc/boot:/bin:/usr/bin:/usr/sbin:/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:${PATH:-}
+unset LD_PRELOAD 2>/dev/null || :
+
+action=${1:-}
+card=${2:-${0%/*}}
+prefix=${PCM4_WIRELESS_ROOT_PREFIX:-}
+app=$prefix/mnt/app
+apps=$app/eso/bin/apps
+root=$app/root/pcm4-wireless
+state=$prefix/mnt/persist/pcm4-wireless
+run=$prefix/ramdisk/var/run
+ram=$run/pcm4-wireless
+lock=$run/.pcm4-wireless-install
+verify=$card/pcm4-verify
+. "$card/qnx-tools.sh"
+services='btstack smartphone_integrator'
+app_writable=0
+draft=
+scratch=
+
+fail() { echo "PCM4 Wireless CarPlay. $*" >&2; exit 1; }
+cleanup() {
+    result=$?
+    trap - 0
+    [ -z "$draft" ] || rm -rf "$draft" || result=1
+    [ -z "$scratch" ] || rm -rf "$scratch" || result=1
+    if [ "$app_writable" = 1 ] && [ -z "$prefix" ]; then
+        sync
+        mount -ur /mnt/app || result=1
+    fi
+    rm -rf "$lock" || result=1
+    exit "$result"
+}
+case $action in backup|test|install|reset|firewall-restore) ;; *) fail 'Unknown wireless action.' ;; esac
+[ -d "$run" ] && mkdir "$lock" || fail 'Another wireless action is running.'
+trap cleanup 0
+trap 'exit 1' 1 2 15
+
+digest_matches() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    if [ -n "$prefix" ]; then
+        actual=$(shasum -a 256 "$1") || return 1
+        [ "${actual%% *}" = "$2" ]
+    else
+        "$verify" "$1" "$2"
+    fi
+}
+
+verify_tree() {
+    manifest=${2:-$card/payload.sha256}
+    [ -f "$manifest" ] && [ -s "$manifest" ] || return 1
+    while read -r digest rel extra; do
+        [ -z "$extra" ] && [ "${#digest}" -eq 64 ] || return 1
+        case $rel in ''|/*|*..*|*[!a-zA-Z0-9_./-]*) return 1 ;; esac
+        digest_matches "$1/$rel" "$digest" || return 1
+    done < "$manifest"
+}
+
+verify_factory() {
+    [ -f "$card/factory.sha256" ] && [ -s "$card/factory.sha256" ] || return 1
+    while read -r digest rel alternate extra; do
+        [ -z "$extra" ] && [ "${#digest}" -eq 64 ] || return 1
+        target=$app/$rel
+        case $rel in
+            eso/bin/apps/btstack|eso/bin/apps/smartphone_integrator)
+                if [ -d "$root/wired" ]; then
+                    target=$root/wired/${rel##*/}
+                fi
+                ;;
+            eso/bin/apps/dio_manager)
+                if [ -n "$alternate" ]; then
+                    [ "${#alternate}" -eq 64 ] || return 1
+                    digest_matches "$target" "$digest" >/dev/null 2>&1 ||
+                        digest_matches "$target" "$alternate" || return 1
+                    continue
+                fi
+                ;;
+            eso/lib/libairplay.so) ;;
+            *) return 1 ;;
+        esac
+        [ -z "$alternate" ] && digest_matches "$target" "$digest" || return 1
+    done < "$card/factory.sha256"
+}
+
+write_service() {
+    source=$1
+    destination=$2
+    temporary=$destination.pcm4-wireless-new
+    [ ! -e "$temporary" ] && [ ! -L "$temporary" ] || return 1
+    if cp -p "$source" "$temporary" && files_match "$source" "$temporary" &&
+        mv -f "$temporary" "$destination"; then
+        files_match "$source" "$destination"
+    else
+        rm -f "$temporary"
+        return 1
+    fi
+}
+
+verify_services() {
+    for service in $services; do
+        [ -f "$apps/$service" ] && [ ! -L "$apps/$service" ] || return 1
+        files_match "$apps/$service" "$root/dispatch/$service" && continue
+        [ "$1" = mixed ] && files_match "$apps/$service" "$root/wired/$service" || return 1
+    done
+}
+
+verify_saved_services() {
+    [ -d "$root/wired" ] && [ ! -L "$root/wired" ] || return 1
+    for service in $services; do
+        digest=$(awk -v path="eso/bin/apps/$service" '
+            $2 == path && NF == 2 && length($1) == 64 { print $1; n++ }
+            END { if (n != 1) exit 1 }
+        ' "$card/factory.sha256") || return 1
+        digest_matches "$root/wired/$service" "$digest" || return 1
+    done
+}
+
+writable_app() {
+    [ -n "$prefix" ] || mount -uw /mnt/app || return 1
+    app_writable=1
+}
+
+remove_interrupted_swap() {
+    swap=$apps/$1.pcm4-wireless-new
+    [ ! -L "$swap" ] || return 1
+    [ ! -e "$swap" ] || { [ -f "$swap" ] && rm -f "$swap"; }
+}
+
+saved_profiles() {
+    verify_tree "$card" "$card/saved-pf.sha256" || return 1
+    sh "$card/saved-profiles.sh" "$1" "$card"
+}
+
+cancel_saved_install() {
+    saved_profiles restore || fail 'Saved firewall recovery failed. Use Reset from this card before retrying.'
+    fail "$1 Factory firewall profiles restored."
+}
+
+if [ "$action" = firewall-restore ]; then
+    [ -f "$card/saved-profiles.sh" ] || fail 'Use the saved-firewall card for this action.'
+    saved_profiles restore || fail 'Could not restore the factory firewall.'
+    exit 0
+fi
+
+if [ ! -f "$card/saved-profiles.sh" ] && [ "$action" != backup ] &&
+    { [ -f "$root/saved-readback.sh" ] ||
+      [ -f "$prefix/mnt/system/etc/pcm4-carplay-pf.conf" ]; }; then
+    fail 'Use the matching saved-firewall card to Reset the saved configuration first.'
+fi
+
+if [ "$action" = backup ]; then
+    verify_tree "$card" && verify_factory || fail 'The SD payload or target firmware identity differs.'
+    sd=$card/..
+    wired=$sd/pcm4-tests/stage7/full/install.sh
+    [ -f "$wired" ] || fail 'The wired recovery tools are missing from this card.'
+    if [ -n "$prefix" ]; then
+        export PCM4_INSTALL_TEST=1 PCM4_INSTALL_ROOT="$prefix"
+    fi
+    backups=$sd/pcm4-tests/backups
+    mkdir -p "$backups" || fail 'Cannot write to SD1.'
+    name=carplay-$(card_stamp)-$$
+    mkdir "$backups/.$name" || fail 'Cannot create the recovery directory.'
+    draft=$backups/.$name
+    receipt=$app/root/pcm4-projection/backup-path
+    if [ -f "$receipt" ]; then
+        original=$(cat "$receipt")
+        case $original in
+            "$app"/root/pcm4-backup-*) ;;
+            *) fail 'The installed wired recovery receipt has an unexpected path.' ;;
+        esac
+        sh "$wired" --export-backup "$original" "$draft/wired" || fail 'Wired recovery export failed.'
+    else
+        sh "$wired" --backup "$draft/wired" || fail 'Wired recovery backup failed.'
+    fi
+    mkdir "$draft/wireless"
+    cp "$card/factory.sha256" "$draft/wireless/factory.sha256"
+    while read -r digest rel alternate; do
+        case $rel in eso/bin/apps/btstack|eso/bin/apps/smartphone_integrator) ;; *) continue ;; esac
+        service=${rel##*/}
+        original=$apps/$service
+        [ ! -d "$root/wired" ] || original=$root/wired/$service
+        cp -p "$original" "$draft/wireless/$service" &&
+            digest_matches "$draft/wireless/$service" "$digest" || fail "Backup verification failed for $service."
+    done < "$card/factory.sha256"
+    sync
+    [ ! -e "$backups/$name" ] || fail 'That backup directory already exists.'
+    mv "$draft" "$backups/$name"
+    draft=
+    sync
+    echo "Verified CarPlay recovery backup. pcm4-tests/backups/$name"
+    exit 0
+fi
+
+if [ "$action" = reset ]; then
+    [ ! -L "$root" ] && [ ! -L "$state" ] || fail 'Unexpected wireless storage path.'
+    if [ ! -d "$root" ]; then
+        if [ -f "$card/saved-profiles.sh" ]; then
+            saved_profiles restore || fail 'Could not restore the factory firewall.'
+        fi
+        echo 'The wired boot path is already restored.'
+        exit 0
+    fi
+    verify_saved_services && verify_services mixed || fail 'The recovery snapshot or installed files differ.'
+    for service in $services; do
+        files_match "$card/dispatch/$service" "$root/dispatch/$service" || fail 'The installed service dispatcher differs.'
+    done
+    writable_app || fail 'Could not remount the application volume.'
+    mkdir -p "$state"
+    : > "$state/resetting"
+    rm -f "$state/enabled" "$state/trial.pending"
+    sync
+    elapsed=0
+    while [ -f "$ram/runtime.pid" ] && [ "$elapsed" -lt 12 ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+    [ ! -f "$ram/runtime.pid" ] || fail 'The wireless runtime is stopping. Restart PCM and select Reset again.'
+    if [ -f "$root/cn-firewall.sh" ] && [ -f "$ram/filter.wired" ]; then
+        sh "$root/cn-firewall.sh" close || fail 'Restart PCM to reload the stock firewall, then select Reset again.'
+    fi
+    for service in $services; do
+        remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
+        write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
+    done
+    if [ -f "$root/saved-readback.sh" ]; then
+        saved_profiles restore || fail 'Could not restore the factory firewall.'
+    fi
+    sync
+    rm -rf "$root" "$state"
+    echo 'Wired boot files restored and verified. Restart PCM to finish the reset.'
+    exit 0
+fi
+
+echo 'Checking SD payload and firmware identity.'
+verify_tree "$card" && verify_factory || fail 'The SD payload or target firmware identity differs.'
+[ ! -L "$root" ] && [ ! -L "$state" ] || fail 'Unexpected wireless storage path.'
+if [ -d "$root" ]; then
+    verify_tree "$root" && files_match "$card/payload.sha256" "$root/payload.sha256" || fail 'A different candidate is staged.'
+    verify_services mixed || fail 'A service changed outside this installer.'
+fi
+
+if [ "$action" = install ]; then
+    [ ! -f "$card/cn-firewall-saved.sh" ] || [ ! -f "$state/enabled" ] ||
+        fail 'Wireless CarPlay is already installed.'
+    echo 'Checking the wireless trial and accepted session for this boot.'
+    verify_services dispatch || fail 'Run the wireless trial first.'
+    [ -f "$state/trial.consumed" ] && [ -f "$ram/active" ] &&
+        [ -f "$ram/filter.applied" ] && [ -S "$prefix/tmp/carplay_si_control.sock" ] &&
+        [ ! -f "$state/resetting" ] || fail 'Complete the trial before installing.'
+    if [ -f "$card/cn-firewall.sh" ]; then
+        pid=$(cat "$ram/runtime.pid" 2>/dev/null) || fail 'Wireless is no longer running.'
+        case $pid in ''|0|1|*[!0-9]*) fail 'Wireless is no longer running.' ;; esac
+        kill -0 "$pid" 2>/dev/null &&
+            [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] ||
+            fail 'Connect wireless CarPlay and complete a session before installing.'
+        if [ -f "$card/promotion-check.sh" ]; then
+            sh "$card/promotion-check.sh" || fail 'Firewall verification failed. Wireless was not promoted.'
+            kill -0 "$pid" 2>/dev/null && [ -s "$ram/filter.applied" ] &&
+                [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] ||
+                fail 'The verified session ended during the firewall check. Wireless was not promoted.'
+        else
+            sh "$root/cn-firewall.sh" check || fail 'Connect wireless CarPlay and complete a session before installing.'
+        fi
+    fi
+    if [ -f "$card/cn-firewall-saved.sh" ]; then
+        saved_profiles check-stock || fail 'Saved firewall is not stock. Reset before trying again.'
+        echo 'Saving verified firewall profiles for the next boot.'
+        saved_profiles apply || cancel_saved_install 'Could not save the firewall profiles.'
+        kill -0 "$pid" 2>/dev/null && [ -s "$ram/filter.applied" ] &&
+            [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] ||
+            cancel_saved_install 'The verified wireless session ended while saving the firewall.'
+    fi
+    echo 'Saving wireless boot preference.'
+    if ! { : > "$state/enabled.new" && mv -f "$state/enabled.new" "$state/enabled"; }; then
+        if [ -f "$card/cn-firewall-saved.sh" ]; then
+            cancel_saved_install 'Could not save the wireless boot preference.'
+        fi
+        fail 'Could not save the wireless boot preference.'
+    fi
+    sync
+    if [ -f "$card/cn-firewall-saved.sh" ]; then
+        echo 'Wireless CarPlay enabled. Restart PCM to load the saved firewall.'
+    else
+        echo 'Wireless CarPlay enabled for future boots.'
+    fi
+    exit 0
+fi
+
+[ ! -f "$state/enabled" ] && [ ! -f "$state/resetting" ] || fail 'Reset the current wireless installation before staging another trial.'
+[ ! -f "$ram/active" ] || fail 'The trial is already running on this boot.'
+if [ -f "$card/cn-firewall-saved.sh" ]; then
+    saved_profiles check-stock || fail 'Factory firewall profiles could not be verified for the trial.'
+elif [ -f "$card/saved-profiles.sh" ]; then
+    saved_profiles check || fail 'Saved firewall profiles could not be verified.'
+fi
+writable_app || fail 'Could not remount the application volume.'
+if [ ! -d "$root" ]; then
+    echo 'Backing up wired services and staging wireless payload.'
+    [ ! -L "$root.new" ] || fail 'Unexpected candidate staging directory.'
+    if [ -d "$root.new" ]; then rm -rf "$root.new"; fi
+    mkdir "$root.new" || fail 'Could not create the candidate staging directory.'
+    scratch=$root.new
+    mkdir "$scratch/wired"
+    for service in $services; do
+        cp -p "$apps/$service" "$scratch/wired/$service"
+        files_match "$apps/$service" "$scratch/wired/$service"
+    done
+    while read -r digest rel extra; do
+        case $rel in */*) mkdir -p "$scratch/${rel%/*}" ;; esac
+        cp "$card/$rel" "$scratch/$rel"
+        case $rel in *.awk|*.profile|*.rules) chmod 644 "$scratch/$rel" ;; *) chmod 755 "$scratch/$rel" ;; esac
+    done < "$card/payload.sha256"
+    cp "$card/payload.sha256" "$scratch/payload.sha256"
+    verify_tree "$scratch" || fail 'Staged copies failed verification.'
+    mv "$scratch" "$root"
+    scratch=
+fi
+
+mkdir -p "$state/pairing"
+chmod 700 "$state" "$state/pairing"
+echo 'Installing verified wireless boot dispatchers.'
+for service in $services; do
+    remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
+    write_service "$root/dispatch/$service" "$apps/$service" || fail "Could not stage $service. The wired copy remains available."
+done
+sync
+if [ -f "$card/saved-profiles.sh" ] && [ ! -f "$card/cn-firewall-saved.sh" ]; then
+    saved_profiles apply || fail 'Could not stage the saved firewall. Reset can restore the factory profiles.'
+fi
+: > "$state/trial.new"
+mv -f "$state/trial.new" "$state/trial.pending"
+sync
+echo 'One wireless trial is staged. Restart PCM to begin the trial.'

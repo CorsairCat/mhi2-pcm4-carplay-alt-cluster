@@ -15,7 +15,7 @@ stock=/work/pcm4-stock.jar
 osgi=/work/jxe2jar/libs/org.osgi.framework-1.10.0.jar
 asm=/work/deps/asm-9.7.jar:/work/deps/asm-tree-9.7.jar:/work/deps/asm-analysis-9.7.jar
 mkdir -p /out/classes /out/tools
-javac -source 1.4 -target 1.4 -Xlint:-options -cp "$stock:/source/stage6-addon.jar:$osgi" -d /out/classes /source/java/local/pcm4/*.java
+javac -encoding UTF-8 -source 1.4 -target 1.4 -Xlint:-options -cp "$stock:/source/stage6-addon.jar:$osgi" -d /out/classes /source/java/local/pcm4/*.java
 javac -cp "$asm" -d /out/tools /source/tools/PatchStage7.java
 java -Xverify:all -cp "/out/tools:$asm" PatchStage7 "$stock" /source/stage6-addon.jar /out/classes /out/pcm4-cluster-addon-stage7.jar
 java -Xverify:all -cp "/out/pcm4-cluster-addon-stage7.jar:$stock:$osgi" local.pcm4.Stage7Probe
@@ -31,7 +31,7 @@ sudo -n docker run --rm --network none --read-only --cap-drop ALL \
 set -euo pipefail
 mkdir -p /out/test-classes
 find /out/stubs-src -name "*.java" > /out/stubs-list
-javac -cp /out/pcm4-cluster-addon-stage7.jar:/work/pcm4-stock.jar -d /out/test-classes @/out/stubs-list /source/tests/Stage7PageTest.java
+javac -encoding UTF-8 -cp /out/pcm4-cluster-addon-stage7.jar:/work/pcm4-stock.jar -d /out/test-classes @/out/stubs-list /source/tests/Stage7PageTest.java
 java -Xverify:all -cp /out/test-classes:/out/pcm4-cluster-addon-stage7.jar:/work/pcm4-stock.jar local.pcm4.Stage7PageTest
 '
 printf '%s\n' "$run_dir" > "$workspace/pcm4-project/stage7/latest-java-build.txt"

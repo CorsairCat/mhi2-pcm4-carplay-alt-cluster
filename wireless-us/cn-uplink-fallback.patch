@@ -1,0 +1,104 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,7 @@
+ qemu-probe = []
+ software-mfi-test = []
+ native-api-lab = []
++local-only-without-uplink = []
+
+ [[bin]]
+ name = "wifi-ie-qemu-probe"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -842,6 +842,7 @@
+     uselocalnet_path: std::path::PathBuf,
+     started_ms: u64,
+     fallback_ms: u64,
++    local_only_without_uplink: bool,
+     ready: bool,
+     logged_wait: bool,
+ }
+@@ -863,6 +864,7 @@
+             uselocalnet_path,
+             started_ms,
+             fallback_ms,
++            local_only_without_uplink: cfg!(feature = "local-only-without-uplink"),
+             ready: false,
+             logged_wait: false,
+         }
+@@ -900,6 +902,10 @@
+             &self.ppp2_path,
+             &self.uselocalnet_path,
+         );
++        if !uplink_ready && self.local_only_without_uplink {
++            self.mark_ready("no car uplink at startup; proceeding on 0x8022");
++            return false;
++        }
+         if uplink_ready && ie_applied {
+             self.ready = true;
+             eprintln!("[wireless-bt] car uplink + 0x8032 ready; cold-boot connect enabled");
+@@ -4713,6 +4719,8 @@
+         );
+         assert!(!gate.is_waiting_with(1_000, false, false));
+
++        // Exercise the original 75-second policy regardless of build features.
++        gate.local_only_without_uplink = false;
+         // wifi_internet=1 waits until both uplink is up AND 0x8032 IE is applied.
+         assert!(gate.is_waiting_with(1_000, true, false));
+         std::fs::remove_file(&dhcp_opts).unwrap();
+@@ -4730,6 +4738,7 @@
+             0,
+             UPLINK_WAIT_FALLBACK_MS,
+         );
++        no_sim_gate.local_only_without_uplink = false;
+         assert!(no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS - 1, true, false));
+         assert!(!no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS, true, false));
+         assert!(!no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS + 10_000, true, false));
+@@ -4743,9 +4752,47 @@
+             0,
+             UPLINK_WAIT_FALLBACK_MS,
+         );
++        manual_gate.local_only_without_uplink = false;
+         assert!(manual_gate.is_waiting_with(5_000, true, false));
+         manual_gate.mark_ready("manual HMI tap");
+         assert!(!manual_gate.is_waiting_with(5_001, true, false));
+
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn uplink_startup_gate_uses_local_only_when_uplink_is_absent() {
++        let dir = std::env::temp_dir().join(format!("mhi2q-uplink-local-only-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let dhcp_opts = dir.join("dhcp.opts");
++        let ppp2 = dir.join("ppp2_connected");
++        let new_gate = || {
++            let mut gate = UplinkStartupGate::new(
++                dhcp_opts.clone(),
++                dir.join("ppp_connected"),
++                ppp2.clone(),
++                dir.join("uselocalnet"),
++                0,
++                UPLINK_WAIT_FALLBACK_MS,
++            );
++            gate.local_only_without_uplink = true;
++            gate
++        };
++
++        let mut local_gate = new_gate();
++        assert!(!local_gate.is_waiting_with(1, true, false));
++
++        std::fs::write(&ppp2, "").unwrap();
++        // A late uplink does not re-block a connection already proceeding locally.
++        assert!(!local_gate.is_waiting_with(2, true, false));
++
++        let mut connected_gate = new_gate();
++        assert!(connected_gate.is_waiting_with(1, true, false));
++        assert!(!connected_gate.is_waiting_with(2, true, true));
++
++        // The factory DHCP suppression flag still takes precedence.
++        std::fs::write(&dhcp_opts, "3\n").unwrap();
++        assert!(!new_gate().is_waiting_with(1, true, false));
+         let _ = std::fs::remove_dir_all(&dir);
+     }
