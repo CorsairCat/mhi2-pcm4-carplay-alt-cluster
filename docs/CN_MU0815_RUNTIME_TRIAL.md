@@ -6,11 +6,16 @@ is staged, use that card's **Reset to Working Wired CarPlay** and fully
 restart the PCM before staging this version.
 
 1. Select **Test Wireless CarPlay** and fully restart the PCM. The trial uses
-   a temporary firewall anchor for one boot. Boot preflight retries a busy
-   commit up to three total attempts and otherwise falls back to wired.
+   a temporary firewall anchor for one boot. Boot preflight retries empty
+   readback or a busy commit up to three total attempts and otherwise falls
+   back to wired. The boot log records the length of PF's stdout before saving
+   the snapshot and reports a failed or mismatched save separately.
 2. With USB unplugged, pair the iPhone and confirm wireless CarPlay opens on
    the center screen. Use **Collect Wireless Evidence** before restarting if
-   it stalls. The trial can expire without editing the four factory profiles.
+   it stalls. `filter.wired` records the startup readback, `filter.gem` records
+   the live rules at collection time, and `firewall-gem.txt` reports the outcome
+   of that late read. The trial can expire without editing the four factory
+   profiles.
 3. On the successful trial boot, select **Install Wireless CarPlay** and
    open **Wireless Install status**. Install requires an accepted session and
    verified live rules. It backs up and verifies the four factory profiles,

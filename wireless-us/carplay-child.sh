@@ -5,7 +5,10 @@ root=/mnt/app/root/pcm4-wireless
 unset LD_PRELOAD 2>/dev/null || :
 
 case "${CARPLAY_DIO_OWNER_MODE:-}" in
-    wired) exec /mnt/app/eso/bin/apps/dio_manager "$@" ;;
+    wired)
+        [ "$#" -ne 0 ] || exec /mnt/app/eso/bin/apps/dio_manager
+        exec /mnt/app/eso/bin/apps/dio_manager "$@"
+        ;;
     wireless) ;;
     *) exit 78 ;;
 esac
@@ -18,4 +21,5 @@ esac
 
 export CP_MDNS_MANAGED=1
 export LD_PRELOAD="$root/libcarplay_hook.so"
+[ "$#" -ne 0 ] || exec "$root/wireless/dio_manager"
 exec "$root/wireless/dio_manager" "$@"

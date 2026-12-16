@@ -20,9 +20,27 @@ class HookAuditTests(unittest.TestCase):
     def test_current_declarations(self):
         self.assertTrue(audit(self.source, LIBRARY, self.digest)['static_gate_passes'])
 
+    def test_other_firmware_profiles(self):
+        for region, label in (('cn-k0816', 'CN K0816 / MU0815'),
+                              ('eu-k5126', 'EU K5126_1 / MU1394')):
+            with self.subTest(firmware=label):
+                library = ROOT / 'private/analysis' / region / 'app50/files/eso/lib/libairplay.so'
+                reference = ROOT / 'private' / (region + '-port') / 'firmware.json'
+                if not library.is_file() or not reference.is_file():
+                    self.skipTest('Owner-supplied regional receiver and reference required')
+                digest = json.loads(reference.read_text())['airplay_sha256']
+                result = audit(self.source, library, digest)
+                self.assertEqual(result['firmware'], label)
+                self.assertEqual(len(result['hooks']), 7)
+                self.assertEqual(result['crypto_offsets_checked'], 4)
+
     def test_wrong_firmware(self):
         with self.assertRaisesRegex(ValueError, 'identity'):
             audit(self.source, LIBRARY, '0' * 64)
+
+    def test_missing_receiver_profile(self):
+        with self.assertRaisesRegex(ValueError, 'absent from profile table'):
+            audit(self.source.replace(self.digest, '0' * 64), LIBRARY, self.digest)
 
     def test_pc_relative_prologue(self):
         with self.assertRaisesRegex(ValueError, 'Unreviewed'):

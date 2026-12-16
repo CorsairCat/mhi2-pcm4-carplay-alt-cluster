@@ -34,7 +34,7 @@ if "-sr" in args:
             and rules.read_text()):
         sys.exit(1)
     sys.stdout.write(rules.read_text())
-    delayed = base / "saved-startup-root"
+    delayed = base / "startup-root"
     if rules.name == "root" and delayed.exists():
         rules.write_text(delayed.read_text())
         delayed.unlink()
@@ -146,8 +146,30 @@ def exercise(archive_path, stock, folder):
     original_profile.write_text("scrub in all\n")
     assert run(boot, "btstack").stdout.strip() == "wired"
     assert not (ram / "active").exists() and not owned_rules.read_text()
+    assert "Retrying" not in (ram / "runtime.log").read_text()
     restart()
     assert run(boot, "btstack").stdout.strip() == "wired"
+    restart()
+    (state / "trial.pending").touch()
+    original_profile.write_text("")
+    (model / "forbid-live-writes").touch()
+    assert run(boot, "btstack").stdout.strip() == "wired"
+    assert "root readback empty after 3 attempts" in (ram / "runtime.log").read_text()
+    assert "boot stdout length=0" in (ram / "runtime.log").read_text()
+    original_profile.write_text(PROFILE)
+    run(card / "collect-evidence.sh")
+    evidence, = (sd / "pcm4-tests/logs").glob("wireless-evidence-*")
+    assert (evidence / "filter.wired").read_bytes() == b""
+    assert (evidence / "filter.gem").read_text() == PROFILE
+    assert "expected stock safeguards" in (evidence / "firewall-gem.txt").read_text()
+    shutil.rmtree(evidence)
+    restart()
+    (ram / "filter.wired").mkdir(parents=True)
+    failure = run(root / "cn-firewall.sh", "prepare", code=1)
+    assert f"boot stdout length={len(PROFILE)}" in failure.stdout
+    assert "could not save the boot readback" in failure.stderr
+    assert not (model / "unexpected-live-write").exists()
+    (model / "forbid-live-writes").unlink()
     commits = model / "root-commits"
     if not hybrid:
         (state / "enabled").touch()
@@ -170,9 +192,12 @@ def exercise(archive_path, stock, folder):
     restart()
     stub(bt_candidate, "#!/bin/sh\necho candidate\n")
     commits.write_text("")
+    original_profile.write_text("")
+    (model / "startup-root").write_text(PROFILE)
     result = run(boot, "btstack", extra_env={"TEST_ROOT_COMMIT": "busy-once"})
     assert result.stdout.strip() == "candidate"
     assert len(commits.read_text().splitlines()) == 2
+    assert "root readback empty on attempt 1" in (ram / "runtime.log").read_text()
     assert "Retrying with fresh readback" in (ram / "runtime.log").read_text()
     bt_candidate.write_bytes(real_candidate)
     assert not owned_rules.read_text()
@@ -208,7 +233,7 @@ esac
 """,
         "wireless_runtime": """#!/bin/sh
 echo "$IPL_CONFIG_DIR_DIO_MANAGER" > "$TEST_PF/runtime-started"
-exec sleep 40
+exec sleep 180
 """,
     }.items():
         target = root / name
@@ -332,7 +357,7 @@ exec sleep 40
                 # The OEM reloads the saved rules on the next boot. Initially
                 # model the root arriving after the first read-only preflight.
                 restart()
-                (model / "saved-startup-root").write_text(PROFILE.replace(
+                (model / "startup-root").write_text(PROFILE.replace(
                     "block drop in quick on uap0 from any to (uap0)\n",
                     'anchor "PCM4WirelessCarPlay" in on uap0 inet from (uap0:network) to any\n'
                     "block drop in quick on uap0 from any to (uap0)\n",

@@ -1,0 +1,75 @@
+--- a/graft/graft.c
++++ b/graft/graft.c
+@@ -26,6 +26,8 @@
+ #define DIAG_OPEN 1u
+ #define DIAG_CONNECTED 2u
+ #define DIAG_DISCONNECTED 3u
++#define DIAG_SDP_RESULT 4u
++#define DIAG_DIAL_CALL 5u
+ #define SLOG_CODE 10000 /* _SLOG_SETCODE(_SLOGC_TEST, 0), QNX 6.5 sys/slogcodes.h */
+ #define SLOG_WARNING 3
+ #define SLOG_INFO 5
+@@ -377,6 +379,14 @@
+             (void)SLOGF(SLOG_CODE, SLOG_INFO,
+                         "[cp-graft] rfcomm disconnected gen=%u status=%u detail=%u reason=%u%s",
+                         e.c, e.b, e.d >> 8, e.d & 0xffu, e.a ? "" : " QUEUE-OVERFLOW");
++        } else if (e.kind == DIAG_SDP_RESULT) {
++            (void)SLOGF(SLOG_CODE, SLOG_INFO,
++                        "[cp-graft] outbound SDP result event=%u status=%u rfcomm_channel=%u",
++                        e.a, e.b, e.c);
++        } else if (e.kind == DIAG_DIAL_CALL) {
++            (void)SLOGF(SLOG_CODE, e.c == 2u ? SLOG_INFO : SLOG_WARNING,
++                        "[cp-graft] outbound %s status=%d",
++                        e.a ? "RF_OPEN" : "SDP_QUERY", (int)e.c);
+         }
+     }
+ }
+@@ -485,6 +495,7 @@
+     if (s->dial_cancelled || now >= s->dial_deadline ||
+         !s->bridge_ready || s->connected || s->active) return;
+     if (event[0] != 0x46 || event[1] != 0) {
++        diag_push(s, DIAG_SDP_RESULT, event[0], event[1], 0, 0, 0);
+         /* Transient SDP/L2CAP error (e.g. stock btstack pairing contention):
+          * retry SDP inside the dial deadline rather than aborting immediately. */
+         if (now + 1u < s->dial_deadline) {
+@@ -498,6 +509,7 @@
+         remote[0x26] != 3 || !same_address(remote + 13, s->dial_peer)) return;
+     unsigned channel = phone_rfcomm_channel(*(const u8 **)(query + 0x30),
+                                              *(u16 *)(query + 0x34));
++    diag_push(s, DIAG_SDP_RESULT, event[0], event[1], channel, 0, 0);
+     if (!channel) return;
+ 
+     s->dial_channel = channel;
+@@ -505,7 +517,9 @@
+     *(void (**)(void *,const struct RfEvent *))(s->client.bytes + 8) = graft_rf_callback;
+     *(u16 *)(s->client.bytes + 12) = 512;
+     s->dial_phase = DIAL_OPEN;
+-    if (RF_OPEN(remote, (u8)channel, &s->client, 4) != 2) {
++    int opened = RF_OPEN(remote, (u8)channel, &s->client, 4);
++    diag_push(s, DIAG_DIAL_CALL, 1, 0, (u32)opened, 0, 0);
++    if (opened != 2) {
+         if (now + 1u < s->dial_deadline) {
+             s->dial_retry_at = now + 1u;
+             s->dial_phase = DIAL_OPEN_RETRY;
+@@ -602,7 +616,9 @@
+                 *(u16 *)(query + 0x14) = sizeof(phone_query);
+                 *(void (**)(const u8 *))(query + 0x18) = dial_sdp_callback;
+                 s->dial_phase = DIAL_SDP;
+-                if (SDP_QUERY(query, 0) != 2) {
++                int submitted = SDP_QUERY(query, 0);
++                diag_push(s, DIAG_DIAL_CALL, 0, 0, (u32)submitted, 0, 0);
++                if (submitted != 2) {
+                     /* Blue SDK rejects concurrent SDP queries per remDev with
+                      * BT_STATUS_BUSY while stock btstack probes HFP/PBAP/A2DP.
+                      * Back off 1s and retry inside the dial deadline. */
+@@ -628,7 +644,9 @@
+                 *(void (**)(void *,const struct RfEvent *))(s->client.bytes + 8) = graft_rf_callback;
+                 *(u16 *)(s->client.bytes + 12) = 512;
+                 s->dial_phase = DIAL_OPEN;
+-                if (RF_OPEN(remote, (u8)s->dial_channel, &s->client, 4) != 2) {
++                int opened = RF_OPEN(remote, (u8)s->dial_channel, &s->client, 4);
++                diag_push(s, DIAG_DIAL_CALL, 1, 0, (u32)opened, 0, 0);
++                if (opened != 2) {
+                     if (now + 1u < s->dial_deadline) {
+                         s->dial_retry_at = now + 1u;
+                         s->dial_phase = DIAL_OPEN_RETRY;

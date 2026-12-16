@@ -260,8 +260,63 @@ python3 wireless-us/gem_gate.py "$output_zip"
 
 Use `cn-k0816-mu0815` or `us-mu1476` for `profile`. Follow the
 [CN trial notes](CN_MU0815_RUNTIME_TRIAL.md) or
-[US trial notes](US_MU1476_RUNTIME_TRIAL.md) for the SD1 workflow. Keep generated
-test cards, donor firmware and the evidence captures in local private storage.
+[US trial notes](US_MU1476_RUNTIME_TRIAL.md) for the SD1 workflow. Omit
+`--install-only` to stage the saved firewall during **Test Wireless CarPlay**.
+See the [CN saved-firewall notes](CN_MU0815_SAVED_FIREWALL.md) or
+[US saved-firewall notes](US_MU1476_SAVED_FIREWALL.md) for that workflow. Keep
+generated test cards, donor firmware and evidence captures in private storage.
+
+### Build the CN MU0815 Bluetooth pairing trial
+
+The CN HMI uses the PCM add-on and has no Audi `CarPlaySettingsServer` or
+`CarPlayBtProfileGuard`. Audi's Rust client receives optional policy and wake
+messages on loopback TCP port 19811. The CN trial skips that client while
+retaining the Smartphone Integrator policy and native startup gates.
+
+On the QNX build host, use the CN daemon tree with the uplink fallback and the
+CN Bluetooth graft build that resolves against the stock MU0815 btstack.
+Apply the daemon and graft portions of Audi commit
+[`039670b`](https://github.com/luka-dev/mib2q-carplay-rgi/commit/039670bd2ad0410f0cded4497bbec3147302a6cd)
+and apply `wireless-us/cn-settings-mode.patch` with `git apply -p1` from the
+directory containing `daemon/`. Apply Audi commit
+[`5de7216`](https://github.com/luka-dev/mib2q-carplay-rgi/commit/5de7216b60e952a8d38e627970c34af9d401e7c2)
+with `git apply -p2` from that same directory to remove duplicate iAP2 transport
+fields. Run the daemon and `iap2-csm` tests, including the Bluetooth and Wi-Fi
+identification checks. Build the ARM daemon and graft and verify the graft
+against the stock CN btstack before packing.
+
+```sh
+python3 wireless-us/refresh_qnx_shell.py --cn-pairing-retry "$daemon" "$btstack" \
+  "$cn_native_pf_order_zip" "$output_zip"
+```
+
+The donor retries a new-peer probe only after an eligible peer or a probe
+event reaches the daemon. This card leaves the PCM HMI in place. A fresh
+pairing initiated from the iPhone tests the Bluetooth advertisement and
+incoming CarPlay RFCOMM path. Collect evidence before Reset, including
+whether the iPhone offered CarPlay.
+
+For the CN callback trial, build the add-ons on the build host with
+`wireless-us/hmi/PatchCnBluetooth.java`, the exact CN stock JAR, and both
+current wired add-ons. Compile `CnBluetoothProbe.java` for the Java 1.4 target
+and run `CnBluetoothProbeTest` against both outputs. Apply
+`wireless-us/cn-admission-retry.patch` and
+`wireless-us/cn-graft-diagnostics.patch` from the respective build
+directories containing `daemon/` and `graft/`. Pass the rebuilt daemon
+and btstack to `--cn-pairing-retry`, adding
+`--cn-hmi-callback "$stage6_jar" "$stage7_jar"` to the command above.
+Install one of the wired options from the new card before starting the
+wireless trial so the PCM loads the updated callback on reboot.
+
+Apply `wireless-us/cn-cleanup-recovery.patch` after the admission patch
+for the CN cleanup trial. Run the `cn_reconnect_phone_test` daemon tests
+on the build host. A simulated iPhone negotiates iAP2 through the bridge,
+authenticates with an MFi test provider, requests the Wi-Fi configuration
+and reconnects while a mock receiver reports native cleanup. The tests
+check that the new link receives one receiver-bound StartSession if
+cleanup clears, and that its offer is dropped after 12 seconds of
+pending cleanup. The fixture ends at StartSession. Onboard Wi-Fi and
+AirPlay still need a car test.
 
 ## 7. What must change for another car?
 

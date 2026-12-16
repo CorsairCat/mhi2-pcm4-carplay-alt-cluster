@@ -1,0 +1,316 @@
+--- a/src/receiver_control.rs
++++ b/src/receiver_control.rs
+@@ -10,7 +10,7 @@
+ use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+ use std::sync::{Arc,atomic::{AtomicBool,AtomicU32,Ordering}};
+ use std::thread::{self, JoinHandle};
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ const ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 57343);
+ const VERSION: u8 = 2;
+@@ -150,6 +150,39 @@
+             stream: None,
+             stream_long_timeout: false,
+         }
++    }
++}
++
++struct AdmissionStream<'a> {
++    stream: &'a mut TcpStream,
++    deadline: Instant,
++}
++
++impl AdmissionStream<'_> {
++    fn remaining(deadline: Instant) -> io::Result<Duration> {
++        let remaining = deadline.saturating_duration_since(Instant::now());
++        if remaining.is_zero() {
++            return Err(io::Error::new(io::ErrorKind::TimedOut, "receiver START deadline"));
++        }
++        Ok(remaining)
++    }
++}
++
++impl Read for AdmissionStream<'_> {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        self.stream.set_read_timeout(Some(Self::remaining(self.deadline)?))?;
++        self.stream.read(buf)
++    }
++}
++
++impl Write for AdmissionStream<'_> {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        self.stream.set_write_timeout(Some(Self::remaining(self.deadline)?))?;
++        self.stream.write(buf)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.stream.flush()
+     }
+ }
+ 
+@@ -182,6 +215,25 @@
+             self.semantic_input=0;self.semantic_output=0;self.semantic_child=child;
+             self.stream=None;
+         }
++    }
++
++    pub(crate) fn start_before(&mut self, generation: u32, deadline: Instant) -> io::Result<()> {
++        // One connection per attempt. A stale cached socket must not borrow
++        // time from the other attempts or the final SI ownership check.
++        let timeout = AdmissionStream::remaining(deadline)?;
++        let mut stream = TcpStream::connect_timeout(&self.address.into(), timeout)?;
++        let _ = stream.set_nodelay(true);
++        Self::exchange_on_stream(
++            &mut AdmissionStream { stream: &mut stream, deadline },
++            OP_START,
++            generation,
++            self.airplay_port,
++            self.si,
++            None,
++        ).map_err(|(error, _)| error)?;
++        AdmissionStream::remaining(deadline)?;
++        self.active_generation = Some(generation);
++        Ok(())
+     }
+ 
+     fn request(&mut self, operation: u8, generation: u32) -> io::Result<()> {
+@@ -331,7 +383,7 @@
+     /// Returns `(error, stale_before_reply)`: `stale_before_reply == true` only when the error
+     /// occurred writing the request or reading byte 0 of `CPRA` on an idle/reused socket.
+     fn exchange_on_stream(
+-        stream: &mut TcpStream,
++        stream: &mut (impl Read + Write),
+         operation: u8,
+         generation: u32,
+         airplay_port: u16,
+@@ -1448,6 +1500,32 @@
+ #[cfg(test)]
+ mod tests {
+     #[test]
++    fn admission_start_deadline_includes_partial_reply() {
++        use std::net::{SocketAddr, TcpListener};
++
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let SocketAddr::V4(address) = listener.local_addr().unwrap() else { unreachable!() };
++        let peer = std::thread::spawn(move || {
++            let (mut stream, _) = listener.accept().unwrap();
++            let mut request = [0; 16];
++            stream.read_exact(&mut request).unwrap();
++            assert_eq!(request[5], OP_START);
++            stream.write_all(b"C").unwrap();
++            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
++            // A START timed out by the client should close the partial exchange.
++            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
++        });
++        let mut receiver = LoopbackReceiverControl::new(5000).unwrap();
++        receiver.test_endpoint(address);
++        let error = receiver.start_before(1, Instant::now() + Duration::from_millis(250))
++            .unwrap_err();
++        assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
++        assert_eq!(receiver.active_generation, None);
++        peer.join().unwrap();
++    }
++
++
++    #[test]
+     fn metadata_retries_not_ready_and_lost_ack_with_the_same_bound_frame() {
+         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+         let std::net::SocketAddr::V4(address)=listener.local_addr().unwrap()else{unreachable!()};
+--- a/src/si_control.rs
++++ b/src/si_control.rs
+@@ -249,11 +249,23 @@
+                         "SI request deadline",
+                     ));
+                 }
+-                stream.set_read_timeout(Some(remaining.min(Duration::from_secs(2))))?;
+                 stream.set_write_timeout(Some(remaining.min(Duration::from_secs(2))))?;
+                 stream.write_all(&bytes)?;
+                 let mut response = [0; SIZE];
+-                stream.read_exact(&mut response)?;
++                let mut received = 0;
++                while received < SIZE {
++                    let remaining = deadline.saturating_duration_since(Instant::now());
++                    if remaining.is_zero() {
++                        return Err(io::Error::new(io::ErrorKind::TimedOut, "SI request deadline"));
++                    }
++                    stream.set_read_timeout(Some(remaining.min(Duration::from_secs(2))))?;
++                    match stream.read(&mut response[received..]) {
++                        Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
++                        Ok(count) => received += count,
++                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
++                        Err(error) => return Err(error),
++                    }
++                }
+                 Ok(response)
+             })();
+             let response = match exchange {
+@@ -447,9 +459,20 @@
+         }
+     }
+     fn snapshot(&self, b: &Binding) -> io::Result<Reply> {
+-        let state = self
+-            .client
+-            .call(SNAPSHOT, b.epoch, b.link, b.session, &b.peer)?;
++        self.snapshot_before(b, Instant::now() + Duration::from_secs(5))
++    }
++
++    fn snapshot_before(&self, b: &Binding, deadline: Instant) -> io::Result<Reply> {
++        let remaining = deadline.saturating_duration_since(Instant::now());
++        if remaining.is_zero() {
++            return Err(io::Error::new(io::ErrorKind::TimedOut, "SI receiver startup deadline"));
++        }
++        let state = self.client.call_within(
++            SNAPSHOT, b.epoch, b.link, b.session, &b.peer, remaining.min(Duration::from_secs(5)),
++        )?;
++        if Instant::now() >= deadline {
++            return Err(io::Error::new(io::ErrorKind::TimedOut, "SI receiver startup deadline"));
++        }
+         if state.device != b.device || state.session != b.session {
+             return Err(invalid("SI receiver session changed"));
+         }
+@@ -576,7 +599,7 @@
+             binding.device, binding.session, binding.epoch, existing != 0
+         );
+         while Instant::now() < deadline {
+-            let state = match self.snapshot(&binding) {
++            let state = match self.snapshot_before(&binding, deadline) {
+                 Ok(state) => state,
+                 Err(error) => {
+                     if binding.child == 0 && prev_live_child.is_some() {
+@@ -620,9 +643,6 @@
+                         return Err((error, true));
+                     }
+                 }
+-                if child.replaced && Instant::now() >= deadline {
+-                    return Err((io::Error::new(io::ErrorKind::TimedOut, "replacement receiver exceeded startup window"), true));
+-                }
+                 binding.child = state.child;
+                 if prev_live_child == Some(state.child) {
+                     // Same already-started child survived RFCOMM drop; keep live-media
+@@ -631,22 +651,14 @@
+                 }
+                 self.receiver.bind_child(state.child);
+                 self.binding = Some(binding.clone());
+-                match self.receiver.start(si_link) {
++                match self.receiver.start_before(si_link, deadline) {
+                     Ok(()) => {
+-                        if child.replaced {
+-                            let budget = deadline.saturating_duration_since(Instant::now());
+-                            if budget.is_zero() {
+-                                return Err((io::Error::new(io::ErrorKind::TimedOut, "replacement receiver exceeded startup window"), true));
+-                            }
+-                            let confirmed = self.client.call_within(
+-                                SNAPSHOT, binding.epoch, binding.link, binding.session, &binding.peer, budget,
+-                            ).map_err(|error| (error, true))?;
+-                            if confirmed.device != binding.device || confirmed.session != binding.session
+-                                || confirmed.wired_active || confirmed.active_device != binding.device
+-                                || confirmed.app != 0 || confirmed.child != binding.child
+-                            {
+-                                return Err((invalid("replacement receiver lost ownership before READY"), true));
+-                            }
++                        let confirmed = self.snapshot_before(&binding, deadline)
++                            .map_err(|error| (error, true))?;
++                        if confirmed.wired_active || confirmed.active_device != binding.device
++                            || confirmed.app != 0 || confirmed.child != binding.child
++                        {
++                            return Err((invalid("receiver lost ownership before READY"), true));
+                         }
+                         eprintln!(
+                             "[si-admission] READY pid={} session={} retry={} elapsed_ms={}",
+@@ -676,7 +688,9 @@
+                     Err(error) => return Err((error, true)),
+                 }
+             }
+-            std::thread::sleep(Duration::from_millis(100));
++            std::thread::sleep(
++                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
++            );
+         }
+         Err((
+             last.unwrap_or_else(|| {
+@@ -1285,16 +1299,26 @@
+     use super::*;
+     #[test]
+     fn premedia_grace_begins_after_receiver_ready_ack() {
++        check_first_ready(200);
++    }
++
++    #[test]
++    fn first_receiver_ready_requires_unchanged_owner() {
++        check_first_ready(201);
++    }
++
++    fn check_first_ready(confirmed_child: u32) {
+         use std::net::{SocketAddr,TcpListener};use std::os::unix::net::UnixListener;
+-        let path=std::env::temp_dir().join(format!("si-ready-clock-{}.sock",std::process::id()));
++        let path=std::env::temp_dir().join(format!("si-ready-clock-{}-{confirmed_child}.sock",std::process::id()));
+         let _=std::fs::remove_file(&path);let unix=UnixListener::bind(&path).unwrap();
+         let tcp=TcpListener::bind("127.0.0.1:0").unwrap();let SocketAddr::V4(address)=tcp.local_addr().unwrap()else{unreachable!()};
+         let si=std::thread::spawn(move|| {
+-            for op in [HELLO,UPSERT,ACTIVATE,SNAPSHOT] {
++            for (op, child) in [(HELLO, 0), (UPSERT, 0), (ACTIVATE, 0),
++                                (SNAPSHOT, 200), (SNAPSHOT, confirmed_child)] {
+                 let (mut stream,_)=unix.accept().unwrap();let mut request=[0;SIZE];stream.read_exact(&mut request).unwrap();assert_eq!(request[5],op);
+                 let mut reply=[0;SIZE];reply[..4].copy_from_slice(b"SIR2");reply[4]=2;reply[5]=op;
+                 put(&mut reply,8,SIZE as u32);put(&mut reply,12,word(&request,12));reply[16..24].copy_from_slice(&42u64.to_le_bytes());
+-                for (o,v) in [(36,101),(40,19),(44,0),(48,5),(52,101),(56,200)]{put(&mut reply,o,v);}
++                for (o,v) in [(36,101),(40,19),(44,0),(48,5),(52,101),(56,child)]{put(&mut reply,o,v);}
+                 stream.write_all(&reply).unwrap();
+             }
+         });
+@@ -1303,8 +1327,17 @@
+             std::thread::sleep(Duration::from_millis(50));let ack=Instant::now();stream.write_all(b"CPRA\x02\0\0\0").unwrap();ack
+         });
+         let mut c=SiReceiverControl::new(&path,5000).unwrap();c.receiver.test_endpoint(address);
+-        c.set_peer(Some(PeerIdentity::from_sdk_address([6,5,4,3,2,1]))).unwrap();c.start(8).unwrap();
+-        assert!(c.binding.as_ref().unwrap().ready_at>=media.join().unwrap());
++        let peer = PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
++        let result = c.begin(8, peer);
++        let ack = media.join().unwrap();
++        if confirmed_child == 200 {
++            result.unwrap();
++            assert!(c.binding.as_ref().unwrap().ready_at >= ack);
++        } else {
++            let (error, cleanup) = result.unwrap_err();
++            assert_eq!(error.to_string(), "receiver lost ownership before READY");
++            assert!(cleanup && c.binding.as_ref().unwrap().awaiting_restart_start);
++        }
+         si.join().unwrap();std::fs::remove_file(path).unwrap();
+     }
+     #[test]
+@@ -2001,7 +2034,7 @@
+             let mut max_seen_link = 0u32;
+             let mut seen_links = Vec::new();
+             // 1) Synthetic 0x8000_0001: HELLO, UPSERT, ACTIVATE (returns SI_BUSY=3 -> stops)
+-            // 2) RFCOMM 1: HELLO, UPSERT, ACTIVATE (succeeds), SNAPSHOT (child ready)
++            // 2) RFCOMM 1: activate, then check the child before and after START.
+             for (op, result, child, session) in [
+                 (HELLO, 0u32, 0u32, 0u32),
+                 (UPSERT, 0, 0, 0),
+@@ -2009,6 +2042,7 @@
+                 (HELLO, 0, 0, 0),
+                 (UPSERT, 0, 0, 0),
+                 (ACTIVATE, 0, 0, 21),
++                (SNAPSHOT, 0, 305, 21),
+                 (SNAPSHOT, 0, 305, 21),
+             ] {
+                 let (mut stream, _) = unix.accept().unwrap();
+@@ -2077,7 +2111,7 @@
+             unreachable!()
+         };
+         let si = std::thread::spawn(move || {
+-            for op in [HELLO, UPSERT, ACTIVATE, SNAPSHOT] {
++            for op in [HELLO, UPSERT, ACTIVATE, SNAPSHOT, SNAPSHOT] {
+                 let (mut stream, _) = unix.accept().unwrap();
+                 let mut req = [0; SIZE];
+                 stream.read_exact(&mut req).unwrap();
+@@ -2202,7 +2236,7 @@
+         let si = std::thread::spawn(move || {
+             // 1) poll() sees watchdog child 201 != 200 -> Restarted
+             // 2) start(3) sends HELLO, UPSERT, ACTIVATE, SNAPSHOT all reusing si_link=8
+-            for op in [SNAPSHOT, HELLO, UPSERT, ACTIVATE, SNAPSHOT] {
++            for op in [SNAPSHOT, HELLO, UPSERT, ACTIVATE, SNAPSHOT, SNAPSHOT] {
+                 let (mut stream, _) = unix.accept().unwrap();
+                 let mut req = [0; SIZE];
+                 stream.read_exact(&mut req).unwrap();

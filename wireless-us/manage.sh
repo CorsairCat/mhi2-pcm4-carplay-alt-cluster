@@ -334,6 +334,10 @@ if [ ! -d "$root" ]; then
     mv "$scratch" "$root"
     scratch=
 fi
+# umask 077 made the payload directory root-only. The HMI JVM checks the
+# cn-hmi-callback flag here, so keep the directory searchable. Pairing and
+# trial state stay private under $state.
+chmod 755 "$root" || fail 'Could not set the payload directory mode.'
 
 mkdir -p "$state/pairing"
 chmod 700 "$state" "$state/pairing"

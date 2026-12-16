@@ -9,7 +9,12 @@ Full R2 card available on a separate SD card.
    yet. The saved-firewall test also backs up all four factory PF profiles under
    `/mnt/persist/pcm4-cn-pf-originals` before editing them.
 3. Select **Test Wireless CarPlay** and restart PCM. The test selects wireless
-   for one boot. PCM loads the saved firewall at startup.
+   for one boot. The native network startup loads the saved firewall after
+   WLAN setup. The wireless boot dispatchers start independently of PF.
+   The runtime waits briefly for the native `/tmp/dhcp.opts` startup marker
+   before reading the live root rules and CarPlay anchor. If the marker or
+   readback is unavailable, wireless continues with a warning. A readable,
+   conflicting ruleset blocks wireless.
 4. Connect the phone and complete a wireless CarPlay session. Select
    **Install Wireless CarPlay**, then open **Wireless Install status** to check
    the result. SD1 action logs are under `pcm4-tests/logs/`.

@@ -19,7 +19,11 @@ mkdir "$out" || { echo 'Cannot write evidence to SD1. Use Verify SD1 writes.'; e
 echo "SD1: pcm4-tests/logs/$name"
 
 if [ -f "$ram/runtime.log" ] && [ ! -L "$ram/runtime.log" ]; then
-    tail -n 320 "$ram/runtime.log" > "$out/runtime-tail.txt"
+    # Evidence leaves the car: redact phone and unit Bluetooth/Wi-Fi addresses.
+    tail -n 320 "$ram/runtime.log" | awk '
+        BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+        { gsub(mac, "<redacted>"); print }
+    ' > "$out/runtime-tail.txt"
 fi
 if [ -r "$card/cn-crash-evidence.sh" ]; then
     sh "$card/cn-crash-evidence.sh" "$out" ||
@@ -36,6 +40,11 @@ fi
 if [ -f "$root/cn-hmi-callback" ]; then
     if [ -f "$prefix/tmp/pcm4-bt-callback.log" ] && [ ! -L "$prefix/tmp/pcm4-bt-callback.log" ]; then
         tail -n 120 "$prefix/tmp/pcm4-bt-callback.log" > "$out/bluetooth-callback.txt"
+    fi
+    # HMI side of wireless admission: DSI discovery/connection input,
+    # TMDeviceControl states and CarPlayDSIManager.activate (no addresses).
+    if [ -f "$prefix/tmp/pcm4-smi-callback.log" ] && [ ! -L "$prefix/tmp/pcm4-smi-callback.log" ]; then
+        tail -n 400 "$prefix/tmp/pcm4-smi-callback.log" > "$out/hmi-smi.txt"
     fi
     if command -v sloginfo >/dev/null 2>&1; then
         sloginfo -t 2>/dev/null | awk '
@@ -93,13 +102,19 @@ presence() {
     fi
     if [ -f "$root/cn-hmi-callback" ]; then
         presence "$root" cn-hmi-callback
-        presence "$prefix/tmp" pcm4-bt-callback.log
+        presence "$prefix/tmp" pcm4-bt-callback.log pcm4-smi-callback.log
         installed=$prefix/mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar
         if files_match "$installed" "$card/../pcm4-tests/stage6/full/pcm4-cluster-addon.jar" ||
             files_match "$installed" "$card/../pcm4-tests/stage7/full/pcm4-cluster-addon.jar"; then
             echo 'CN Bluetooth callback add-on installed.'
         else
             echo 'CN Bluetooth callback add-on differs from this SD card.'
+        fi
+        # Can the HMI JVM see the trial flag, and does add-on code run at all?
+        ls -ld "$root" "$root/cn-hmi-callback" 2>&1 | awk '{ print "mode", $1, $3, $NF }'
+        presence "$prefix/tmp" pcm4-hmi.log pcm4-hmi-health.txt pcm4-db-health
+        if command -v pidin >/dev/null 2>&1; then
+            pidin user 2>/dev/null | awk 'NR == 1 || /j9|lsd/' | head -n 4
         fi
     fi
     if [ -S "$prefix/tmp/carplay_si_control.sock" ]; then

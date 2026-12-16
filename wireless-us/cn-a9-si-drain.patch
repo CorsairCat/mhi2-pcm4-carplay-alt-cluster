@@ -1,0 +1,101 @@
+--- a/wireless/si/si_controller.c
++++ b/wireless/si/si_controller.c
+@@ -34,6 +34,10 @@
+     uint64_t manual_switch_deadline_ms;
+     int wired_draining;
+     uint64_t wired_drain_since_ms;
++    /* Wireless twin of the wired bound: native SI idle, retained child PID
++     * still answering kill(0). Observed as an unbounded drain in A7/A8. */
++    uint64_t wireless_hung_since_ms;
++    struct { uint32_t active, pid, device; int32_t app, state; int alive; } drain_seen;
+     int had_session;
+     struct si_native_ops ops;
+     struct si_policy policy;
+@@ -249,6 +253,36 @@
+     int wired_alive=wired_pid && control.ops.alive(ctx,wired_pid);
+     uint64_t t_now=now_ms();
+     pthread_mutex_lock(&lock);
++    /* Record each change of the wireless ownership tuple in si.log so a
++     * stalled drain shows which side (native app or child PID) holds it. */
++    uint32_t seen_active=active?active->id:0;
++    int seen_alive=alive;
++    int drain_changed=(seen_active || control.drain_seen.active) &&
++        (control.drain_seen.active!=seen_active || control.drain_seen.pid!=pid ||
++         control.drain_seen.device!=state.device || control.drain_seen.app!=state.app ||
++         control.drain_seen.state!=state.state || control.drain_seen.alive!=alive);
++    if (drain_changed) {
++        control.drain_seen.active=seen_active; control.drain_seen.pid=pid;
++        control.drain_seen.device=state.device; control.drain_seen.app=state.app;
++        control.drain_seen.state=state.state; control.drain_seen.alive=alive;
++    }
++    /* Native SI already idle but the retained child still answers kill(0):
++     * an unreaped zombie or EPERM. Bound it like the wired path. A live
++     * holder keeps the DIO owner lock, and dio_owner_exec terminates it
++     * before any new receiver runs, so this never yields two receivers. */
++    int wireless_hung_released=0;
++    uint64_t wireless_hung_ms=0;
++    if (active && pid && state.app==-1 && alive) {
++        if (!control.wireless_hung_since_ms) control.wireless_hung_since_ms=t_now?t_now:1;
++        else if (t_now>=control.wireless_hung_since_ms &&
++                 t_now-control.wireless_hung_since_ms>=10000ULL) {
++            wireless_hung_ms=t_now-control.wireless_hung_since_ms;
++            wireless_hung_released=1; alive=0;
++        }
++    } else {
++        control.wireless_hung_since_ms=0;
++    }
++    if (wireless_hung_released) control.wireless_hung_since_ms=0;
+     uint32_t deferred_manual_id = 0;
+     if (control.manual_switch_pending) {
+         int switch_expired = control.manual_switch_deadline_ms && t_now >= control.manual_switch_deadline_ms;
+@@ -317,6 +351,12 @@
+         }
+     }
+     pthread_mutex_unlock(&lock);
++    if (drain_changed)
++        fprintf(stderr,"[si-drain] active=%u child=%u alive=%d app=%d state=%d device=%u\n",
++            seen_active,pid,seen_alive,(int)state.app,(int)state.state,state.device);
++    if (wireless_hung_released)
++        fprintf(stderr,"[si-drain] released wireless child %u after %llu ms of native idle with live PID\n",
++            pid,(unsigned long long)wireless_hung_ms);
+     if (deferred_manual_id && !wired && !handover) si_control_manual_connect(deferred_manual_id);
+     for (unsigned i=0;i<SI_CONTROL_PHONES;++i) {
+         struct phone *p=&control.phones[i];
+--- a/wireless/si/test_si_controller.c
++++ b/wireless/si/test_si_controller.c
+@@ -275,9 +275,35 @@
+     assert(si_control_connect_wireless(&m,100)==0);
+     assert(snapshot(&m).manual_connect==1);
+     puts("SI unsolicited connect guard: blocks post-DISCONNECTED auto-respawn, preserves idle manual tap PASS");
++}
++static void wireless_hung_child_bound(void) {
++    struct mock m; init(&m);
++    struct si_request add=request(SI_UPSERT_PHONE),activate=request(SI_ACTIVATE);
++    assert(execute(&m,&add).result==SI_OK);
++    struct si_reply r=execute(&m,&activate); assert(r.result==SI_OK && m.s.app==0);
++    si_control_child_started(r.session_generation,1234); m.child_alive=1; si_control_tick(&m);
++    /* Native busy with a live child: no bound applies, however long it runs. */
++    g_fake_ms+=30000; si_control_tick(&m);
++    struct si_request q=request(SI_SNAPSHOT); assert(execute(&m,&q).child_pid==1234);
++    /* Native idle, child PID still answers kill(0): retained for under 10 s. */
++    m.s.app=-1; m.s.device=0; si_control_tick(&m);
++    g_fake_ms+=9999; si_control_tick(&m);
++    q=request(SI_SNAPSHOT); assert(execute(&m,&q).child_pid==1234);
++    g_fake_ms+=1; si_control_tick(&m);
++    q=request(SI_SNAPSHOT); r=execute(&m,&q); assert(r.child_pid==0 && r.app==-1);
++    /* A fresh session restarts the bound rather than inheriting the old timer. */
++    activate=request(SI_ACTIVATE); r=execute(&m,&activate); assert(r.result==SI_OK && m.s.app==0);
++    si_control_child_started(r.session_generation,1235); si_control_tick(&m);
++    m.s.app=-1; m.s.device=0; si_control_tick(&m);
++    g_fake_ms+=5000; si_control_tick(&m);
++    q=request(SI_SNAPSHOT); assert(execute(&m,&q).child_pid==1235);
++    m.child_alive=0; si_control_tick(&m);
++    q=request(SI_SNAPSHOT); assert(execute(&m,&q).child_pid==0);
++    puts("SI wireless drain: busy native never released, idle+live PID bounded at 10 s, timer per session PASS");
+ }
+ int main(void) {
+     child_state_lifetime();
++    wireless_hung_child_bound();
+     wired_release();
+     manual_connect_wakeup();
+     unsolicited_connect_blocked_after_disconnect();

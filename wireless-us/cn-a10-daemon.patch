@@ -1,0 +1,84 @@
+--- a/wireless/daemon/src/si_control.rs	2026-12-16 00:36:18
++++ b/wireless/daemon/src/si_control.rs	2026-12-16 01:01:23
+@@ -369,6 +369,21 @@
+ const RESTART_IDLE_WAIT: Duration = Duration::from_secs(12);
+ const OWNERSHIP_WAIT: Duration = Duration::from_secs(2);
+ const CLEANUP_RETRY: Duration = Duration::from_secs(4);
++/// Native SI still owns the session but the receiver already exited (A9:
++/// app=0, state 18 for minutes). Re-cancelling every 4 s can restart a slow
++/// native stop, so back off up to this bound.
++const CLEANUP_RETRY_MAX: Duration = Duration::from_secs(32);
++
++/// Delay before the next CANCEL/REMOVE reissue: CLEANUP_RETRY while the old
++/// receiver lives or SI respawned one, doubling per reissue once it is gone.
++fn cleanup_retry_delay(reissues: u32, receiver_alive: bool) -> Duration {
++    if receiver_alive {
++        return CLEANUP_RETRY;
++    }
++    CLEANUP_RETRY
++        .saturating_mul(1u32 << reissues.min(3))
++        .min(CLEANUP_RETRY_MAX)
++}
+ /// SI and the DIO owner lock already enforce a single receiver. When SI
+ /// reports global idle but kill(pid, 0) keeps answering (an unreaped zombie
+ /// or EPERM), trust SI after this bound instead of draining forever (A7/A8).
+@@ -410,6 +425,7 @@
+     receipt: Option<(u64, u32, u32, u32)>,
+     cleanup_observation: Option<(i32, u32, u32, bool)>,
+     cleanup_retry_at: Instant,
++    cleanup_reissues: u32,
+     idle_live_since: Option<Instant>,
+ }
+ impl SiReceiverControl {
+@@ -431,6 +447,7 @@
+             receipt: None,
+             cleanup_observation: None,
+             cleanup_retry_at: Instant::now(),
++            cleanup_reissues: 0,
+             idle_live_since: None,
+         })
+     }
+@@ -1046,6 +1063,7 @@
+         self.cleanup_observation = None;
+         self.idle_live_since = None;
+         self.cleanup_retry_at = Instant::now() + CLEANUP_RETRY;
++        self.cleanup_reissues = 0;
+         let current = self.binding.as_mut().unwrap();
+         current.awaiting_restart_start = false;
+         current.draining = true;
+@@ -1212,9 +1230,15 @@
+         if binding.draining {
+             let replacement = state.child != 0 && state.child != binding.child;
+             if replacement || Instant::now() >= self.cleanup_retry_at {
+-                self.cleanup_retry_at = Instant::now() + CLEANUP_RETRY;
+-                eprintln!("[si-cleanup] reissuing cancel/removal session={} pid={} replacement={replacement}",
+-                    binding.session, state.child);
++                let receiver_alive = replacement || pid_alive(state.child);
++                if receiver_alive {
++                    self.cleanup_reissues = 0;
++                }
++                let delay = cleanup_retry_delay(self.cleanup_reissues, receiver_alive);
++                self.cleanup_reissues = self.cleanup_reissues.saturating_add(1);
++                self.cleanup_retry_at = Instant::now() + delay;
++                eprintln!("[si-cleanup] reissuing cancel/removal session={} pid={} replacement={replacement} native_state={} next_in_ms={}",
++                    binding.session, state.child, state.state, delay.as_millis());
+                 let cancelled = self
+                     .client
+                     .call(
+@@ -1450,6 +1474,16 @@
+ mod tests {
+     use super::*;
+     #[test]
++    fn cleanup_reissue_backs_off_only_after_receiver_exit() {
++        // A live or respawned receiver keeps the 4 s cadence.
++        assert_eq!(cleanup_retry_delay(0, true), Duration::from_secs(4));
++        assert_eq!(cleanup_retry_delay(9, true), Duration::from_secs(4));
++        // Dead receiver, native SI still busy (A9 state 18): 4, 8, 16, 32 s cap.
++        let delays: Vec<u64> = (0..6).map(|n| cleanup_retry_delay(n, false).as_secs()).collect();
++        assert_eq!(delays, vec![4, 8, 16, 32, 32, 32]);
++        assert_eq!(cleanup_retry_delay(u32::MAX, false), CLEANUP_RETRY_MAX);
++    }
++    #[test]
+     fn premedia_grace_begins_after_receiver_ready_ack() {
+         check_first_ready(200);
+     }

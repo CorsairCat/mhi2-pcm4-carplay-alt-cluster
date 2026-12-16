@@ -51,12 +51,20 @@ claim_boot() {
         fi
         [ -f "$root/cn-firewall.sh" ] || : > "$ram/decided"
     else
+        wait_limit=5
+        if [ -f "$root/saved-readback.sh" ] &&
+            { [ ! -f "$root/cn-firewall-saved.sh" ] || [ -f "$state/enabled" ]; }; then
+            # Saved PF prepare runs up to two attempts of a 3 s root read and a
+            # 3 s anchor read, with a 1 s pause (13 s). Leave time to publish.
+            wait_limit=15
+        fi
         elapsed=0
-        while [ ! -f "$ram/decided" ] && [ "$elapsed" -lt 5 ]; do
+        while [ ! -f "$ram/decided" ] && [ "$elapsed" -lt "$wait_limit" ]; do
             sleep 1
             elapsed=$((elapsed + 1))
         done
         if [ -f "$root/cn-firewall.sh" ] && [ ! -f "$ram/decided" ]; then
+            echo "Peer boot decision still pending after ${wait_limit}s. Attempting wired fallback." >> "$ram/runtime.log" || :
             commit_cn_boot wired
             [ -f "$ram/decided" ] || sleep 1
         fi
@@ -75,7 +83,11 @@ if claim_boot; then
             fi
             ;;
     esac
-    [ ! -x "$candidate" ] || exec "$candidate" "$@"
+    if [ -x "$candidate" ]; then
+        [ "$#" -ne 0 ] || exec "$candidate"
+        exec "$candidate" "$@"
+    fi
 fi
 
+[ "$#" -ne 0 ] || exec "$root/wired/$service"
 exec "$root/wired/$service" "$@"

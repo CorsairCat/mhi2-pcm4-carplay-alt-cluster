@@ -8,10 +8,32 @@ mkdir "$out"
 programs='dio_manager smartphone_integrator btstack wireless-daemon wireless_runtime wireless_autoconf si_startup dio_owner_exec'
 
 si_log=$prefix/ramdisk/var/run/pcm4-wireless/si.log
+runtime_log=$prefix/ramdisk/var/run/pcm4-wireless/runtime.log
 if [ -f "$si_log" ] && [ ! -L "$si_log" ]; then
     tail -n 1200 "$si_log" | awk '
-        /\[dio-timing\]|\[dio-si\] CN wireless vehicle GPS forwarding disabled/ { print }
+        /\[dio-timing\]|\[dio-advert\]|\[dio-aac\]|\[si-drain\]|\[si-settle\]|\[si-publish\]|\[dio-si\] CN wireless vehicle GPS forwarding disabled/ { print }
     ' > "$out/receiver-timing.txt"
+    # Full SI and receiver context around a stall, addresses redacted.
+    tail -n 400 "$si_log" | awk '
+        BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+        { gsub(mac, "<redacted>"); print }
+    ' > "$out/si-log-tail.txt"
+fi
+
+# Receiver hook log (WARN and above unless carplay_verbose exists): /info
+# capability decisions, pairing store and peer health. Identifiers redacted.
+hook_log=$prefix/tmp/carplay_hook.log
+if [ -f "$hook_log" ] && [ ! -L "$hook_log" ]; then
+    tail -n 300 "$hook_log" | awk '
+        BEGIN {
+            hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex
+            h4 = "[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]"
+            uuid = h4 h4 "-" h4 "-" h4 "-" h4 "-" h4 h4 h4
+        }
+        { gsub(mac, "<redacted>"); gsub(uuid, "<uuid>"); print }
+    ' > "$out/hook-log-tail.txt"
+else
+    echo "carplay_hook.log absent" > "$out/hook-log-tail.txt"
 fi
 
 if command -v sloginfo >/dev/null 2>&1; then
@@ -30,7 +52,7 @@ fi
 if command -v pidin >/dev/null 2>&1; then
     snapshot() {
         report=$1
-        pidin -p "$2" "$3" > "$report" 2>&1 &
+        pidin -p "$2" ${3:+"$3"} > "$report" 2>&1 &
         query=$!
         (
             sleep 2
@@ -50,6 +72,37 @@ if command -v pidin >/dev/null 2>&1; then
     for program in $programs; do
         snapshot "$out/$program.map.txt" "$program" mapinfo
         snapshot "$out/$program.live-backtrace.txt" "$program" backtrace
+    done
+    # A name lookup misses an exited or renamed receiver. Query the PIDs SI
+    # and the daemon retained by number, so a zombie or live holder shows
+    # its process state instead of disappearing from the evidence.
+    pids=$(
+        {
+            [ -f "$si_log" ] && [ ! -L "$si_log" ] && tail -n 1200 "$si_log"
+            [ -f "$runtime_log" ] && [ ! -L "$runtime_log" ] && tail -n 1200 "$runtime_log"
+        } 2>/dev/null | awk '
+            {
+                for (i = 1; i <= NF; i++)
+                    if ($i ~ /^(child|child_pid|retained_pid|prior_pid|pid)=[0-9]+$/) {
+                        split($i, kv, "=")
+                        if (kv[2] > 1 && !(kv[2] in seen)) { seen[kv[2]] = 1; order[++n] = kv[2] }
+                    }
+            }
+            END { for (i = n; i > 0 && i > n - 6; i--) print order[i] }
+        '
+    ) || pids=
+    : > "$out/retained-pids.txt"
+    for pid in $pids; do
+        case $pid in ''|*[!0-9]*) continue ;; esac
+        snapshot "$out/.pid.$pid" "$pid" ""
+        {
+            echo "=== pid $pid"
+            cat "$out/.pid.$pid" 2>/dev/null
+        } >> "$out/retained-pids.txt"
+        rm -f "$out/.pid.$pid"
+        snapshot "$out/.pid.$pid" "$pid" arguments
+        cat "$out/.pid.$pid" >> "$out/retained-pids.txt" 2>/dev/null || :
+        rm -f "$out/.pid.$pid"
     done
 fi
 

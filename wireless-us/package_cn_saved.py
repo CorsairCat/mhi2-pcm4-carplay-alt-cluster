@@ -36,8 +36,6 @@ def package_saved(source, image50, image70, output, runtime_output=None, *,
     prefix = "pcm4-wireless/"
     identities, stock_dio, wired_dio, _ = REGIONS[profile]
     us = profile == "us-mu1476"
-    if us and not install_only:
-        raise ValueError("The US saved firewall requires --install-only.")
     factory = {f"{checksum}  {name}" for name, checksum in identities.items()}
     factory.add(f"{stock_dio}  eso/bin/apps/dio_manager  {wired_dio}")
     if set(files[prefix + "factory.sha256"][0].decode().splitlines()) != factory:
@@ -62,9 +60,11 @@ def package_saved(source, image50, image70, output, runtime_output=None, *,
         "saved-profiles.sh": (HERE / "saved-profiles.sh").read_bytes(),
         "saved-pf/pcm4-carplay-pf.conf": files[prefix + "cn-firewall.rules"][0],
     }
+    if not us:
+        additions["cn-native-pf-order"] = b"Wait for the native CN network startup before querying live PF.\n"
     if uplink_daemon is not None:
         data = uplink_daemon.read_bytes()
-        if not install_only or not data.startswith(b"\x7fELF\x01\x01") or data[18:20] != b"\x28\x00" or (
+        if not data.startswith(b"\x7fELF\x01\x01") or data[18:20] != b"\x28\x00" or (
                 b"no car uplink at startup; proceeding on 0x8022" not in data):
             raise ValueError("Expected the rebuilt ARM daemon with local-only uplink fallback.")
         additions["wireless-daemon"] = data
@@ -128,11 +128,11 @@ def package_saved(source, image50, image70, output, runtime_output=None, *,
             raise ValueError("Expected exactly one Wireless Reset entry.")
         restore = (
             f'script\r\n    value sys 1 0x0100 "{SD}/{card_script}"\r\n'
-            '    label "Restore factory CN firewall"\r\n\r\n'
+            f'    label "Restore factory {region} firewall"\r\n\r\n'
         ).encode()
         files[menu_path] = (menu.replace(marker, marker + restore), menu_mode)
     if us:
-        readme_name = "US_MU1476_RUNTIME_TRIAL.md"
+        readme_name = "US_MU1476_RUNTIME_TRIAL.md" if install_only else "US_MU1476_SAVED_FIREWALL.md"
     else:
         readme_name = "CN_MU0815_RUNTIME_TRIAL.md" if install_only else "CN_MU0815_SAVED_FIREWALL.md"
     readme = (HERE.parent / "docs" / readme_name).read_bytes()

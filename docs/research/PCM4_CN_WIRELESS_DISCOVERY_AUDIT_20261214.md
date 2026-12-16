@@ -1,5 +1,68 @@
 # CN MU0815 wireless CarPlay discovery audit
 
+## A7 receiver crashes during START
+
+A7 contains the CN crash-evidence build. The saved firewall boot reached
+autoconfiguration, mDNS, Bluetooth iAP2 and SI activation. The CN fallback
+identity validated after the missing stock display-name message.
+
+SI session 1 admitted PID 16687223. It crashed at 00:07:28.313. SI spawned
+PID 16781427 for the same session, and it crashed at 00:07:31.221. Both are
+SIGSEGV on thread 15, before receiver READY. Subsequent Bluetooth attempts
+waited for SI cleanup and fell back after about 12 seconds.
+
+Both matching QNX cores give PC `0x7849fe10` and LR `0x78057ccc`. Their
+link maps place PC at `libutil.so+0x3fe10` and LR at
+`libcarplay_hook.so+0x57ccc`. The exact returned hook has a `blx r5`
+at `+0x57cc8` inside `send_location_string`. That branch calls the
+`util::UnicodeString8::utf8() const` function resolved by the hook.
+All six unique A7 cores share this PC and LR. The evidence identifies the
+failing conversion path while leaving the conversion ABI and object
+lifetime unverified.
+
+The CN A7 trial keeps both native GPS delivery slots intercepted in the
+wireless child and drops the samples before that conversion. It also delays
+transport readiness until setup returns and checks SI ownership after each
+successful START under the shared startup deadline. The trial keeps the
+saved firewall and wired payload from the crash-evidence build. Native
+teardown ordering remains open. The A7 cores place the observed crash in
+GPS delivery during startup.
+
+Both MU0815 firmware images contain the same `libutil.so`. Its
+`UnicodeString8::utf8` entry at `+0x3fdfc` takes the result buffer in
+`r0` and the source object in `r1`. The old hook passed a single
+argument, and the A7 cores show `r1=0` at the first source field load.
+The follow-up trial reads the bounded NMEA byte span while the stock GPS
+job owns its source string. A signature check of the library's inline
+and heap storage instructions controls whether the hook forwards the
+samples. The existing wireless media hook still validates the NMEA
+checksum and requires an active phone location subscription.
+
+## December 15 stock-card return
+
+The returned wireless payload matches the CN Full R2 uplink fallback card.
+The backup and trial staging actions completed successfully. After restart,
+the trial was consumed but wired was selected. `filter.wired` was empty and
+the runtime log reports `CN PF prepare root failed stock safeguard validation.`
+The evidence shows no runtime startup, filter application or integrator
+control socket. The attached capture ends before any CarPlay discovery.
+It does not establish when the stock firewall first loaded its rules.
+
+The trial script creates `filter.wired` with shell redirection and writes
+`pfctl -sr` stdout straight into it. The stock safeguard check reads that
+file after the command returns. The returned log reached that check without
+reporting a command failure, and the returned capture was exactly zero bytes.
+The same command path preserves nonempty output in the host fixture. The
+capture does not show why the on-unit command wrote zero bytes.
+
+The next build retries empty startup readbacks within the existing three
+attempts. A nonempty invalid ruleset still selects wired immediately. No
+anchor write occurs before the root satisfies the existing safeguards.
+
+The separate saved-firewall card stages all four profiles before the trial
+reboot. Its startup readback is read-only. It retries once when the active
+rules are empty or still show the stock rules without the CarPlay anchor.
+
 Reviewed the CN runtime firewall reattachment field-check card, both modified
 on-car returns, and the v18 package's notes. No evidence from the newly
 reported boot accompanied the symptom. The audit can establish whether a

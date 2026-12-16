@@ -103,9 +103,15 @@ sh "$root/cn-firewall.sh" open
 running || exit 0
 "$root/wireless_runtime" "$root/wireless-daemon" &
 child=$!
+# Saved PF monitoring runs pfctl twice per check. Keep the 2 s liveness
+# poll but verify the live rules every 10 s during a session.
+ticks=0
 while kill -0 "$child" 2>/dev/null && running; do
     sleep 2
     running || exit 0
+    ticks=$((ticks + 1))
+    [ "$ticks" -ge 5 ] || continue
+    ticks=0
     sh "$root/cn-firewall.sh" check || exit 78
 done
 running || exit 0

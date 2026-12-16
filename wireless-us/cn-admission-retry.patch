@@ -1,0 +1,227 @@
+--- a/daemon/src/si_control.rs
++++ b/daemon/src/si_control.rs
+@@ -330,6 +330,30 @@
+     awaiting_restart_start: bool,
+     ready_at: Instant,
+ }
++/// A watchdog may replace the first child, but admission cannot follow a crash loop.
++#[derive(Default)]
++struct AdmissionChild {
++    pid: u32,
++    replaced: bool,
++}
++
++impl AdmissionChild {
++    fn observe(&mut self, pid: u32) -> io::Result<Option<u32>> {
++        if pid == 0 || pid == self.pid {
++            return Ok(None);
++        }
++        if pid == 1 || (self.pid != 0 && self.replaced) {
++            return Err(invalid("SI receiver changed again during admission"));
++        }
++        let previous = self.pid;
++        self.pid = pid;
++        if previous != 0 {
++            self.replaced = true;
++        }
++        Ok(Some(previous))
++    }
++}
++
+ const RESTART_IDLE_WAIT: Duration = Duration::from_secs(12);
+ fn startup_wait(value:Option<&str>)->io::Result<Duration> {
+     let milliseconds=match value {
+@@ -542,8 +566,15 @@
+         self.receiver.bind_si(binding.epoch, binding.session);
+         // SI owns its native startup budget (10 s on HU, 30 s in TCG).
+         // Do not cancel a valid initializing child at the old 8 s cutoff.
+-        let deadline = Instant::now() + self.startup_wait;
++        let admission_started = Instant::now();
++        let deadline = admission_started + self.startup_wait;
++        let mut child = AdmissionChild::default();
+         let mut last = None;
++        let mut missing_child = false;
++        eprintln!(
++            "[si-admission] START link={si_link} device={} session={} epoch={:x} reused_session={}",
++            binding.device, binding.session, binding.epoch, existing != 0
++        );
+         while Instant::now() < deadline {
+             let state = match self.snapshot(&binding) {
+                 Ok(state) => state,
+@@ -562,9 +593,35 @@
+             if state.active_device != binding.device || state.app != 0 {
+                 return Err((io::Error::other("SI stopped/preempted wireless activation"), true));
+             }
+-            if state.child != 0 {
+-                if binding.child != 0 && binding.child != state.child {
+-                    return Err((invalid("SI changed receiver child during admission"), true));
++            if state.wired_active {
++                return Err((invalid("SI wired session took over during admission"), true));
++            }
++            if state.child == 0 {
++                if child.pid != 0 && !missing_child {
++                    eprintln!(
++                        "[si-admission] receiver pid={} went away session={} native_state={} elapsed_ms={} previous_start_error={:?}",
++                        child.pid, binding.session, state.state, admission_started.elapsed().as_millis(), last
++                    );
++                    missing_child = true;
++                }
++            } else {
++                missing_child = false;
++                match child.observe(state.child) {
++                    Ok(Some(previous)) => eprintln!(
++                        "[si-admission] receiver pid={} prior_pid={previous} session={} native_state={} retry={} elapsed_ms={} previous_start_error={:?}",
++                        state.child, binding.session, state.state, child.replaced, admission_started.elapsed().as_millis(), last
++                    ),
++                    Ok(None) => (),
++                    Err(error) => {
++                        eprintln!(
++                            "[si-admission] abort receiver pid={} candidate_pid={} session={} native_state={} elapsed_ms={}",
++                            child.pid, state.child, binding.session, state.state, admission_started.elapsed().as_millis()
++                        );
++                        return Err((error, true));
++                    }
++                }
++                if child.replaced && Instant::now() >= deadline {
++                    return Err((io::Error::new(io::ErrorKind::TimedOut, "replacement receiver exceeded startup window"), true));
+                 }
+                 binding.child = state.child;
+                 if prev_live_child == Some(state.child) {
+@@ -576,6 +633,25 @@
+                 self.binding = Some(binding.clone());
+                 match self.receiver.start(si_link) {
+                     Ok(()) => {
++                        if child.replaced {
++                            let budget = deadline.saturating_duration_since(Instant::now());
++                            if budget.is_zero() {
++                                return Err((io::Error::new(io::ErrorKind::TimedOut, "replacement receiver exceeded startup window"), true));
++                            }
++                            let confirmed = self.client.call_within(
++                                SNAPSHOT, binding.epoch, binding.link, binding.session, &binding.peer, budget,
++                            ).map_err(|error| (error, true))?;
++                            if confirmed.device != binding.device || confirmed.session != binding.session
++                                || confirmed.wired_active || confirmed.active_device != binding.device
++                                || confirmed.app != 0 || confirmed.child != binding.child
++                            {
++                                return Err((invalid("replacement receiver lost ownership before READY"), true));
++                            }
++                        }
++                        eprintln!(
++                            "[si-admission] READY pid={} session={} retry={} elapsed_ms={}",
++                            binding.child, binding.session, child.replaced, admission_started.elapsed().as_millis()
++                        );
+                         // The phone's pre-media grace starts at receiver
+                         // READY, not at SI admission before native startup.
+                         let current = self.binding.as_mut().unwrap();
+@@ -1215,6 +1291,78 @@
+         assert!(c.binding.as_ref().unwrap().ready_at>=media.join().unwrap());
+         si.join().unwrap();std::fs::remove_file(path).unwrap();
+     }
++    #[test]
++    fn admission_accepts_only_one_replacement_and_ignores_empty_snapshots() {
++        let mut child = AdmissionChild::default();
++        assert_eq!(child.observe(0).unwrap(), None);
++        assert_eq!(child.observe(100).unwrap(), Some(0));
++        assert_eq!(child.observe(100).unwrap(), None);
++        assert_eq!(child.observe(0).unwrap(), None);
++        assert_eq!(child.observe(200).unwrap(), Some(100));
++        assert!(child.replaced);
++        assert_eq!(child.observe(200).unwrap(), None);
++        assert!(child.observe(300).is_err());
++        assert_eq!(child.pid, 200);
++    }
++
++    #[test]
++    fn admission_retries_start_on_replacement_in_the_same_session() {
++        use std::net::{SocketAddr, TcpListener};
++        use std::os::unix::net::UnixListener;
++        let path = std::env::temp_dir().join(format!("si-admission-retry-{}.sock", std::process::id()));
++        let _ = std::fs::remove_file(&path);
++        let unix = UnixListener::bind(&path).unwrap();
++        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
++        let SocketAddr::V4(address) = tcp.local_addr().unwrap() else { unreachable!() };
++        let si = std::thread::spawn(move || {
++            for (op, child) in [(HELLO, 0), (UPSERT, 0), (ACTIVATE, 0),
++                (SNAPSHOT, 200), (SNAPSHOT, 201), (SNAPSHOT, 201)]
++            {
++                let (mut stream, _) = unix.accept().unwrap();
++                let mut req = [0; SIZE];
++                stream.read_exact(&mut req).unwrap();
++                assert_eq!(req[5], op);
++                assert_eq!(word(&req, 28), 1);
++                if op == SNAPSHOT {
++                    assert_eq!(word(&req, 160), 19);
++                }
++                let mut rep = [0; SIZE];
++                rep[..4].copy_from_slice(b"SIR2");
++                rep[4] = 2;
++                rep[5] = op;
++                put(&mut rep, 8, SIZE as u32);
++                put(&mut rep, 12, word(&req, 12));
++                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
++                for (offset, value) in [(36, 101), (40, 19), (44, 0), (48, 5), (52, 101), (56, child)] {
++                    put(&mut rep, offset, value);
++                }
++                stream.write_all(&rep).unwrap();
++            }
++        });
++        let media = std::thread::spawn(move || {
++            for ready in [false, true] {
++                let (mut stream, _) = tcp.accept().unwrap();
++                let mut req = [0; 32];
++                stream.read_exact(&mut req).unwrap();
++                assert_eq!(req[5], 1);
++                assert_eq!(word(&req, 8), 1);
++                if ready {
++                    stream.write_all(b"CPRA\x02\0\0\0").unwrap();
++                }
++            }
++        });
++        let mut receiver = SiReceiverControl::new(&path, 5000).unwrap();
++        receiver.receiver.test_endpoint(address);
++        receiver.peer = Some(PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]));
++        receiver.start(1).unwrap();
++        let binding = receiver.binding.as_ref().unwrap();
++        assert_eq!((binding.session, binding.child), (19, 201));
++        assert!(!binding.awaiting_restart_start);
++        si.join().unwrap();
++        media.join().unwrap();
++        std::fs::remove_file(path).unwrap();
++    }
++
+     #[test]
+     fn startup_wait_is_bounded_and_outlasts_native_si_startup() {
+         assert_eq!(startup_wait(None).unwrap(),Duration::from_secs(12));
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -1769,9 +1769,10 @@
+                     #[cfg(target_os = "nto")]
+                     match frame.kind {
+                         TYPE_CONNECTED => eprintln!(
+-                            "[bridge] RFCOMM connected gen={} peer={:?}",
++                            "[bridge] RFCOMM connected gen={} peer={:?} elapsed_ms={}",
+                             frame.generation,
+-                            peer.as_ref().map(|p| p.key.as_str())
++                            peer.as_ref().map(|p| p.key.as_str()),
++                            time_ms()
+                         ),
+                         TYPE_DISCONNECTED => eprintln!(
+                             "[bridge] RFCOMM disconnected gen={}",
+@@ -2601,7 +2602,7 @@
+             if let Some(peer) = new_probe.and_then(|w| w.peer) {
+                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
+                 eprintln!(
+-                    "[wireless-bt] new-peer BT probe received for {} (occupied={occupied})",
++                    "[wireless-bt] new-peer BT probe received for {} (occupied={occupied} bss_wait={waiting_for_bss} elapsed_ms={now_ms})",
+                     peer_id.key
+                 );
+                 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+@@ -2647,7 +2648,7 @@
+                 let peer = receiver_control::PeerIdentity::from_sdk_address(
+                     frame.data.as_slice().try_into().unwrap(),
+                 );
+-                eprintln!("[wireless-bt] requesting outbound iAP2 for {}", peer.key);
++                eprintln!("[wireless-bt] requesting outbound iAP2 for {} elapsed_ms={now_ms}", peer.key);
+             }
+             stream.write_all(&frame.encode()?)?;
+         }

@@ -7,6 +7,90 @@ Updated 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. 
 - Public wired release **v0.4.2** provides separate CN, EU and US wired Alt Screen SD archives and recovery. The archive set and `SHA256SUMS.txt` are under `private/releases/v0.4.2/`. Generation and audit pointers are in `docs/BUILD_AND_PORT.md` and `docs/research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md`. [Public wired release](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.4.2)
 - The current private wireless investigation is **CN K0816 / MU0815**, following the latest field-test scope. General experiments outside that scope use US as the default. EU MU1394 was ported for wired only. Keep experimental wireless components out of wired release archives.
 - CN A8 follow-up SD card is `private/releases/pcm4-wireless-release-2026-12-16/cn-a8-admission/pcm4-cn-k0816-mu0815-carplay-full-r2-a8-admission-sd.zip`. It has **Test Wireless CarPlay**, **Install Wireless CarPlay**, **Reset to Working Wired CarPlay**, **Collect Wireless Evidence**, wired installation and backup. It has passed offline tests and awaits a vehicle run. Use the adjacent checksum.
+- CN A9 drain-bound card (supersedes A8 admission for the next vehicle run): `private/releases/pcm4-wireless-release-2026-12-16/cn-a9-drain-bound/pcm4-cn-k0816-mu0815-carplay-full-r2-a9-drain-bound-sd.zip`, built by `wireless-us/package_cn_a9.py` from the A8 admission card. A7 and A8 showed that SI never left drain after a failed START (more than 100 s and 78 s), while the A8 patch had removed the 12 s escape. A9 adds `cn-a9-si-drain.patch`: SI releases a wireless child after 10 s of native idle while its PID still answers `kill(0)`, and logs `[si-drain]`. It adds `cn-a9-daemon.patch`: the daemon trusts SI global idle after the same bound and repeats the cleanup warning every 30 s. The callback probe logs class load and the first call. Evidence adds `si-log-tail.txt` and `native-crash/retained-pids.txt` and redacts MACs in `runtime-tail.txt`. PF is checked every 10 s instead of every 2 s, and the boot wait is now 15 s. Build tree: `home:~/dev/pcm4-qnx-toolchain/pcm4-cn-a9.A3PmYA`; the original SI source rebuilds byte-identical to the shipped adapter. The A8 receiver hook is unchanged. Install Wired CarPlay + Alt Screen once from this card before the trial so PCM loads the new callback. **Superseded before car test by `log_A9.zip`, which came from the A8 admission card:** the receiver reached `phase=native-startService` in 123 ms. The Porsche HMI never issued `DSICarplay.startService` within 12 s, so the bridge returned NOT_READY (`rejected operation 1: 1`). After cancel, the child exited (`alive=false`, `native_state=18`), but SI kept `app=0`, and the daemon reissued cancel/removal indefinitely. The A9 drain bound covers only `app==-1` with a live PID, so it would not clear this state. The HMI caller is `de.audi.app.terminalmode.smartphone.carplay.CarPlayDSIManager.startService(TMState)`, driven by the terminal-mode state machine.
+- CN A10 HMI-settle card (supersedes A9; next vehicle run): `private/releases/pcm4-wireless-release-2026-12-16/cn-a10-hmi-settle/pcm4-cn-k0816-mu0815-carplay-full-r2-a10-hmi-settle-sd.zip`, built by `wireless-us/package_cn_a10.py` from the A9 card.
+  - **Root cause, from the stock HMI bytecode:** the daemon's `begin()` sends HELLO, UPSERT and ACTIVATE within milliseconds, so SI's `connect_fn` sends DSI CONNECTED (state 1) right after publishing the phone.
+    - The HMI handles `updateDiscoveredDevices` asynchronously and debounces it: `TMDeviceControl` message 16, 0 ms, or 2000 ms when the user-accept state is not stored.
+    - Until then the device is in `NotDiscoveredState`, which drops `connectionStateConnected`.
+    - Only `ReadyForConnect.connectionStateConnected` goes to `ActivatingSubsystem`, which calls `CarPlayDSIManager.activate` and then `startService`. That path has no consent gate.
+  - `cn-a10-si-settle.patch` (applied on top of A9): SI answers `SI_BUSY` to ACTIVATE until the record has been published for 3.5 s (`published_ms`, which is not reset by a re-UPSERT), and logs `[si-settle]`. The daemon's existing busy retry, every 2 s and up to 5 times, re-admits the phone. `[si-publish]` logs record words 0..0x1c (transport at 0x18, type mask at 0x1c), with no name or address.
+  - `cn-a10-daemon.patch`: once the receiver has exited but SI still holds `app=0` (A9: state 18), cancel/removal reissues back off 4, 8, 16, then 32 s instead of a fixed 4 s, and the log includes `native_state`. This does not force native idle: the A9 log does not show what finishes state 18.
+  - `wireless-us/hmi/PatchCnSmi.java` and `CnSmiProbe.java` add one probe call at the entry of 15 methods in 7 stock classes, each pinned by SHA-256 and type-checked by `CnSmiProbeTest`:
+    - SI DSI listener discovery and connection state;
+    - `TMDeviceControl.setConnectionStateByDSIState`;
+    - NotDiscovered, Discovered, ReadyForConnect and ActivatingSubsystem methods;
+    - `CarPlayDSIManager.activate`.
+
+    It writes `/tmp/pcm4-smi-callback.log`, which evidence collects as `hmi-smi.txt`. Addresses appear only as length plus hash.
+  - Expected good run: `[si-settle]` followed by START success, then in `hmi-smi.txt` `ReadyForConnect.connectionStateConnected`, `ActivatingSubsystem.enter` and `CarPlayDSIManager.activate`. If `Discovered.enter` is followed by a disconnect, check for a stored NATIVE_SELECTED user-accept state.
+  - Build tree: `home:~/dev/pcm4-qnx-toolchain/pcm4-cn-a10`.
+  - Gates: daemon 175 tests, SI controller ASan/UBSan, gem gate, combined CN, saved CN and hook audit pass. `test_cn_firewall.py` fails with the known "Factory profile directory unavailable" error.
+  - Install Wired CarPlay + Alt Screen once from this card so PCM loads the new HMI add-on.
+  - `log_A10.zip` came from the **A9** card (daemon `a9524fd0…`, SI `f60e2bed…`) and reproduced log_A9:
+    - START, then `phase=native-startService` at 142 ms, then the 12 s NOT_READY.
+    - Native SI went through states 5, 6, 7 and then 18 with the receiver dead and `app=0`; the daemon reissued cancel. The A9 drain bound never fired, as expected.
+    - There were no new cores: all four dio_manager cores match A8.
+    - Evidence reported "CN Bluetooth callback add-on differs from this SD card" and no `pcm4-bt-callback.log`, so the card's HMI add-on was not installed.
+    - This run therefore gives no HMI-side data. It changes nothing in A10, but A10's `hmi-smi.txt` needs the add-on installed from the A10 card.
+- `log_A11.zip` (A10 card, A10 add-on installed): the settle worked. SI logged `[si-publish] device=24 words=00000018 5b280000 0 0 000005ac 65000000 00000002 00000002` (vendor 0x05ac, transport 2, CarPlay mask 2), then `[si-settle]` 3490 ms and 1392 ms, and the daemon's busy retry started the phone.
+  - The HMI still never called `startService`: `native-startService` at 237 ms, then the 12 s deadline, then state 18 for more than 80 s. RFCOMM generation 3 stayed queued behind that cleanup.
+  - Neither `pcm4-smi-callback.log` nor `pcm4-bt-callback.log` existed, so no probe code ran or could see the flag. Two suspects:
+    1. The hooked classes kept the JXE's major 49, while every class in the working Alt Screen add-on is major 48.
+    2. `manage.sh` creates `/mnt/app/root/pcm4-wireless` under umask 077 (mode 0700), which hides `cn-hmi-callback` from a non-root HMI.
+- CN A12 HMI-evidence card: `private/releases/pcm4-wireless-release-2026-12-16/cn-a12-hmi-evidence/pcm4-cn-k0816-mu0815-carplay-full-r2-a12-hmi-evidence-sd.zip`, built by `wireless-us/package_cn_a12.py` from the A10 card. The daemon, SI and receiver are the same as A10.
+  - The hooked classes are emitted as major 48.
+  - `CnSmiProbe` logs `smi probe class loaded enabled=… vm=…` unconditionally.
+  - `manage.sh` runs `chmod 755 "$root"` on every action.
+  - Evidence adds the flag and directory modes, `pidin user` for J9/lsd, and whether the Alt Screen add-on's own `/tmp` files exist.
+  - Build tree: `home:~/dev/pcm4-qnx-toolchain/pcm4-cn-a12`.
+  - The card also carries `wireless-us/hmi/CnWirelessFix.java`, a port of the Audi MHI2Q `TransportDevicePolicy` transition fixes. It applies only to devices SI published with connectionType WLAN and a CarPlay method. Stock CN `TMDeviceControl` moves to `ActivatingSubsystem`, and so to `CarPlayDSIManager.activate` and `startService`, only when CONNECTED arrives in `ReadyForConnect` or `Connecting`. The fix:
+    - holds a CONNECTED or STARTED dropped during discovery and replays it on entering `ReadyForConnect`;
+    - replays CONNECTED before a STARTED that arrives in `ReadyForConnect`;
+    - lets `ReadyForConnect.activate` resume a live SI session instead of `Connecting`;
+    - suppresses the new-device popup, which the user reported appearing sometimes. Closing it, or choosing native, calls `deactivateDevice()`;
+    - routes `AutomaticDeviceActivator`'s `deactivateDevice()` calls (the already-active and last-mode paths) through a wireless skip. `deactivateDevice()` sends DSI `disconnectDevice` to SI.
+  - It also logs `dsiAvailable`/`dsiUnavailable` and `updateDSIState`. `CarPlayDSIManager.activate` queues `StartService` only once the CarPlay DSI from `dio_manager` is available.
+  - Patched classes (12, all major 48): the original 7, plus `NewDeviceHMIHandler`, `AutomaticDeviceActivator$EventListener`, `AutomaticDeviceActivator$LastModeTracker`, `AbstractDSISmartphoneManager` and `SmartphoneManager`.
+  - Card sha256 `ae448433ce6391675c774479bd0c1a7fe56f2fb852f8b83e817836b23d1d4b27`.
+- **log_A12 (A12 card).**
+  - The HMI fix worked:
+    - the device was published as WLAN CarPlay;
+    - the popup was suppressed;
+    - `CarPlay DSI available` arrived 3 s before CONNECTED;
+    - CONNECTED was received in `ReadyForConnect`, which entered `ActivatingSubsystem`;
+    - `CarPlayDSIManager.activate` ran and `updateDSIState true` queued StartService.
+  - DIO then:
+    - created the AirPlay server (status 0) and registered Bonjour;
+    - reached `local-info` at 617 ms;
+    - stayed at `receiver-hook` until the daemon's 12 s deadline.
+  - The HMI's ActivatingSubsystem timed out after 10 s, with no STARTED.
+- **Cause: no AAC decoder on CN.** The wireless `/info` rewrite (`hook/wireless/advertisement.c`) requires AAC. Our AAC decoder (`hook/audio/aac_bridge.c`) resolves Cinemo (`libNmeSDK.so`) through `dlsym`. That is the Audi MHI2Q DIO layout. The CN K0816 app images (variants 50 and 70) contain no Cinemo or NmeSDK library and no `armle/usr/lib/cinemo` plugin directory. Neither the CN nor the US MU1476 `dio_manager` links Cinemo. So the first `/info` set `advertisement_failed`, and `carplay_wireless_receiver_ready()` stayed false.
+- **A13 (`wireless-us/package_cn_a13.py`, patch `wireless-us/cn-a13-aac-fallback.patch`).**
+  - Without AAC, `/info` advertises voice (Opus) only and omits type 102, instead of failing.
+  - `[dio-advert]` lines in the SI log give every `/info` decision and any rejected audio SETUP.
+  - `cn-crash-evidence.sh` keeps those lines and a redacted tail of `/tmp/carplay_hook.log`.
+  - Build tree: `home:~/dev/pcm4-qnx-toolchain/pcm4-cn-a13/hook`, a copy of the A8 tree. Build command: `sudo -n env HOOK_AUDIO=0 bash ./scripts/build_hook_wireless.sh`. An unchanged rebuild differs from A8 only in the build stamp.
+  - Hook sha256 `051da3e7812e478e2ea64798f5082aa44fb6469cf125cc5128b61c967ca4ca95`.
+  - Card `private/releases/pcm4-wireless-release-2026-12-16/cn-a13-aac-fallback/pcm4-cn-k0816-mu0815-carplay-full-r2-a13-aac-fallback-sd.zip`, sha256 `2ca324c17508d8d11d9a03647e6eaf73eb3d3a717b9f8f7dabbc00b61caf182f`.
+  - Music over wireless needs a PCM4 AAC decoder; A14 addresses this.
+- **A14 (`wireless-us/package_cn_a14.py`, patch `wireless-us/cn-a14-nvmedia-aac.patch`, built on the A13 card). Not yet car-tested.**
+  - **AAC through the PCM's own decoder.** The decoder is `/mnt/app/root/lib-target/libnvmedia_audio.so` (NVIDIA NvMedia). The stock Android Auto receiver `eso/bin/apps/gal` uses it through `gal::CNvMediaAudioDecoder`. Its only extra dependency, `libnvos.so`, is already mapped in dio_manager.
+  - **ABI, recovered from the library and from gal's call sites:**
+    - `Create(4)`: codec 4 is AAC.
+    - `ConfigSet(h, cfg)`: `cfg` is a 100-byte zeroed struct. Set +40 object type 2, +44 = 64 (as gal sets it), +48 sampling index, +64 channel config. Leave +96 at 0 for raw access units (no ADTS).
+    - `Decode(h, in, &inBytes, out, &outBytes, NULL)`: `outBytes` capacity must be at least 49152. Decodes one AU per call.
+    - `Flush` needs a following `ConfigSet`. Then `Destroy`.
+  - **New file `hook/wireless/nvmedia_aac.c`.** `audio_codec.c` falls back to it when Cinemo is absent. Each decoder first decodes one silent stereo AU (`21 10 04 60 8c 1c`, from ffmpeg) to prove the library and learn the sample width. AAC (type 102) is advertised only after that passes. Otherwise the A13 voice-only fallback stays.
+  - **SI log lines:** `[dio-aac] … nvmedia AAC-LC ready rate=… bytesPerSample=…`, or a failure reason.
+  - **HMI:** `CnWirelessFix.activationTimeout` raises the ActivatingSubsystem timeout from 10 s to 30 s, for WLAN CarPlay only. The HMI log shows `activation timeout 10000 -> 30000 ms for wireless CarPlay`. The daemon's 12 s readiness deadline is unchanged.
+  - **Build trees:** `home:~/dev/pcm4-qnx-toolchain/pcm4-cn-a14/{hook,hmi,re}`.
+  - **Hashes:**
+    - hook sha256 `cde580a0b84366178ac94b37a1fb3728f62deb965fb6332dcbbeb40c181041c3`;
+    - stage6 jar `ad82f1fc830804886a92ae0e17b90e0591b35ad9399cd82319a27194a1a3fefe`;
+    - stage7 jar `9147969bc552d7ff085e8ab21bec5fe53fad39750c364e14951b8465248bd0d1`.
+  - **Card:** `private/releases/pcm4-wireless-release-2026-12-16/cn-a14-nvmedia-aac/pcm4-cn-k0816-mu0815-carplay-full-r2-a14-nvmedia-aac-sd.zip`, sha256 `6c76862222374300cc00321b41b5bbaf1b956aa74192677d75af02442e7c536b`.
+  - `cn-crash-evidence.sh` also keeps the `[dio-aac]` lines.
+  - **Gates passed:** gem_gate, test_combined_cn, test_cn_saved, and the static hook audit.
 - Previous external returns and modified v18/v24 packages are comparison evidence. Build from the maintained regional baseline and exact source snapshots. Do not infer a live installed hash solely from payload copies found on a returned card.
 
 ## Firmware and implementation map

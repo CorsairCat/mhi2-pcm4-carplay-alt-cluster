@@ -52,7 +52,24 @@ check_baseline() {
 prepare_anchor() {
     # Rebuild from the live root on every attempt. Install an empty anchor
     # before publishing its reference so a failed preflight opens no ports.
-    pf_step prepare-root-readback -sr > "$ram/filter.wired" || return 1
+    # Preserve trailing newlines through command substitution for the exact
+    # comparison with the live PF rules before commit.
+    captured=$(pf_step prepare-root-readback -sr </dev/null && echo x) || return 1
+    captured=${captured%x}
+    echo "CN PF boot stdout length=${#captured}."
+    if ! awk 'BEGIN {ORS=""} NR > 1 {print "\n"} {print}' > "$ram/filter.wired" <<EOF
+$captured
+EOF
+    then
+        echo 'CN PF could not save the boot readback.' >&2
+        return 1
+    fi
+    saved=$(cat "$ram/filter.wired" && echo x) || return 1
+    if [ "${saved%x}" != "$captured" ]; then
+        echo 'CN PF saved boot readback differs from command output.' >&2
+        return 1
+    fi
+    [ -n "$captured" ] || return 76
     if ! awk -v mode=attach -f "$root/cn-firewall.awk" "$ram/filter.wired" > "$ram/filter.with-anchor"; then
         echo 'CN PF prepare root failed stock safeguard validation.' >&2
         return 1
@@ -111,12 +128,16 @@ case ${1:-} in
             result=0
             prepare_anchor || result=$?
             [ "$result" != 0 ] || exit 0
-            [ "$result" = 75 ] || exit "$result"
+            case "$result" in
+                75) reason='root commit busy' ;;
+                76) reason='root readback empty' ;;
+                *) exit "$result" ;;
+            esac
             if [ "$attempt" = 3 ]; then
-                echo 'CN PF prepare root commit still busy after 3 attempts.' >&2
+                echo "CN PF prepare $reason after 3 attempts. Selecting wired." >&2
                 exit 1
             fi
-            echo "CN PF prepare root commit busy on attempt $attempt. Retrying with fresh readback." >&2
+            echo "CN PF prepare $reason on attempt $attempt. Retrying with fresh readback." >&2
             sleep 1
         done
         ;;

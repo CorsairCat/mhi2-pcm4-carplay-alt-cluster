@@ -40,6 +40,25 @@ static void runtime_health(const struct pcm4_projection *p,uint64_t generation,i
         (unsigned long long)p->perf_worst_us,(unsigned long long)p->last_frame_ms,(unsigned long long)p->last_heartbeat_ms,p->ready_published);
     pcm4_health_write(path,fields);
 }
+
+#ifndef PCM4_HOST_TEST
+static int supported_nvss(const char *path)
+{
+    static const char *const hashes[] = {
+        PCM4_CFG_NVSS_HASH,
+        "5aa4c683f85ba82045b197032646748035fa7a36fbc142798a9bbb55f3e96521", /* CN MU0815 */
+        "b57f3eb1697c6846d06a1c546ad8b06834c630ccfac88c6ea6787dd5ccc41475", /* EU MU1394 */
+    };
+    char digest[65];
+    size_t i;
+
+    if (pcm4_identity_digest(path,digest)) return 0;
+    for (i=0; i<sizeof(hashes)/sizeof(hashes[0]); i++)
+        if (!strcmp(digest,hashes[i])) return 1;
+    return 0;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     struct sockaddr_in address;int server=-1,fd=-1,rc=1,yes=1,owns_marker=0;
@@ -65,7 +84,7 @@ int main(int argc,char **argv)
         supervisor=(pid_t)value;if(!owner_alive())return 2;
     }
 #ifndef PCM4_HOST_TEST
-    if(pcm4_identity_file(argv[2],PCM4_CFG_NVSS_HASH)){pcm4_trace("nvss-identity-failed",0,0);return 2;}
+    if(!supported_nvss(argv[2])){pcm4_trace("nvss-identity-failed",0,0);return 2;}
 #endif
     signal(SIGINT,stop);signal(SIGTERM,stop);signal(SIGPIPE,SIG_IGN);
     if(pcm4_ready_init(&marker,PCM4_CFG_MARKER))return 2;

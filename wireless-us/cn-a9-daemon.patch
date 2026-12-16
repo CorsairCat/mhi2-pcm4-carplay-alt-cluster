@@ -1,0 +1,292 @@
+--- a/daemon/src/si_control.rs
++++ b/daemon/src/si_control.rs
+@@ -369,6 +369,10 @@
+ const RESTART_IDLE_WAIT: Duration = Duration::from_secs(12);
+ const OWNERSHIP_WAIT: Duration = Duration::from_secs(2);
+ const CLEANUP_RETRY: Duration = Duration::from_secs(4);
++/// SI and the DIO owner lock already enforce a single receiver. When SI
++/// reports global idle but kill(pid, 0) keeps answering (an unreaped zombie
++/// or EPERM), trust SI after this bound instead of draining forever (A7/A8).
++const IDLE_LIVE_PID_BOUND: Duration = Duration::from_secs(10);
+ 
+ fn pid_alive(pid: u32) -> bool {
+     unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+@@ -406,6 +410,7 @@
+     receipt: Option<(u64, u32, u32, u32)>,
+     cleanup_observation: Option<(i32, u32, u32, bool)>,
+     cleanup_retry_at: Instant,
++    idle_live_since: Option<Instant>,
+ }
+ impl SiReceiverControl {
+     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
+@@ -426,6 +431,7 @@
+             receipt: None,
+             cleanup_observation: None,
+             cleanup_retry_at: Instant::now(),
++            idle_live_since: None,
+         })
+     }
+     fn update_receipt(&mut self, streaming: bool) {
+@@ -455,7 +461,26 @@
+                 }
+             }
+             Err(error) => eprintln!("[si-admission] could not update media receipt: {error}"),
++        }
++    }
++
++    /// SI reports global idle for this binding. Release once the old child is
++    /// gone, or after IDLE_LIVE_PID_BOUND if its PID still answers kill(0).
++    fn idle_release_allowed(&mut self, pid: u32) -> bool {
++        if !pid_alive(pid) {
++            self.idle_live_since = None;
++            return true;
++        }
++        let since = *self.idle_live_since.get_or_insert_with(Instant::now);
++        if since.elapsed() < IDLE_LIVE_PID_BOUND {
++            return false;
+         }
++        eprintln!(
++            "[si-cleanup] SI idle for {} ms while pid {pid} still answers kill(0); trusting SI and the DIO owner lock",
++            since.elapsed().as_millis()
++        );
++        self.idle_live_since = None;
++        true
+     }
+ 
+     /// With no wireless admission nothing else talks to SI, so a wired-only
+@@ -634,6 +659,7 @@
+             ready_at: Instant::now(),
+         };
+         self.binding = Some(binding.clone());
++        self.idle_live_since = None;
+         self.feature_link=Some(generation);
+         self.receiver.bind_si(binding.epoch, binding.session);
+         let admission_started = Instant::now();
+@@ -1018,6 +1044,7 @@
+         }
+         self.update_receipt(false);
+         self.cleanup_observation = None;
++        self.idle_live_since = None;
+         self.cleanup_retry_at = Instant::now() + CLEANUP_RETRY;
+         let current = self.binding.as_mut().unwrap();
+         current.awaiting_restart_start = false;
+@@ -1109,7 +1136,9 @@
+                 if fresh.epoch == binding.epoch {
+                     return Err(invalid("SI restart epoch did not change"));
+                 }
+-                if fresh.app == -1 && fresh.child == 0 && !fresh.wired_active && !pid_alive(binding.child) {
++                if fresh.app == -1 && fresh.child == 0 && !fresh.wired_active
++                    && self.idle_release_allowed(binding.child)
++                {
+                     self.binding = None;
+                     return Ok(ReceiverPhase::Ended);
+                 }
+@@ -1121,14 +1150,29 @@
+                 // An old phone record can disappear before its daemon observes
+                 // the last keyed snapshot. Verify global SI idle and the old
+                 // child exit independently before releasing the queued offer.
+-                if binding.draining && !pid_alive(binding.child) {
++                if binding.draining {
+                     let idle = self.client.call_within(SNAPSHOT, binding.epoch, binding.link, 0,
+                         &watch_identity(), OWNERSHIP_WAIT);
+-                    if matches!(idle, Ok(state) if state.app == -1 && state.child == 0 && !state.wired_active) {
+-                        eprintln!("[si-cleanup] global SI idle; old child {} exited", binding.child);
++                    let global_idle = matches!(&idle,
++                        Ok(state) if state.app == -1 && state.child == 0 && !state.wired_active);
++                    if global_idle && self.idle_release_allowed(binding.child) {
++                        eprintln!("[si-cleanup] global SI idle; old child {} released ({error})", binding.child);
+                         self.binding = None;
+                         return Ok(ReceiverPhase::Ended);
+                     }
++                    if !global_idle {
++                        self.idle_live_since = None;
++                    }
++                    let observed = (-2, 0, binding.child, pid_alive(binding.child));
++                    if self.cleanup_observation != Some(observed) {
++                        self.cleanup_observation = Some(observed);
++                        eprintln!("[si-cleanup] session={} keyed snapshot failed: {error}; global={}",
++                            binding.session, match &idle {
++                                Ok(state) => format!("app={} child={} wired={} native_state={}",
++                                    state.app, state.child, state.wired_active, state.state),
++                                Err(e) => format!("error {e}"),
++                            });
++                    }
+                 }
+                 return Err(error);
+             }
+@@ -1146,7 +1190,7 @@
+         // SI clears its retained child only after kill(pid,0) confirms exit.
+         // A socket error alone never authorizes a second receiver generation.
+         if state.app == -1 && state.child == 0 {
+-            if binding.draining && pid_alive(binding.child) {
++            if binding.draining && !self.idle_release_allowed(binding.child) {
+                 return Ok(ReceiverPhase::Draining);
+             }
+             if binding.draining {
+@@ -1158,6 +1202,7 @@
+             self.binding = None;
+             return Ok(ReceiverPhase::Ended);
+         }
++        self.idle_live_since = None;
+         if state.app == -1 {
+             return Ok(ReceiverPhase::Draining);
+         } // Old child still alive.
+@@ -1653,9 +1698,98 @@
+         assert!(c.binding.is_none());
+         si.join().unwrap();
+         media.join().unwrap();
++        std::fs::remove_file(path).unwrap();
++    }
++    fn idle_si_mock(path: &std::path::Path, replies: Vec<(u8, u32, i32, u32)>) -> std::thread::JoinHandle<()> {
++        use std::os::unix::net::UnixListener;
++        let _ = std::fs::remove_file(path);
++        let unix = UnixListener::bind(path).unwrap();
++        std::thread::spawn(move || {
++            for (operation, device, app, child) in replies {
++                let (mut stream, _) = unix.accept().unwrap();
++                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
++                let mut request = [0; SIZE];
++                stream.read_exact(&mut request).unwrap();
++                assert_eq!(request[5], operation);
++                let mut response = [0; SIZE];
++                response[..4].copy_from_slice(b"SIR2");
++                response[4] = 2;
++                response[5] = operation;
++                put(&mut response, 8, 192);
++                put(&mut response, 12, word(&request, 12));
++                response[16..24].copy_from_slice(&42u64.to_le_bytes());
++                put(&mut response, 36, device);
++                put(&mut response, 40, if device == 0 { 0 } else { 19 });
++                put(&mut response, 44, app as u32);
++                put(&mut response, 48, 5);
++                put(&mut response, 52, 0);
++                put(&mut response, 56, child);
++                stream.write_all(&response).unwrap();
++            }
++        })
++    }
++    fn draining_live_pid_binding() -> Binding {
++        Binding {
++            peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 9]),
++            epoch: 42,
++            link: 8,
++            caller_link: 8,
++            session: 19,
++            device: 101,
++            // This test process stands in for an unreaped or EPERM child.
++            child: std::process::id(),
++            draining: true,
++            awaiting_restart_start: false,
++            ready_at: Instant::now(),
++        }
++    }
++    #[test]
++    fn idle_si_releases_a_drained_child_whose_pid_still_answers_after_bound() {
++        let path = std::env::temp_dir().join(format!("si-idle-live-{}.sock", std::process::id()));
++        let si = idle_si_mock(&path, vec![(SNAPSHOT, 101, -1, 0), (SNAPSHOT, 101, -1, 0)]);
++        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
++        c.binding = Some(draining_live_pid_binding());
++        assert_eq!(c.poll().unwrap(), ReceiverPhase::Draining);
++        assert!(c.idle_live_since.is_some());
++        c.idle_live_since = Some(Instant::now() - IDLE_LIVE_PID_BOUND - Duration::from_millis(1));
++        assert_eq!(c.poll().unwrap(), ReceiverPhase::Ended);
++        assert!(c.binding.is_none());
++        si.join().unwrap();
+         std::fs::remove_file(path).unwrap();
+     }
+     #[test]
++    fn removed_phone_record_releases_on_global_idle_after_bound() {
++        let path = std::env::temp_dir().join(format!("si-idle-removed-{}.sock", std::process::id()));
++        // Keyed snapshot no longer names the phone; the global snapshot is idle.
++        let si = idle_si_mock(&path, vec![
++            (SNAPSHOT, 0, -1, 0), (SNAPSHOT, 0, -1, 0),
++            (SNAPSHOT, 0, -1, 0), (SNAPSHOT, 0, -1, 0),
++        ]);
++        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
++        c.binding = Some(draining_live_pid_binding());
++        assert!(c.poll().is_err());
++        assert!(c.binding.is_some() && c.idle_live_since.is_some());
++        c.idle_live_since = Some(Instant::now() - IDLE_LIVE_PID_BOUND - Duration::from_millis(1));
++        assert_eq!(c.poll().unwrap(), ReceiverPhase::Ended);
++        assert!(c.binding.is_none());
++        si.join().unwrap();
++        std::fs::remove_file(path).unwrap();
++    }
++    #[test]
++    fn busy_si_keeps_draining_even_after_bound() {
++        let path = std::env::temp_dir().join(format!("si-busy-live-{}.sock", std::process::id()));
++        let si = idle_si_mock(&path, vec![(SNAPSHOT, 101, -1, 0), (SNAPSHOT, 101, 0, 0)]);
++        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
++        c.binding = Some(draining_live_pid_binding());
++        assert_eq!(c.poll().unwrap(), ReceiverPhase::Draining);
++        c.idle_live_since = Some(Instant::now() - IDLE_LIVE_PID_BOUND - Duration::from_millis(1));
++        // Native app 0 again: SI is not idle, so the bound must not release.
++        assert_ne!(c.poll().unwrap(), ReceiverPhase::Ended);
++        assert!(c.binding.is_some() && c.idle_live_since.is_none());
++        si.join().unwrap();
++        std::fs::remove_file(path).unwrap();
++    }
++    #[test]
+     fn si_restart_waits_for_fresh_idle_without_cancelling_wired_context() {
+         use std::os::unix::net::UnixListener;
+         let path = std::env::temp_dir().join(format!("si-fresh-epoch-{}.sock", std::process::id()));
+--- a/daemon/src/recovery.rs
++++ b/daemon/src/recovery.rs
+@@ -1039,7 +1039,8 @@
+     last_start_failed: bool,
+     awaiting_media_since: u64,
+     cleanup_since: Option<u64>,
+-    cleanup_warned: bool,
++    /// Elapsed cleanup time at which the next StillWaiting report is due.
++    cleanup_next_warn: u64,
+ }
+ impl Default for Recovery {
+     fn default() -> Self {
+@@ -1056,7 +1057,7 @@
+             last_start_failed: false,
+             awaiting_media_since: 0,
+             cleanup_since: None,
+-            cleanup_warned: false,
++            cleanup_next_warn: 0,
+         }
+     }
+ }
+@@ -1121,22 +1122,24 @@
+             return CleanupWait::None;
+         }
+         if !self.deferred || !draining || !matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
+-            self.cleanup_warned = false;
++            self.cleanup_next_warn = 0;
+             return match self.cleanup_since.take() {
+                 Some(since) if self.deferred && !draining => CleanupWait::Cleared(now.saturating_sub(since)),
+                 _ => CleanupWait::None,
+             };
+         }
+         const CLEANUP_WAIT_MS: u64 = 12_000;
++        const CLEANUP_REPEAT_MS: u64 = 30_000;
+         let Some(since) = self.cleanup_since else {
+             self.cleanup_since = Some(now);
++            self.cleanup_next_warn = CLEANUP_WAIT_MS;
+             return CleanupWait::Began;
+         };
+         let elapsed = now.saturating_sub(since);
+-        if elapsed < CLEANUP_WAIT_MS || self.cleanup_warned {
++        if elapsed < self.cleanup_next_warn.max(CLEANUP_WAIT_MS) {
+             return CleanupWait::None;
+         }
+-        self.cleanup_warned = true;
++        self.cleanup_next_warn = elapsed.saturating_add(CLEANUP_REPEAT_MS);
+         CleanupWait::StillWaiting(elapsed)
+     }
+     /// True while the current RFCOMM generation is in `Stage::Starting`.
+@@ -1681,7 +1684,9 @@
+         assert_eq!(r.cleanup_tick(3, true, 111_999), CleanupWait::None);
+         assert_eq!(r.cleanup_tick(3, true, 112_000), CleanupWait::StillWaiting(12_000));
+         assert_eq!(r.cleanup_tick(3, true, 115_000), CleanupWait::None);
+-        assert_eq!(r.cleanup_tick(3, false, 117_000), CleanupWait::Cleared(17_000));
++        assert_eq!(r.cleanup_tick(3, true, 141_999), CleanupWait::None);
++        assert_eq!(r.cleanup_tick(3, true, 142_000), CleanupWait::StillWaiting(42_000));
++        assert_eq!(r.cleanup_tick(3, false, 147_000), CleanupWait::Cleared(47_000));
+         assert_eq!(r.resume_deferred(3, true), Some(vec![4]));
+         r.reset(Some(5));
+         assert_eq!(r.resume_deferred(5, true), None);

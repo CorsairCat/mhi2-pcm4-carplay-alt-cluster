@@ -1,0 +1,102 @@
+--- a/wireless/receiver_bridge/si_transport.c
++++ b/wireless/receiver_bridge/si_transport.c
+@@ -22,7 +22,8 @@
+ #endif
+ static void *manager;
+ static void *service;
+-static int setup_reported, installed;
++enum { SETUP_IDLE, SETUP_IN_PROGRESS, SETUP_COMPLETE };
++static int setup_status, installed;
+ static uint32_t get(void *p,unsigned n) {return *(uint32_t *)((char *)p+n);}
+ static void set(void *p,unsigned n,uint32_t v) {*(uint32_t *)((char *)p+n)=v;}
+ static int bound(void) {
+@@ -42,11 +43,20 @@
+      * then let HMI's native DSICarplay::startService configure the manager and
+      * start AirPlay. Starting here freezes the initial 800x480/zero-HID
+      * values before that configuration arrives (physical HU run 03). */
+-    if (__sync_bool_compare_and_swap(&setup_reported,0,1)) {
++    int previous = __sync_val_compare_and_swap(&setup_status, SETUP_IDLE, SETUP_IN_PROGRESS);
++    if (previous == SETUP_IN_PROGRESS) {
++        fprintf(stderr, "[dio-timing] pid=%ld duplicate setup while pending\n", (long)getpid());
++        return 0;
++    }
++    if (previous == SETUP_IDLE) {
++        fprintf(stderr, "[dio-timing] pid=%ld native setup state begin\n", (long)getpid());
+         state(self,1);
++        fprintf(stderr, "[dio-timing] pid=%ld native setup state returned\n", (long)getpid());
+ #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
+         (void)now_playing_capture(manager);
+ #endif
++        __atomic_store_n(&setup_status, SETUP_COMPLETE, __ATOMIC_RELEASE);
++        fprintf(stderr, "[dio-timing] pid=%ld transport setup published\n", (long)getpid());
+         fputs("[dio-si] external transport setup complete; awaiting native HMI configuration\n",stderr);
+ #ifdef CARPLAY_SI_QEMU_HMI
+         /* Explicit HMI test peer, linked only into the disposable QNX
+@@ -72,7 +82,11 @@
+     if(!get(self,536)) set(self,536,(uint32_t)(uintptr_t)client);
+ #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
+     extern int si_state_install(void *);
+-    if(!si_state_install((void *)(uintptr_t)get(self,536)))return 0;
++    fprintf(stderr, "[dio-timing] pid=%ld SI state install begin\n", (long)getpid());
++    int state_installed = si_state_install((void *)(uintptr_t)get(self,536));
++    fprintf(stderr, "[dio-timing] pid=%ld SI state install returned result=%d\n",
++        (long)getpid(), state_installed);
++    if (!state_installed) return 0;
+ #endif
+     (void)__sync_lock_test_and_set(&service,self);
+     return setup_complete(self);
+@@ -98,7 +112,7 @@
+ }
+ int si_transport_initialized(void *native_manager) {
+     void *current=__sync_val_compare_and_swap(&service,NULL,NULL);
+-    return bound() && __sync_val_compare_and_swap(&setup_reported,0,0) &&
++    return bound() && __atomic_load_n(&setup_status, __ATOMIC_ACQUIRE) == SETUP_COMPLETE &&
+         native_manager==manager && current && get(current,536);
+ }
+ int si_transport_install(void *native_manager) {
+--- a/wireless/receiver_bridge/si_location.c
++++ b/wireless/receiver_bridge/si_location.c
+@@ -30,20 +30,12 @@
+         if(data)(void)deliver(data,length);
+     }
+ }
+-/* MU0815 delivers one UnicodeString8 by const reference. */
+-static void send_location_string(void *self, const void *string) {
++/* The A7 MU0815 cores fault in the native UnicodeString8 conversion
++ * called here. Keep the USB egress intercepted for the wireless child
++ * until that C++ return ABI and object lifetime have been verified. */
++static void consume_cn_location(void *self, const void *string) {
+     (void)self;
+-    struct si_binding binding = si_environment();
+-    if (!binding.valid || !binding.enabled || binding.parent != (uint32_t)getppid() || !string)
+-        return;
+-    const char *(*utf8)(const void *) = dlsym(RTLD_DEFAULT, "_ZNK4util14UnicodeString84utf8Ev");
+-    int (*deliver)(const char *, size_t) = dlsym(RTLD_DEFAULT, "wireless_iap2_nmea");
+-    if (!utf8 || !deliver) return;
+-    const char *data = utf8(string);
+-    if (!data) return;
+-    size_t size = 0;
+-    while (size < 161u && data[size]) ++size;
+-    if (size && size <= 160u) (void)deliver(data, size);
++    (void)string;
+ }
+ static void send_location_base4(void *self,const void *value){send_location((char *)self-4,value);}
+ int si_location_install(void) {
+@@ -52,11 +44,14 @@
+     volatile uint32_t *primary=(volatile uint32_t *)(uintptr_t)syms->si_loc_primary_slot;
+     volatile uint32_t *secondary=(volatile uint32_t *)(uintptr_t)syms->si_loc_secondary_slot;
+     const int cn = syms->manager_new_size == 0x310u;
+-    uint32_t primary_hook = (uint32_t)(uintptr_t)(cn ? send_location_string : send_location);
+-    uint32_t secondary_hook = (uint32_t)(uintptr_t)(cn ? send_location_string : send_location_base4);
++    uint32_t primary_hook = (uint32_t)(uintptr_t)(cn ? consume_cn_location : send_location);
++    uint32_t secondary_hook = (uint32_t)(uintptr_t)(cn ? consume_cn_location : send_location_base4);
+     if (*primary == primary_hook && *secondary == secondary_hook) return 1;
+     if(*primary!=syms->si_loc_primary_fn||*secondary!=syms->si_loc_secondary_fn)return 0;
+     *primary = primary_hook;
+     *secondary = secondary_hook;
+-    __sync_synchronize();fputs("[dio-si] native vehicle NMEA delivery installed\n",stderr);return 1;
++    __sync_synchronize();
++    fputs(cn ? "[dio-si] CN wireless vehicle GPS forwarding disabled\n" :
++               "[dio-si] native vehicle NMEA delivery installed\n", stderr);
++    return 1;
+ }

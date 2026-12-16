@@ -1,0 +1,4 @@
+de/audi/tghu/fwhmi/porsche/DisplayManagerMIB2PorscheHigh|Cluster display context
+de/audi/tghu/storage/StorageAccess|Settings storage
+de/audi/tghu/car/hmi/porschehigh/CarScreenFactory|CAR page factory
+com/elektrobit/hmi/widgets/core/ScreenWidget|CAR page widget and input

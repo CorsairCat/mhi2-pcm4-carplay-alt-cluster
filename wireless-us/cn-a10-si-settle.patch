@@ -1,0 +1,167 @@
+--- a/wireless/si/si_controller.c	2026-12-16 00:37:43
++++ b/wireless/si/si_controller.c	2026-12-16 01:00:14
+@@ -14,7 +14,17 @@
+     uint32_t state_sequence;
+     int present, removing, media_cancelled;
+     uint64_t seen_ms;
++    /* When SI first published this record to the HMI (DSI
++     * updateDiscoveredDevices). seen_ms moves on every request. */
++    uint64_t published_ms;
+ };
++/* The CN HMI handles a newly published device asynchronously and debounces
++ * discovery by up to 2000 ms. Until it reaches ReadyForConnect it drops the
++ * DSI CONNECTED that ACTIVATE produces, and then never calls startService.
++ * ACTIVATE answers SI_BUSY until the record has been published this long;
++ * the daemon retries a busy START every 2 s. */
++#define SI_HMI_SETTLE_MS 3500ULL
++static uint64_t hmi_settle_ms=SI_HMI_SETTLE_MS;
+ struct transaction {
+     int state; /* 0 free, 1 queued, 2 executing, 3 retained result */
+     uint64_t serial;
+@@ -52,6 +62,12 @@
+ static uint64_t (*test_clock_fn)(void);
+ #define SI_CHILD_EVENT 8u
+ uint64_t si_control_epoch(void) { return control.epoch; }
++
++void si_control_set_hmi_settle_for_test(uint64_t ms) {
++    pthread_mutex_lock(&lock);
++    hmi_settle_ms = ms;
++    pthread_mutex_unlock(&lock);
++}
+ 
+ void si_control_set_clock_for_test(uint64_t (*fn)(void)) {
+     pthread_mutex_lock(&lock);
+@@ -452,6 +468,8 @@
+     if (result==SI_OK && p && r.operation!=SI_UPSERT_PHONE) p->seen_ms=now_ms();
+     uint32_t id=p?p->id:0;
+     uint32_t handover_cancel=0;
++    uint64_t settle_wait=0;
++    int was_published=p && p->present && p->id;
+     uint64_t activate_now=now_ms();
+     int manual_window = control.manual_connect_until_ms &&
+         activate_now <= control.manual_connect_until_ms;
+@@ -462,6 +480,11 @@
+         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
+         else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;
+         else if (!manual && control.policy.hfp_call_active) result=SI_BUSY;
++        else if (!(control.active==id && p->session) && p->published_ms &&
++                 activate_now>=p->published_ms && activate_now-p->published_ms<hmi_settle_ms) {
++            settle_wait=hmi_settle_ms-(activate_now-p->published_ms);
++            result=SI_BUSY;
++        }
+         else if (control.native.app!=-1 && control.native.device!=id) {
+             /* Strict Single-Owner Rule:
+              * - Auto-connect NEVER preempts an already active phone (First-Connected-Wins!).
+@@ -499,6 +522,9 @@
+         r.session_generation!=p->session) result=SI_STALE;
+     int already=control.native.app!=-1 && control.native.device==id;
+     pthread_mutex_unlock(&lock);
++    if (settle_wait)
++        fprintf(stderr,"[si-settle] device=%u ACTIVATE deferred %llu ms for HMI discovery\n",
++            id,(unsigned long long)settle_wait);
+     if (result==SI_OK) {
+         switch (r.operation) {
+         case SI_UPSERT_PHONE:
+@@ -507,7 +533,9 @@
+                 uint64_t tnow=now_ms();
+                 pthread_mutex_lock(&lock);
+                 memcpy(p->key,r.phone_key,sizeof(p->key)); memcpy(p->name,r.name,sizeof(p->name));
++                int fresh=!was_published || p->id!=id;
+                 p->id=id; p->present=1; p->daemon=r.daemon_epoch; p->link=r.link_generation; p->seen_ms=tnow;
++                if (fresh || !p->published_ms) p->published_ms=tnow?tnow:1;
+                 if (!control.first_seen_ms) control.first_seen_ms=tnow;
+                 pthread_mutex_unlock(&lock);
+             }
+--- a/wireless/si/si_controller.h	2026-12-12 19:39:23
++++ b/wireless/si/si_controller.h	2026-12-16 01:00:14
+@@ -41,5 +41,6 @@
+ int si_control_submit_child_state(const struct si_child_state *,unsigned *,struct si_reply *);
+ /* Test/diagnostic hooks for cold-start last_used clock and policy inspection. */
+ void si_control_set_clock_for_test(uint64_t (*fn)(void));
++void si_control_set_hmi_settle_for_test(uint64_t ms);
+ void si_control_policy_snapshot(int *wireless, int *usb, int *auto_conn, char *last_used, size_t last_cap);
+ #endif
+--- a/wireless/si/si_native.c	2026-12-13 17:03:08
++++ b/wireless/si/si_native.c	2026-12-16 00:59:48
+@@ -11,6 +11,7 @@
+ #include <unistd.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdio.h>
+ 
+ #define DP_OFF 264u
+ #define RECORD_SIZE 208u
+@@ -129,8 +130,15 @@
+     }
+     for (unsigned i=0;i<strings;++i)
+         ((void (*)(void *))(uintptr_t)h->string_dtor_plt)(native_name+40*i);
+-    if (!native_id || native_id!=*id || !find(dp,*id)) return SI_UNAVAILABLE;
+-    publish(ctx); return SI_OK;
++    void *stored=native_id && native_id==*id ? find(dp,*id) : NULL;
++    if (!stored) return SI_UNAVAILABLE;
++    publish(ctx);
++    /* Record words before the name field: id, flags, transport (0x18) and
++     * the supported-types mask (0x1c, CarPlay=2). No name or address. */
++    fprintf(stderr,"[si-publish] device=%u words=%08x %08x %08x %08x %08x %08x %08x %08x\n",
++        native_id,get(stored,0),get(stored,4),get(stored,8),get(stored,12),
++        get(stored,16),get(stored,20),get(stored,24),get(stored,28));
++    return SI_OK;
+ }
+ static int remove_phone(void *ctx, uint32_t id) {
+     const struct si_cave_header *h=hdr();
+--- a/wireless/si/test_si_controller.c	2026-12-16 00:37:52
++++ b/wireless/si/test_si_controller.c	2026-12-16 01:00:14
+@@ -56,8 +56,45 @@
+     unlink("/tmp/test_si_policy_none.conf");
+     unlink("/tmp/test_si_settings_none");
+     si_control_init(0x1122334455667788ULL,&ops);
++    si_control_set_hmi_settle_for_test(0);
+     struct si_request hello=request(SI_HELLO); hello.si_epoch=0;
+     assert(execute(m,&hello).result==SI_OK);
++}
++/* A freshly published phone must not be activated before the HMI finished
++ * discovery, or the HMI drops CONNECTED and never calls startService. */
++static void hmi_discovery_settle(void) {
++    struct mock m; init(&m);
++    si_control_set_hmi_settle_for_test(3500);
++    struct si_request add=request(SI_UPSERT_PHONE), act=request(SI_ACTIVATE);
++    assert(execute(&m,&add).result==SI_OK);
++    assert(execute(&m,&act).result==SI_BUSY && m.starts==0);
++    /* The daemon retries START (HELLO, UPSERT, ACTIVATE) 2 s later: a repeat
++     * UPSERT of the same record must not restart the settle window. */
++    g_fake_ms += 2000;
++    add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
++    act=request(SI_ACTIVATE); assert(execute(&m,&act).result==SI_BUSY && m.starts==0);
++    struct si_request snap=request(SI_SNAPSHOT); assert(execute(&m,&snap).child_pid==0);
++    g_fake_ms += 1499;
++    act=request(SI_ACTIVATE); assert(execute(&m,&act).result==SI_BUSY && m.starts==0);
++    g_fake_ms += 1;
++    act=request(SI_ACTIVATE); struct si_reply r=execute(&m,&act);
++    assert(r.result==SI_OK && r.session_generation==1 && m.starts==1);
++    /* Re-admitting the already active phone is never delayed. */
++    act=request(SI_ACTIVATE); act.session_generation=1;
++    assert(execute(&m,&act).result==SI_OK && m.starts==1);
++    /* After removal the record is new to the HMI again. */
++    struct si_request cancel=request(SI_CANCEL); cancel.session_generation=1;
++    assert(execute(&m,&cancel).result==SI_OK);
++    si_control_tick(&m);
++    struct si_request rm=request(SI_REMOVE_PHONE); rm.session_generation=1;
++    assert(execute(&m,&rm).result==SI_OK && m.removes==1);
++    g_fake_ms += 60000;
++    add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
++    act=request(SI_ACTIVATE); assert(execute(&m,&act).result==SI_BUSY && m.starts==1);
++    g_fake_ms += 3500;
++    act=request(SI_ACTIVATE); assert(execute(&m,&act).result==SI_OK && m.starts==2);
++    si_control_set_hmi_settle_for_test(0);
++    puts("SI HMI discovery settle: ACTIVATE busy for 3.5 s after first publish, re-UPSERT keeps window, active re-admit and re-publish PASS");
+ }
+ static void put32(unsigned char *p,uint32_t n) { for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(n>>(8*i)); }
+ static void parser(void) {
+@@ -302,6 +339,7 @@
+     puts("SI wireless drain: busy native never released, idle+live PID bounded at 10 s, timer per session PASS");
+ }
+ int main(void) {
++    hmi_discovery_settle();
+     child_state_lifetime();
+     wireless_hung_child_bound();
+     wired_release();

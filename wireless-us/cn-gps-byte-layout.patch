@@ -1,0 +1,95 @@
+--- a/wireless/receiver_bridge/si_location.c
++++ b/wireless/receiver_bridge/si_location.c
+@@ -6,6 +6,7 @@
+ #include <dlfcn.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <string.h>
+ #include <unistd.h>
+ static uint32_t word(const void *p,unsigned n){return *(const uint32_t *)((const char *)p+n);}
+ static void send_location(void *self,const void *shared) {
+@@ -30,12 +31,57 @@
+         if(data)(void)deliver(data,length);
+     }
+ }
+-/* The A7 MU0815 cores fault in the native UnicodeString8 conversion
+- * called here. Keep the USB egress intercepted for the wireless child
+- * until that C++ return ABI and object lifetime have been verified. */
++/* MU0815 NMEA is already ASCII. The native utf8() conversion returns a
++ * C++ object in caller-provided storage, so its entry point cannot be
++ * called as const char *(*)(const void *). Read the original byte span
++ * while the native job still owns the UnicodeString8 object. */
++static const char *cn_nmea_bytes(const void *string, size_t *size) {
++    const unsigned char *bytes = string;
++    if (!bytes) return NULL;
++    unsigned length = word(bytes, 8);
++    if (length < 10 || length > 160) return NULL;
++    if (bytes[6] & 1u) {
++        const void *shared = (const void *)(uintptr_t)word(bytes, 12);
++        if (!shared) return NULL;
++        bytes = (const unsigned char *)(uintptr_t)word(shared, 0);
++    } else {
++        /* Inline storage ends at the field at +28. */
++        if (length > 16) return NULL;
++        bytes += 12;
++    }
++    if (!bytes || bytes[0] != '$') return NULL;
++    *size = length;
++    return (const char *)bytes;
++}
+ static void consume_cn_location(void *self, const void *string) {
+     (void)self;
+     (void)string;
++}
++static void send_cn_location(void *self, const void *string) {
++    (void)self;
++    struct si_binding binding = si_environment();
++    if (!binding.valid || !binding.enabled || binding.parent != (uint32_t)getppid())
++        return;
++    size_t size;
++    const char *bytes = cn_nmea_bytes(string, &size);
++    if (!bytes) return;
++    int (*deliver)(const char *, size_t) = dlsym(RTLD_DEFAULT, "wireless_iap2_nmea");
++    if (deliver && deliver(bytes, size) == 1) {
++        static int reported;
++        if (__sync_bool_compare_and_swap(&reported, 0, 1))
++            fprintf(stderr, "[dio-timing] pid=%ld CN vehicle GPS sample queued\n", (long)getpid());
++    }
++}
++static int cn_location_layout_matches(void) {
++    /* Exact MU0815 util code at utf8()+0x44 reads the storage discriminator,
++     * inline offset, and the two heap-pointer loads. Never execute utf8(). */
++    const uint32_t layout[] = {
++        0xe5d43006u, 0xe3130001u, 0x00847007u, 0x1594300cu,
++        0x0287700cu, 0x15933000u, 0x10837007u,
++    };
++    const char *utf8 = dlsym(RTLD_DEFAULT, "_ZNK4util14UnicodeString84utf8Ev");
++    return utf8 && (((uintptr_t)utf8 & 3u) == 0) &&
++           memcmp(utf8 + 0x44, layout, sizeof(layout)) == 0;
+ }
+ static void send_location_base4(void *self,const void *value){send_location((char *)self-4,value);}
+ int si_location_install(void) {
+@@ -44,14 +90,19 @@
+     volatile uint32_t *primary=(volatile uint32_t *)(uintptr_t)syms->si_loc_primary_slot;
+     volatile uint32_t *secondary=(volatile uint32_t *)(uintptr_t)syms->si_loc_secondary_slot;
+     const int cn = syms->manager_new_size == 0x310u;
+-    uint32_t primary_hook = (uint32_t)(uintptr_t)(cn ? consume_cn_location : send_location);
+-    uint32_t secondary_hook = (uint32_t)(uintptr_t)(cn ? consume_cn_location : send_location_base4);
++    const int cn_forwarding = cn && cn_location_layout_matches();
++    void (*cn_hook)(void *, const void *) = cn_forwarding ? send_cn_location : consume_cn_location;
++    uint32_t primary_hook = (uint32_t)(uintptr_t)(cn ? cn_hook : send_location);
++    uint32_t secondary_hook = (uint32_t)(uintptr_t)(cn ? cn_hook : send_location_base4);
+     if (*primary == primary_hook && *secondary == secondary_hook) return 1;
+     if(*primary!=syms->si_loc_primary_fn||*secondary!=syms->si_loc_secondary_fn)return 0;
+     *primary = primary_hook;
+     *secondary = secondary_hook;
+     __sync_synchronize();
+-    fputs(cn ? "[dio-si] CN wireless vehicle GPS forwarding disabled\n" :
+-               "[dio-si] native vehicle NMEA delivery installed\n", stderr);
++    if (cn)
++        fprintf(stderr, "[dio-timing] pid=%ld CN wireless vehicle GPS forwarding %s\n",
++                (long)getpid(), cn_forwarding ? "using verified byte layout" : "disabled");
++    else
++        fputs("[dio-si] native vehicle NMEA delivery installed\n", stderr);
+     return 1;
+ }

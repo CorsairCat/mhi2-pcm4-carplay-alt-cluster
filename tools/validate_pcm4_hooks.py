@@ -19,6 +19,19 @@ TARGETS = ['AirPlayReceiverSessionSetSecurityInfo', 'AirPlayCopyServerInfo',
            'AirPlayReceiverSessionControl']
 
 
+def receiver_profile(source, digest):
+    table = re.search(r'airplay_profiles\[\]\s*=\s*\{(.*?)\n\};', source, re.S)
+    if table is None:
+        raise ValueError('Missing receiver profile table')
+    rows = re.findall(r'\{"([^"]+)",\s*"([a-f0-9]{64})",\s*\{([^{}]+)\},\s*\{([^{}]+)\}\}', table[1])
+    if len(rows) != len({row[1] for row in rows}):
+        raise ValueError('Duplicate receiver profile identity')
+    for label, sha256, entries, crypto in rows:
+        if sha256 == digest:
+            return label, entries.split(','), crypto.split(',')
+    raise ValueError('Receiver identity absent from profile table')
+
+
 def audit(source, library, expected_hash):
     data = library.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -29,8 +42,7 @@ def audit(source, library, expected_hash):
         r'const char \*names\[\]=\{(.*?)\};', source).group(1))
     guards = re.findall(r'\{(0x[0-9a-f]+),(0x[0-9a-f]+)\}', re.search(
         r'const uint32_t words\[7\]\[2\]=\{(.*?)\};', source).group(1))
-    offsets = re.findall(r'0x[0-9a-f]+', re.search(
-        r'static const uintptr_t offsets\[\]=\{(.*?)\};', source).group(1))
+    firmware, offsets, crypto = receiver_profile(source, digest)
     if names != TARGETS or len(guards) != 7 or len(offsets) != 7:
         raise ValueError('Hook inventory changed; instruction review required')
     checks = []
@@ -47,15 +59,14 @@ def audit(source, library, expected_hash):
     required = re.findall(r'LOAD\([^,]+,"([^"]+)"\)', source)
     if not required or any(name not in exports for name in required):
         raise ValueError('Missing hook API export')
-    crypto = re.findall(r'\(uintptr_t\)crypto_api\.(\w+)!=image\+(0x[0-9a-f]+)', source)
-    crypto_names = dict(derive='AirPlay_DeriveAESKeySHA512ForScreen', init='AES_CTR_Init',
-                        update='AES_CTR_Update', final='AES_CTR_Final')
-    if len(crypto) != 4 or {key for key, _ in crypto} != set(crypto_names):
+    crypto_names = ('AirPlay_DeriveAESKeySHA512ForScreen', 'AES_CTR_Init',
+                    'AES_CTR_Update', 'AES_CTR_Final')
+    if len(crypto) != len(crypto_names):
         raise ValueError('Crypto image-offset inventory changed')
-    for key, offset in crypto:
-        if exports.get(crypto_names[key]) != int(offset, 16):
-            raise ValueError('Crypto symbol/image offset mismatch: ' + key)
-    return dict(receiver_sha256=digest, hooks=checks, required_api_count=len(required),
+    for name, offset in zip(crypto_names, crypto):
+        if exports.get(name) != int(offset, 16):
+            raise ValueError('Crypto symbol/image offset mismatch: ' + name)
+    return dict(firmware=firmware, receiver_sha256=digest, hooks=checks, required_api_count=len(required),
                 crypto_offsets_checked=len(crypto), static_gate_passes=True,
                 limitations=['No ARM instruction execution or complete C ABI proof.',
                              'No proof of thread quiescence or QNX memory permissions.',
@@ -66,9 +77,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--library', type=Path, default=ROOT / 'private/analysis/mu1476-aio-app50/files/eso/lib/libairplay.so')
     parser.add_argument('--source', type=Path, default=ROOT / 'native/pcm4_airplay_hook.c')
+    parser.add_argument('--expected-hash', help='SHA-256 from the reviewed firmware reference')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    expected = json.loads((ROOT / 'profiles/pcm4-mu1476-display.json').read_text())['airplay_sha256']
+    expected = args.expected_hash or json.loads((ROOT / 'profiles/pcm4-mu1476-display.json').read_text())['airplay_sha256']
     try:
         result = audit(args.source.read_text(), args.library, expected)
     except (ValueError, AttributeError, OSError, struct.error) as error:

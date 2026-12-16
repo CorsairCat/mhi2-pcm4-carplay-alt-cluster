@@ -1,0 +1,581 @@
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -293,6 +293,7 @@
+     receiver: &receiver_control::ReceiverWorker,
+     pending: &mut VecDeque<(u32, Vec<u8>)>,
+     replies: Vec<Vec<u8>>,
++    now_ms: u64,
+ ) -> io::Result<()> {
+     for reply in replies {
+         let generation = link
+@@ -300,6 +301,7 @@
+             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no RFCOMM generation"))?;
+         receiver.set_peer(current_peer.cloned())?;
+         receiver.start(generation)?;
++        eprintln!("[wireless-recovery] generation {generation}: START queued elapsed_ms={now_ms}");
+         pending.push_back((generation, reply));
+     }
+     Ok(())
+@@ -756,6 +758,7 @@
+             }
+         };
+         link.send_control(reply.clone(), now_ms)?;
++        eprintln!("[wireless-recovery] generation {generation}: StartSession queued to iAP2 elapsed_ms={now_ms}");
+         for sub in [
+             control::ControlMachine::<control::UnavailableAuth>::metadata_subscription(),
+             control::ControlMachine::<control::UnavailableAuth>::call_state_subscription(),
+@@ -1020,6 +1023,7 @@
+         || lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
+         || tunnel_active
+         || receiver.is_media_active()
++        || receiver.cleanup_pending()
+         || waiting_for_bss
+         || waiting_for_hmi;
+     let mut accepted_replies = Vec::new();
+@@ -1047,7 +1051,7 @@
+             cached_rfcomm_id.flush(gen_id, current_peer.as_ref(), receiver)?;
+         }
+     }
+-    schedule_receiver_starts(link, current_peer.as_ref(), receiver, pending_starts, accepted_replies)?;
++    schedule_receiver_starts(link, current_peer.as_ref(), receiver, pending_starts, accepted_replies, now_ms)?;
+     let action = complete_receiver_starts(
+         link,
+         tunnel,
+@@ -2251,6 +2255,24 @@
+         // (suppressed while wired USB CarPlay, stopped uap0 BSS, or synthetic
+         // session owns SI).
+         if let Some(gen_id) = link.generation() {
++            let cleanup_pending = receiver.cleanup_pending();
++            match recovery.cleanup_tick(gen_id, cleanup_pending, now_ms) {
++                recovery::CleanupWait::None => (),
++                recovery::CleanupWait::Began => eprintln!(
++                    "[wireless-recovery] generation {gen_id}: offer deferred for SI cleanup elapsed_ms={now_ms}"
++                ),
++                recovery::CleanupWait::Cleared(wait) => eprintln!(
++                    "[wireless-recovery] generation {gen_id}: SI cleanup cleared after {wait} ms elapsed_ms={now_ms}"
++                ),
++                recovery::CleanupWait::TimedOut(wait) => {
++                    if let Some(peer) = current_peer.as_ref() {
++                        bt_runtime.add_fallback(&peer.key);
++                    }
++                    eprintln!(
++                        "[wireless-recovery] generation {gen_id}: SI cleanup timed out after {wait} ms; allowing Bluetooth fallback elapsed_ms={now_ms}"
++                    );
++                }
++            }
+             /* Continuously advance uap0 baseline while RFCOMM is open so accumulated
+              * CarPlay Wi-Fi packets never trigger a false uap0 probe on BT drop. */
+             uap_watcher.refresh_baseline(now_ms);
+@@ -2258,6 +2280,7 @@
+                 && !waiting_for_bss
+                 && !waiting_for_hmi
+                 && !media_active
++                && !cleanup_pending
+                 && tunnel.generation().is_none()
+                 && !lost_link.owns_receiver()
+                 && !lost_link.is_busy()
+@@ -2280,6 +2303,7 @@
+                         receiver,
+                         &mut pending_starts,
+                         vec![reply],
++                        now_ms,
+                     )?;
+                 }
+             }
+@@ -2798,7 +2822,7 @@
+         };
+         let receiver = receiver_control::ReceiverWorker::new(RejectReceiver);
+         let mut pending = VecDeque::new();
+-        schedule_receiver_starts(&link, None, &receiver, &mut pending, vec![vec![1]]).unwrap();
++        schedule_receiver_starts(&link, None, &receiver, &mut pending, vec![vec![1]], 0).unwrap();
+         let deadline = Instant::now() + Duration::from_secs(1);
+         let mut recovery = recovery::Recovery::default();
+         let mut lost_link = recovery::LostLinkRecovery::default();
+@@ -5526,3 +5550,196 @@
+         assert!(!is_applinks_control_msg(&[0x00, 0x00, 0x00, 0x06, 0xad, 0x00]));
+     }
+ }
++
++#[cfg(all(test, unix))]
++mod cn_reconnect_phone_test {
++    use super::*;
++    use iap2_csm::CsmMessage;
++    use iap2_csm::messages::{authentication::*, car_play::*, identification::*, wifi::*};
++    use std::os::unix::net::UnixStream;
++    use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, AtomicU32, Ordering}};
++    use std::time::{Duration, Instant};
++
++    struct Auth;
++    impl control::AuthProvider for Auth {
++        fn certificate(&mut self) -> Result<Vec<u8>, String> { Ok(vec![1, 2, 3]) }
++        fn sign(&mut self, _: &[u8]) -> Result<Vec<u8>, String> { Ok(vec![4, 5, 6]) }
++    }
++
++    struct Receiver {
++        failed: Arc<AtomicBool>,
++        draining: Arc<AtomicBool>,
++        started: Arc<AtomicU32>,
++    }
++    impl receiver_control::ReceiverControl for Receiver {
++        fn start(&mut self, generation: u32) -> io::Result<()> {
++            if generation == 1 {
++                self.draining.store(true, Ordering::Release);
++                self.failed.store(true, Ordering::Release);
++                return Err(io::Error::other("SI changed receiver child during admission"));
++            }
++            assert!(!self.cleanup_pending(), "new START arrived during cleanup");
++            self.started.store(generation, Ordering::Release);
++            Ok(())
++        }
++        fn stop(&mut self, _: u32) -> io::Result<()> { Ok(()) }
++        fn pairing_identity(&mut self, _: u32) -> io::Result<String> { Ok("mock-receiver-pi".into()) }
++        fn cleanup_pending(&self) -> bool { self.draining.load(Ordering::Acquire) }
++        fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
++            Ok(if self.cleanup_pending() {
++                receiver_control::ReceiverPhase::Draining
++            } else if self.started.load(Ordering::Acquire) != 0 {
++                receiver_control::ReceiverPhase::Waiting
++            } else {
++                receiver_control::ReceiverPhase::Ended
++            })
++        }
++    }
++
++    fn send_frame(stream: &mut UnixStream, kind: u8, generation: u32, data: Vec<u8>) {
++        stream.write_all(&BridgeFrame { kind, generation, data }.encode().unwrap()).unwrap();
++    }
++
++    fn run_phone(cleanup_times_out: bool) {
++        let (mut phone, mut bridge) = UnixStream::pair().unwrap();
++        for socket in [&phone, &bridge] {
++            socket.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
++        }
++        let extra_time = Arc::new(AtomicU64::new(0));
++        let failed = Arc::new(AtomicBool::new(false));
++        let draining = Arc::new(AtomicBool::new(false));
++        let started = Arc::new(AtomicU32::new(0));
++        let receiver = Receiver { failed: failed.clone(), draining: draining.clone(), started: started.clone() };
++        let bridge_time = extra_time.clone();
++        let clock = Instant::now();
++        let driver = std::thread::spawn(move || {
++            let mut tunnel = iap_tunnel::TunnelServer::<Auth>::default();
++            let policy = std::env::temp_dir().join(format!(
++                "cn-phone-replay-{}-{cleanup_times_out}.conf", std::process::id()
++            ));
++            serve_stream_inner(
++                &mut bridge,
++                || clock.elapsed().as_millis() as u64 + bridge_time.load(Ordering::Acquire),
++                &carplay_control::testing::config(),
++                || Auth,
++                &receiver_control::ReceiverWorker::new(receiver),
++                None,
++                &mut tunnel,
++                None,
++                policy,
++                carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
++            )
++        });
++        let mut decoder = FrameDecoder::default();
++        let peer = vec![1, 2, 3, 4, 5, if cleanup_times_out { 8 } else { 7 }];
++        let mut got_start = false;
++        for generation in [1, 3] {
++            send_frame(&mut phone, TYPE_CONNECTED, generation, peer.clone());
++            let mut link = LinkEngine::new(LinkConfig::default());
++            link.start(true, clock.elapsed().as_millis() as u64);
++            let mut csm = control::CsmReader::default();
++            let mut sent_ident = false;
++            let mut offered_at = None;
++            let mut deadline_advanced = false;
++            let deadline = Instant::now() + Duration::from_secs(5);
++            while Instant::now() < deadline {
++                let now = clock.elapsed().as_millis() as u64;
++                let mut bytes = [0u8; 4096];
++                match phone.read(&mut bytes) {
++                    Ok(0) => panic!("daemon closed the bridge"),
++                    Ok(count) => {
++                        for frame in decoder.feed(&bytes[..count]).unwrap() {
++                            if frame.kind == TYPE_DATA && frame.generation == generation {
++                                link.feed(&frame.data, now);
++                            }
++                        }
++                    }
++                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => (),
++                    Err(e) => panic!("phone read failed: {e}"),
++                }
++                link.advance_time(now);
++                if link.state() == LinkState::Normal && !sent_ident {
++                    sent_ident = true;
++                    link.send(CONTROL_SESSION_ID, StartIdentification {}.encode(), now);
++                }
++                while let Some(event) = link.poll_event() {
++                    if let Event::Control(bytes) = event {
++                        for frame in csm.push(&bytes).unwrap() {
++                            match control::message_id(&frame).unwrap() {
++                                0x1D01 => {
++                                    link.send(CONTROL_SESSION_ID, IdentificationAccepted {}.encode(), now);
++                                    link.send(CONTROL_SESSION_ID, RequestAuthenticationCertificate {}.encode(), now);
++                                }
++                                0xAA01 => link.send(CONTROL_SESSION_ID, RequestAuthenticationChallengeResponse {
++                                    challenge: vec![9],
++                                }.encode(), now),
++                                0xAA03 => {
++                                    link.send(CONTROL_SESSION_ID, AuthenticationSucceeded {}.encode(), now);
++                                    link.send(CONTROL_SESSION_ID, RequestAccessoryWiFiConfigurationInformation {}.encode(), now);
++                                }
++                                0x5703 => {
++                                    AccessoryWiFiConfigurationInformation::decode(&frame).unwrap();
++                                    link.send(CONTROL_SESSION_ID, CarPlayAvailability {
++                                        wired_attributes: None,
++                                        wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
++                                            available: Some(true), bluetooth_transport_identifier: None,
++                                        }),
++                                    }.encode(), now);
++                                    offered_at = Some(Instant::now());
++                                }
++                                0x4301 => {
++                                    assert_eq!(generation, 3);
++                                    assert!(!cleanup_times_out);
++                                    assert_eq!(CarPlayStartSession::decode(&frame).unwrap().public_key.as_deref(), Some("mock-receiver-pi"));
++                                    got_start = true;
++                                }
++                                _ => (),
++                            }
++                        }
++                    }
++                }
++                let output = link.take_output();
++                if !output.is_empty() {
++                    send_frame(&mut phone, TYPE_DATA, generation, output);
++                }
++                if generation == 1 && failed.load(Ordering::Acquire) {
++                    assert!(offered_at.is_some());
++                    send_frame(&mut phone, TYPE_DISCONNECTED, 1, Vec::new());
++                    break;
++                }
++                if generation == 3 && let Some(offered) = offered_at {
++                    if offered.elapsed() >= Duration::from_millis(300) && !deadline_advanced {
++                        assert_eq!(started.load(Ordering::Acquire), 0);
++                        if cleanup_times_out {
++                            extra_time.store(13_000, Ordering::Release);
++                        } else {
++                            draining.store(false, Ordering::Release);
++                        }
++                        deadline_advanced = true;
++                    }
++                    if cleanup_times_out && offered.elapsed() >= Duration::from_millis(600) {
++                        draining.store(false, Ordering::Release);
++                    }
++                    if got_start || (cleanup_times_out && offered.elapsed() >= Duration::from_millis(2900)) {
++                        break;
++                    }
++                }
++            }
++            assert!(offered_at.is_some(), "generation {generation} did not finish Bluetooth bootstrap");
++        }
++        phone.shutdown(std::net::Shutdown::Write).unwrap();
++        driver.join().unwrap().unwrap();
++        assert_eq!(got_start, !cleanup_times_out);
++        assert_eq!(started.load(Ordering::Acquire), if cleanup_times_out { 0 } else { 3 });
++    }
++
++    #[test]
++    fn phone_reconnects_during_cleanup_and_receives_fresh_start_session() {
++        run_phone(false);
++    }
++
++    #[test]
++    fn phone_reconnect_cleanup_timeout_drops_offer_even_when_cleanup_later_clears() {
++        run_phone(true);
++    }
++}
+--- a/daemon/src/receiver_control.rs
++++ b/daemon/src/receiver_control.rs
+@@ -92,6 +92,9 @@
+     /// True while SI reports an active wired CarPlay session. Used to suppress
+     /// wireless DNS-SD probes during USB preemption until wired releases.
+     fn wired_active(&self) -> bool {
++        false
++    }
++    fn cleanup_pending(&self) -> bool {
+         false
+     }
+     fn start(&mut self, generation: u32) -> io::Result<()>;
+@@ -721,6 +724,7 @@
+     session_epoch: Arc<AtomicU32>,
+     wired_active: Arc<AtomicBool>,
+     media_active: Arc<AtomicBool>,
++    cleanup_pending: Arc<AtomicBool>,
+     streaming: Arc<AtomicBool>,
+     active_media_peer: Arc<std::sync::Mutex<Option<String>>>,
+     events: Receiver<(u32, ReceiverEvent)>,
+@@ -747,6 +751,8 @@
+         let worker_wired_active = wired_active.clone();
+         let media_active = Arc::new(AtomicBool::new(false));
+         let worker_media_active = media_active.clone();
++        let cleanup_pending = Arc::new(AtomicBool::new(false));
++        let worker_cleanup_pending = cleanup_pending.clone();
+         let streaming = Arc::new(AtomicBool::new(false));
+         let worker_streaming = streaming.clone();
+         let active_media_peer: Arc<std::sync::Mutex<Option<String>>> =
+@@ -875,7 +881,11 @@
+                                     .lock()
+                                     .unwrap_or_else(|e| e.into_inner()) = None;
+                             }
+-                            worker_media_active.store(is_active, Ordering::Release);
++                            let cleaning = lease.control.cleanup_pending();
++                            if cleaning || result.is_ok() {
++                                worker_cleanup_pending.store(cleaning, Ordering::Release);
++                            }
++                            worker_media_active.store(is_active || cleaning, Ordering::Release);
+                             worker_wired_active
+                                 .store(lease.control.wired_active(), Ordering::Release);
+                             let _ = events_tx.send((
+@@ -930,6 +940,9 @@
+                                         .lock()
+                                         .unwrap_or_else(|e| e.into_inner()) = None;
+                                 }
++                                worker_cleanup_pending.store(
++                                    effective_phase == ReceiverPhase::Draining, Ordering::Release,
++                                );
+                                 worker_media_active.store(is_active, Ordering::Release);
+                                 worker_streaming.store(
+                                     effective_phase == ReceiverPhase::Streaming,
+@@ -1126,6 +1139,9 @@
+                                     .lock()
+                                     .unwrap_or_else(|e| e.into_inner()) = None;
+                             }
++                            worker_cleanup_pending.store(
++                                phase == ReceiverPhase::Draining, Ordering::Release,
++                            );
+                             worker_media_active.store(is_active, Ordering::Release);
+                             worker_streaming.store(
+                                 phase == ReceiverPhase::Streaming,
+@@ -1213,6 +1229,7 @@
+             session_epoch,
+             wired_active,
+             media_active,
++            cleanup_pending,
+             streaming,
+             active_media_peer,
+             events,
+@@ -1307,6 +1324,10 @@
+ 
+     pub fn is_media_active(&self) -> bool {
+         self.media_active.load(Ordering::Acquire)
++    }
++
++    pub fn cleanup_pending(&self) -> bool {
++        self.cleanup_pending.load(Ordering::Acquire)
+     }
+ 
+     pub fn is_streaming(&self) -> bool {
+@@ -1494,6 +1515,7 @@
+             delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
+             wired_active:Arc::new(AtomicBool::new(false)),
+             media_active:Arc::new(AtomicBool::new(false)),
++            cleanup_pending:Arc::new(AtomicBool::new(false)),
+             streaming:Arc::new(AtomicBool::new(false)),
+             active_media_peer:Arc::new(std::sync::Mutex::new(None)),
+             events,peeked:std::sync::Mutex::new(None),renamed_peers,forgotten_peers,wakes,
+--- a/daemon/src/recovery.rs
++++ b/daemon/src/recovery.rs
+@@ -1015,7 +1015,16 @@
+     Blocked,
+     /// Explicitly refused by SI policy (SI_DENIED); never auto-resumes.
+     Denied,
++    CleanupTimedOut,
+     AwaitPeer,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum CleanupWait {
++    None,
++    Began,
++    Cleared(u64),
++    TimedOut(u64),
+ }
+ 
+ pub struct Recovery {
+@@ -1030,6 +1039,7 @@
+     busy_retries: u8,
+     last_start_failed: bool,
+     awaiting_media_since: u64,
++    cleanup_since: Option<u64>,
+ }
+ impl Default for Recovery {
+     fn default() -> Self {
+@@ -1045,6 +1055,7 @@
+             busy_retries: 0,
+             last_start_failed: false,
+             awaiting_media_since: 0,
++            cleanup_since: None,
+         }
+     }
+ }
+@@ -1068,7 +1079,7 @@
+         )
+     }
+     pub fn offer(&mut self, generation: u32, reply: Vec<u8>) -> bool {
+-        if self.generation != Some(generation) {
++        if self.generation != Some(generation) || self.stage == Stage::CleanupTimedOut {
+             return false;
+         }
+         self.template = Some(reply);
+@@ -1089,7 +1100,7 @@
+     /// offer deferred so it resumes automatically once the blocker clears (or
+     /// immediately on a manual tap).
+     pub fn defer_offer(&mut self, generation: u32, reply: Vec<u8>) {
+-        if self.generation != Some(generation) {
++        if self.generation != Some(generation) || self.stage == Stage::CleanupTimedOut {
+             return;
+         }
+         self.template = Some(reply);
+@@ -1101,6 +1112,35 @@
+             self.probing = false;
+             self.deferred = true;
+         }
++    }
++    /// Bound only an outstanding offer blocked by receiver cleanup.
++    /// The AP and HMI can become ready independently of the old native child.
++    pub fn cleanup_tick(&mut self, generation: u32, draining: bool, now: u64) -> CleanupWait {
++        if self.generation != Some(generation) {
++            return CleanupWait::None;
++        }
++        if !self.deferred || !draining || !matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
++            return match self.cleanup_since.take() {
++                Some(since) if self.deferred && !draining => CleanupWait::Cleared(now.saturating_sub(since)),
++                _ => CleanupWait::None,
++            };
++        }
++        const CLEANUP_WAIT_MS: u64 = 12_000;
++        let Some(since) = self.cleanup_since else {
++            self.cleanup_since = Some(now);
++            return CleanupWait::Began;
++        };
++        let elapsed = now.saturating_sub(since);
++        if elapsed < CLEANUP_WAIT_MS {
++            return CleanupWait::None;
++        }
++        self.cleanup_since = None;
++        self.stage = Stage::CleanupTimedOut;
++        self.deferred = false;
++        self.probing = false;
++        self.template = None;
++        self.bound_reply = None;
++        CleanupWait::TimedOut(elapsed)
+     }
+     /// True while the current RFCOMM generation is in `Stage::Starting`.
+     pub fn is_starting(&self, generation: u32) -> bool {
+@@ -1245,7 +1285,7 @@
+     }
+     pub fn observe(&mut self, generation: u32, phase: ReceiverPhase, now: u64) -> bool {
+         if self.generation != Some(generation)
+-            || matches!(self.stage, Stage::Starting | Stage::Denied)
++            || matches!(self.stage, Stage::Starting | Stage::Denied | Stage::CleanupTimedOut)
+         {
+             return false;
+         }
+@@ -1616,6 +1656,45 @@
+         let _ = std::fs::remove_file(&path);
+     }
+     #[test]
++    fn reconnect_resumes_after_old_cleanup_clears() {
++        let mut r = Recovery::default();
++        r.reset(Some(1));
++        assert!(r.offer(1, vec![1]));
++        r.started(1, false, 100);
++        assert!(r.observe(1, ReceiverPhase::Draining, 110));
++        r.reset(Some(3));
++        r.defer_offer(3, vec![3]);
++        assert_eq!(r.cleanup_tick(3, true, 120), CleanupWait::Began);
++        assert_eq!(r.cleanup_tick(1, false, 130), CleanupWait::None);
++        assert!(!r.observe(1, ReceiverPhase::Ended, 130));
++        assert_eq!(r.cleanup_tick(3, true, 2000), CleanupWait::None);
++        assert_eq!(r.cleanup_tick(3, false, 3000), CleanupWait::Cleared(2880));
++        assert_eq!(r.resume_deferred(3, true), Some(vec![3]));
++        assert_eq!(r.resume_deferred(3, true), None);
++    }
++
++    #[test]
++    fn prolonged_cleanup_times_out_one_generation_despite_duplicate_offers() {
++        let mut r = Recovery::default();
++        r.reset(Some(3));
++        r.defer_offer(3, vec![3]);
++        assert_eq!(r.cleanup_tick(3, false, 100_000), CleanupWait::None);
++        assert_eq!(r.cleanup_tick(3, true, 100_000), CleanupWait::Began);
++        r.defer_offer(3, vec![4]);
++        assert_eq!(r.cleanup_tick(3, true, 111_999), CleanupWait::None);
++        assert_eq!(r.cleanup_tick(3, true, 112_000), CleanupWait::TimedOut(12_000));
++        assert_eq!(r.cleanup_tick(3, true, 115_000), CleanupWait::None);
++        assert!(!r.observe(3, ReceiverPhase::Ended, 116_000));
++        assert!(!r.offer(3, vec![4]));
++        r.defer_offer(3, vec![4]);
++        assert_eq!(r.cleanup_tick(3, false, 117_000), CleanupWait::None);
++        assert_eq!(r.resume_deferred(3, true), None);
++        assert_eq!(r.wired_released(3, true), None);
++        r.reset(Some(5));
++        assert!(r.offer(5, vec![5]));
++    }
++
++    #[test]
+     fn transient_si_busy_retries_start_directly_before_wifi_probe() {
+         let mut r = Recovery::default();
+         r.reset(Some(3));
+--- a/daemon/src/si_control.rs
++++ b/daemon/src/si_control.rs
+@@ -854,7 +854,9 @@
+             Ok(()) => Ok(()),
+             Err((error, should_stop)) => {
+                 if should_stop {
+-                    let _ = self.stop(generation);
++                    if let Err(cleanup) = self.stop(generation) {
++                        eprintln!("[si-cleanup] rfcomm_gen={generation} after failed START: {cleanup}");
++                    }
+                 }
+                 Err(error)
+             }
+@@ -943,14 +945,18 @@
+             binding.link,
+             binding.session,
+             &binding.peer,
+-        )?;
++        ).map_err(|error| io::Error::new(error.kind(), format!("SI cleanup CANCEL: {error}")))?;
+         self.client.call(
+             REMOVE,
+             binding.epoch,
+             binding.link,
+             binding.session,
+             &binding.peer,
+-        )?;
++        ).map_err(|error| io::Error::new(error.kind(), format!("SI cleanup REMOVE: {error}")))?;
++        eprintln!(
++            "[si-cleanup] cancel and removal accepted rfcomm_gen={generation} session={} child_pid={} native_state={}; waiting for SI",
++            binding.session, state.child, state.state
++        );
+         let current = self.binding.as_mut().unwrap();
+         current.awaiting_restart_start = false;
+         current.draining = true;
+@@ -999,6 +1005,10 @@
+             .ok()
+             .is_some_and(|w| w.wired_active)
+     }
++    fn cleanup_pending(&self) -> bool {
++        self.binding.as_ref().is_some_and(|binding| binding.draining)
++    }
++
+     fn poll(&mut self) -> io::Result<ReceiverPhase> {
+         let Some(binding) = self.binding.clone() else {
+             self.watch_unbound();
+@@ -1024,6 +1034,12 @@
+         // SI clears its retained child only after kill(pid,0) confirms exit.
+         // A socket error alone never authorizes a second receiver generation.
+         if state.app == -1 && state.child == 0 {
++            if binding.draining {
++                eprintln!(
++                    "[si-cleanup] child exited rfcomm_gen={} session={} prior_pid={} native_state={}",
++                    binding.caller_link, binding.session, binding.child, state.state
++                );
++            }
+             self.binding = None;
+             return Ok(ReceiverPhase::Ended);
+         }

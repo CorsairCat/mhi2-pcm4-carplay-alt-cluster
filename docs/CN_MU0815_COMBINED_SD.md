@@ -42,12 +42,11 @@ CarPlay** and restart PCM before staging the trial.
   the PCM interface unavailable. Keep power stable and leave SD1 inserted
   until each action finishes.
 - A wireless trial can fail to pair, disconnect, or affect hotspot,
-  Bluetooth, or USB operation. The existing PF profile must pass the
-  hotspot-rule and readback checks before the trial selects its services.
-  The trial opens a dedicated runtime PF anchor when the hotspot is ready.
-  Runtime exit and Reset clear the anchor. A full restart reloads the stock
-  firewall profile. If preflight rejects the running PF profile, PCM boots
-  the saved wired services.
+  Bluetooth, or USB operation. The temporary-anchor card checks live PF
+  before selecting wireless services and clears its runtime anchor on exit.
+  The saved-profile card uses the native firewall loader, then verifies
+  live rules from the wireless runtime. Reset restores the factory profiles
+  for the next PCM restart.
 - The alternate screen can fail to render or an HMI hook can crash. Reset
   and restore need a working GEM. Keep a copy of the verified backup off
   the card in case manual recovery is needed.

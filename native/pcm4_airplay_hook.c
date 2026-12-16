@@ -1,4 +1,4 @@
-/* Original Porsche MU1476 candidate. See IPHONE_SESSION_HOOKS_MU1476.md.
+/* Porsche PCM4 wired receiver hook. See IPHONE_SESSION_HOOKS_MU1476.md.
  * Disabled unless explicitly enabled at process startup. No vendor bytes
  * distributed. Stock calls delegated; no session key or video logging. */
 #define _GNU_SOURCE
@@ -717,12 +717,42 @@ static int bind_api(void *module)
     return 0;
 }
 #ifndef PCM4_HOOK_TEST
+struct airplay_profile {
+    const char *firmware;
+    const char *sha256;
+    uintptr_t entries[7];
+    uintptr_t crypto[4]; /* derive, init, update, final */
+};
+
+static const struct airplay_profile airplay_profiles[] = {
+    {"CN K0816 / MU0815", "193a4fd9101ec2aa05e7159cfa307b96500810d379ca74a194f172adc13a46b5",
+     {0x25b54,0x1ef5c,0x24058,0x21f80,0x23868,0x1be98,0x25c80},
+     {0x2a39c,0x2e8a4,0x2e5a0,0x2e558}},
+    {"EU K5126_1 / MU1394", "816f1fa8b333ca091676cea65d405f36adb82ceee5119eb6f8f99538678b527a",
+     {0x25ac4,0x1ef64,0x23fc8,0x21f88,0x23870,0x1bea0,0x25bf0},
+     {0x2a30c,0x2e814,0x2e510,0x2e4c8}},
+    {"US K5186_1 / MU1476", "bd0fff7f7345d58493611d637bd6bce6362ca01d3b44c5be1e320c4f5c9c3c9c",
+     {0x25ab4,0x1ef54,0x23fb8,0x21f78,0x23860,0x1be90,0x25be0},
+     {0x2a2fc,0x2e804,0x2e500,0x2e4b8}},
+};
+
+static const struct airplay_profile *find_airplay_profile(const char *path)
+{
+    char digest[65];
+    size_t i;
+    if (pcm4_identity_digest(path,digest)) return NULL;
+    for (i=0; i<sizeof(airplay_profiles)/sizeof(airplay_profiles[0]); i++)
+        if (!strcmp(digest,airplay_profiles[i].sha256)) return &airplay_profiles[i];
+    return NULL;
+}
+
 __attribute__((constructor)) static void initialize(void)
 {
     static struct pcm4_arm_hook hooks[7];unsigned i,installed=0;void *entries[7],*replacements[7];
     const char *names[]={"AirPlayReceiverSessionSetSecurityInfo","AirPlayCopyServerInfo","AirPlayReceiverSessionSetup","AirPlayReceiverSessionStart","AirPlayReceiverSessionTearDown","AirPlayReceiverSessionPlatformControl","AirPlayReceiverSessionControl"};
     const uint32_t words[7][2]={{0xe92d41f0,0xe28050bc},{0xe92d4ff0,0xe24dde4d},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b02},{0xe92d4ff0,0xed2d8b04},{0xe92d4ff0,0xe1a06002}};
     const char *opt=getenv("PCM4_ENABLE"),*airplay=getenv("PCM4_AIRPLAY_LIBRARY");
+    const struct airplay_profile *profile;
     static void *airplay_module;
     pcm4_trace("initialize",0,0);
     if((!opt || strcmp(opt,"1")) && access("/mnt/app/root/pcm4-projection/enabled",F_OK)) {
@@ -736,15 +766,16 @@ __attribute__((constructor)) static void initialize(void)
         errno=0;n=strtoul(h,&end,10);if(errno || *end || !n || n>1000)return;physical_h=(unsigned)n;}}
 
     if(!airplay)airplay="/eso/lib/libairplay.so";
-    if(pcm4_identity_file(airplay,PCM4_CFG_AIRPLAY_HASH)) {
-        pcm4_trace("airplay-identity-failed",errno,0);return;
+    profile=find_airplay_profile(airplay);
+    if(!profile) {
+        pcm4_trace("airplay-identity-failed",0,0);return;
     }
     /* NOLOAD acquires only an existing dependency; never load a new module
      * or invoke its constructors here. Retain it for the process lifetime. Its
      * resolved entries/trampolines must never outlive the module reference. */
     airplay_module=dlopen(airplay,RTLD_NOLOAD|RTLD_LAZY);
     if(!airplay_module && !strcmp(airplay,"/eso/lib/libairplay.so") &&
-       !pcm4_identity_file("/mnt/app/eso/lib/libairplay.so",PCM4_CFG_AIRPLAY_HASH))
+       !pcm4_identity_file("/mnt/app/eso/lib/libairplay.so",profile->sha256))
         airplay_module=dlopen("/mnt/app/eso/lib/libairplay.so",RTLD_NOLOAD|RTLD_LAZY);
     if(!airplay_module || bind_api(airplay_module)) {
         pcm4_trace("identity-api-failed",errno,0);
@@ -753,15 +784,16 @@ __attribute__((constructor)) static void initialize(void)
     replacements[0]=(void *)security_hook;replacements[1]=(void *)info_hook;replacements[2]=(void *)setup_hook;
     replacements[3]=(void *)start_hook;replacements[4]=(void *)teardown_hook;
     replacements[5]=(void *)platform_hook;replacements[6]=(void *)control_hook;
-    {static const uintptr_t offsets[]={0x25ab4,0x1ef54,0x23fb8,0x21f78,0x23860,0x1be90,0x25be0};
+    {const uintptr_t *offsets=profile->entries;
+     const uintptr_t *crypto=profile->crypto;
      void *anchor=dlsym(airplay_module,names[0]);
      uintptr_t image;
      if(!anchor || (uintptr_t)anchor<offsets[0]){pcm4_trace("hook-anchor-failed",0,0);return;}
      image=(uintptr_t)anchor-offsets[0];
      for(i=0;i<7;i++)entries[i]=resolve_hook(airplay_module,names[i],image,offsets[i],i);
      for(i=0;i<7;i++)if(!entries[i] || (uintptr_t)entries[i]!=image+offsets[i]){pcm4_trace("hook-offset-failed",i,0);return;}
-     if((uintptr_t)crypto_api.derive!=image+0x2a2fc || (uintptr_t)crypto_api.init!=image+0x2e804 ||
-        (uintptr_t)crypto_api.update!=image+0x2e500 || (uintptr_t)crypto_api.final!=image+0x2e4b8){pcm4_trace("crypto-offset-failed",0,0);return;}}
+     if((uintptr_t)crypto_api.derive!=image+crypto[0] || (uintptr_t)crypto_api.init!=image+crypto[1] ||
+        (uintptr_t)crypto_api.update!=image+crypto[2] || (uintptr_t)crypto_api.final!=image+crypto[3]){pcm4_trace("crypto-offset-failed",0,0);return;}}
     for(i=0;i<7;i++){if(pcm4_arm_prepare(&hooks[i],entries[i],replacements[i],words[i][0],words[i][1])) {
         pcm4_trace("hook-preflight-failed",i,errno);
         while(i){i--;pcm4_arm_discard(&hooks[i]);}
@@ -779,7 +811,7 @@ __attribute__((constructor)) static void initialize(void)
      commands.dispatch=dispatch_projection;
      if(pcm4_command_start(&commands,1500))fprintf(stderr,"PCM4: command worker unavailable; no inline fallback.\n");}
     enabled=1;pcm4_trace("hooks-initialized",7,0);
-    fprintf(stderr,"PCM4: MU1476 auxiliary hook initialized (output0/displayable60/context900); vehicle validation pending.\n");
+    fprintf(stderr,"PCM4: %s auxiliary hook initialized (output0/displayable60/context900).\n",profile->firmware);
     if(!access("/mnt/app/root/pcm4-projection/autostart",F_OK)) {
         int rc=pcm4_autostart_request();
         pcm4_trace("autostart-request",rc,0);

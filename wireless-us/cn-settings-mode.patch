@@ -1,0 +1,16 @@
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -162,7 +162,11 @@ fn main() -> std::io::Result<()> {
+         SharedCertCache::default(),
+     );
+     let receiver = ReceiverWorker::new(receiver_control);
+-    wireless_daemon::settings_client::start(receiver.policy_sender());
++    if std::env::var_os("CP_SETTINGS_DISABLED").as_deref() == Some(std::ffi::OsStr::new("1")) {
++        eprintln!("[settings-client] PCM has no Audi Java settings server; using SI policy");
++    } else {
++        wireless_daemon::settings_client::start(receiver.policy_sender());
++    }
+     // Reserve the transport before advertising wireless CarPlay. If another
+     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
+     let listener = TcpListener::bind("127.0.0.1:57342")?;
