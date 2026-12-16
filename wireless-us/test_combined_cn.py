@@ -30,8 +30,13 @@ def exercise(card, firmware, stock, old_jar, work, menu_name):
     for directory in (apps, lsd / "jars", lib, run, unit / "tmp", unit / "mnt/app/root"):
         directory.mkdir(parents=True)
     wireless = sd / "pcm4-wireless"
-    if (wireless / "cn-firewall-saved.sh").is_file():
-        shutil.copytree(wireless / "saved-pf/stock", unit / "mnt/system/etc")
+    saved_profiles = wireless / "saved-pf/stock"
+    if saved_profiles.is_dir():
+        shutil.copytree(saved_profiles, unit / "mnt/system/etc")
+        parser = unit / "mnt/app/armle/sbin/pfctl"
+        parser.parent.mkdir(parents=True)
+        parser.write_text('#!/bin/sh\n[ "$#" = 4 ] && [ "$1" = -n ] && [ "$2" = -R ] && [ "$3" = -f ] && [ -s "$4" ]\n')
+        parser.chmod(0o755)
     originals = {}
     for name in ("dio_manager", "btstack", "smartphone_integrator"):
         originals[apps / name] = stock / name

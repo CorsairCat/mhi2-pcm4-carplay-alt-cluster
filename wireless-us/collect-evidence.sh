@@ -19,8 +19,40 @@ mkdir "$out" || { echo 'Cannot write evidence to SD1. Use Verify SD1 writes.'; e
 echo "SD1: pcm4-tests/logs/$name"
 
 if [ -f "$ram/runtime.log" ] && [ ! -L "$ram/runtime.log" ]; then
-    tail -n 160 "$ram/runtime.log" > "$out/runtime-tail.txt"
+    tail -n 320 "$ram/runtime.log" > "$out/runtime-tail.txt"
 fi
+if [ -r "$card/cn-crash-evidence.sh" ]; then
+    sh "$card/cn-crash-evidence.sh" "$out" ||
+        echo 'Could not complete native crash evidence collection.'
+fi
+if [ -f "$root/cn-pairing-retry" ] && command -v sloginfo >/dev/null 2>&1; then
+    sloginfo -t 2>/dev/null | awk '
+        /\[cp-graft\]/ {
+            gsub(/peer=[0-9A-Fa-f:]+/, "peer=<redacted>")
+            print
+        }
+    ' | tail -n 120 > "$out/bluetooth-graft.txt"
+fi
+if [ -f "$root/cn-hmi-callback" ]; then
+    if [ -f "$prefix/tmp/pcm4-bt-callback.log" ] && [ ! -L "$prefix/tmp/pcm4-bt-callback.log" ]; then
+        tail -n 120 "$prefix/tmp/pcm4-bt-callback.log" > "$out/bluetooth-callback.txt"
+    fi
+    if command -v sloginfo >/dev/null 2>&1; then
+        sloginfo -t 2>/dev/null | awk '
+            BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+            /TIMEOUT_STARTUP|CDIOManager|CControllerInternalEvent_WatchdogState/ ||
+            /dio_manager/ && /exit|terminated|signal|fault|watchdog/ {
+                gsub(mac, "<redacted>")
+                print
+            }
+        ' | tail -n 120 > "$out/receiver-slog.txt"
+    fi
+fi
+for snapshot in "$ram"/filter.boot.*; do
+    if [ -f "$snapshot" ] && [ ! -L "$snapshot" ]; then
+        cp "$snapshot" "$out/${snapshot##*/}" || echo "Could not copy PF boot snapshot $snapshot."
+    fi
+done
 if [ -f "$root/cn-firewall.sh" ] && ! saved_firewall_active; then
     for snapshot in filter.before filter.open filter.wired filter.readback filter.applied; do
         if [ -f "$ram/$snapshot" ] && [ ! -L "$ram/$snapshot" ]; then
@@ -52,6 +84,24 @@ presence() {
     fi
     presence "$state" trial.pending trial.consumed enabled resetting
     presence "$ram" decided active runtime-started firewall.saved filter.wired filter.applied
+    if [ -f "$root/cn-native-pf-order" ]; then
+        presence "$prefix/tmp" dhcp.opts
+    fi
+    if [ -f "$root/cn-pairing-retry" ]; then
+        presence "$root" cn-pairing-retry
+        presence "$prefix/tmp" carplay_bt_probe carplay_bt_wake
+    fi
+    if [ -f "$root/cn-hmi-callback" ]; then
+        presence "$root" cn-hmi-callback
+        presence "$prefix/tmp" pcm4-bt-callback.log
+        installed=$prefix/mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar
+        if files_match "$installed" "$card/../pcm4-tests/stage6/full/pcm4-cluster-addon.jar" ||
+            files_match "$installed" "$card/../pcm4-tests/stage7/full/pcm4-cluster-addon.jar"; then
+            echo 'CN Bluetooth callback add-on installed.'
+        else
+            echo 'CN Bluetooth callback add-on differs from this SD card.'
+        fi
+    fi
     if [ -S "$prefix/tmp/carplay_si_control.sock" ]; then
         echo 'Integrator control socket present.'
     else
@@ -69,12 +119,24 @@ presence() {
                fi ;;
         esac
     fi
-    if [ -r "$ram/session.verified" ]; then
+    if [ -f "$card/cn-media-receipt" ]; then
+        if [ -r "$ram/session.media" ]; then
+            echo 'Current wireless media receipt (runtime daemon epoch generation session receiver PID):'
+            cat "$ram/session.media" || :
+        else
+            echo 'Current wireless media receipt absent.'
+        fi
+    elif [ -r "$ram/session.verified" ]; then
         session=
         IFS= read -r session < "$ram/session.verified" || :
         [ "$session" != 1 ] || echo 'Accepted CarPlay session receipt present.'
     fi
 } > "$out/state.txt"
+
+if [ -f "$card/cn-firewall.awk" ]; then
+    sh "$card/promotion-check.sh" snapshot "$out/filter.gem" > "$out/firewall-gem.txt" 2>&1 ||
+        echo 'GEM-time PF readback failed. See firewall-gem.txt.'
+fi
 
 scratch=$run/.pcm4-wireless-probe.$$
 if ! mkdir "$scratch"; then

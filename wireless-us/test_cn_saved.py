@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise switching CN firewall strategies and recovering exact factory bytes."""
+"""Exercise switching regional firewall strategies and recovering exact factory bytes."""
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from zipfile import ZipFile
 
 from package_cn_saved import PROFILES
@@ -18,7 +19,17 @@ FENCE = "block drop in quick on uap0 from any to (uap0)\n"
 PF = """#!/bin/sh
 case "$*" in
     '-n -R -f '*) [ ! -f "$MODEL/reject" ] ;;
-    '-sr') cat "$MODEL/root" ;;
+    '-sr')
+        if [ -f "$MODEL/fail-root" ]; then exit 1; fi
+        if [ -f "$MODEL/slow-root" ]; then
+            : > "$MODEL/root-reading"
+            sleep 2.1
+        fi
+        cat "$MODEL/root"
+        if [ -f "$MODEL/startup-root" ]; then
+            mv "$MODEL/startup-root" "$MODEL/root"
+        fi
+        ;;
     '-a PCM4WirelessCarPlay -sr') cat "$MODEL/anchor" ;;
     *) touch "$MODEL/unexpected-write"; exit 99 ;;
 esac
@@ -99,17 +110,54 @@ def exercise(runtime_archive, saved_archive, stock, work):
     assert {name: (backup / name).read_bytes() for name in PROFILES} == factory
     manage(runtime, "reset", "saved-firewall card to Reset")
 
-    # Model the readback after PCM has loaded one of its saved profiles.
-    (model / "root").write_text(PROFILE.replace(FENCE, HOOK + FENCE))
+    # The saved-root readback can be empty until PCM loads its profiles.
+    (model / "root").write_text("")
+    (model / "startup-root").write_text(PROFILE.replace(FENCE, HOOK + FENCE))
     (model / "anchor").write_bytes(rules.read_bytes())
     (root / "wireless/btstack").write_text("#!/bin/sh\necho saved-candidate\n")
-    assert "saved-candidate" in invoke(root / "boot.sh", "btstack")
-    shutil.copyfile(saved / "wireless/btstack", root / "wireless/btstack")
+    (root / "si_startup").write_text("#!/bin/sh\necho saved-si\n")
+    (root / "runtime.sh").write_text("#!/bin/sh\nexit 0\n")
+    if (root / "cn-native-pf-order").exists():
+        assert "saved-candidate" in invoke(root / "boot.sh", "btstack")
+        assert "saved-si" in invoke(root / "boot.sh", "smartphone_integrator")
+        assert not list(ram.glob("filter.boot.*"))
+        assert (model / "startup-root").is_file(), "boot touched the PF loader stub"
+        (model / "startup-root").replace(model / "root")
+        (unit / "tmp/dhcp.opts").touch()
+    else:
+        (model / "slow-root").touch()
+        # A valid retry takes longer than the old five-second peer deadline.
+        with subprocess.Popen(["sh", str(root / "boot.sh"), "btstack"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+            deadline = time.monotonic() + 3
+            while not (model / "root-reading").exists():
+                assert first.poll() is None and time.monotonic() < deadline, "PF read did not start"
+                time.sleep(0.01)
+            assert "saved-si" in invoke(root / "boot.sh", "smartphone_integrator")
+            stdout, stderr = first.communicate(timeout=15)
+            assert first.returncode == 0 and "saved-candidate" in stdout, (stdout, stderr)
+        assert "Retrying readback" in (ram / "runtime.log").read_text()
+        (model / "slow-root").unlink()
+    for name in ("wireless/btstack", "si_startup", "runtime.sh"):
+        shutil.copyfile(saved / name, root / name)
     firewall = root / "cn-firewall.sh"
+    receipt = ram / "filter.applied"
+    (model / "fail-root").touch()
+    assert "WARNING: Live PF readback unavailable" in invoke(firewall, "open")
+    assert not receipt.exists()
+    (model / "fail-root").unlink()
+    invoke(firewall, "check")
+    assert receipt.read_bytes() == rules.read_bytes()
+
     invoke(firewall, "open")
     (model / "root").write_text((model / "root").read_text() + "block in quick on ecm0 all\n")
     invoke(firewall, "check")
     (model / "anchor").write_text("")
+    assert "WARNING: Live PF readback unavailable" in invoke(firewall, "check")
+    assert "WARNING" not in invoke(firewall, "check")
+    invoke(saved / "promotion-check.sh", "check", "PF anchor readback is empty")
+    assert receipt.read_bytes() == rules.read_bytes()
+    (model / "anchor").write_text("block drop all\n")
     invoke(firewall, "check", "changed during the trial")
     (model / "anchor").write_bytes(rules.read_bytes())
 
@@ -120,6 +168,17 @@ def exercise(runtime_archive, saved_archive, stock, work):
                 (ram / "runtime.pid").write_text(f"{process.pid}\n")
                 manage(saved, "install", "complete a session")
                 (ram / "session.verified").write_text("1\n")
+                if (saved / "cn-media-receipt").is_file():
+                    media = ram / "session.media"
+                    pid = process.pid
+                    manage(saved, "install", "complete a session")
+                    media.write_text(f"{pid} 1 2 3 4 {pid}\n")
+                    manage(saved, "install", "complete a session")
+                    media.write_text(f"{pid} {pid} 2 3 4 1\n")
+                    manage(saved, "install", "complete a session")
+                    media.write_text(f"1 {pid} 2 3 4 {pid}\n")
+                    manage(saved, "install", "complete a session")
+                    media.write_text(f"{pid} {pid} 2 3 4 {pid}\n")
                 manage(saved, "install")
                 assert (state / "enabled").is_file()
             finally:
@@ -138,7 +197,7 @@ def exercise(runtime_archive, saved_archive, stock, work):
     assert not root.exists() and not state.exists()
     for name in ("btstack", "smartphone_integrator"):
         assert (apps / name).read_bytes() == (stock / name).read_bytes()
-    print("PASS: CN strategy switch, refusal, saved boot, session promotion, partial recovery, and exact reset")
+    print("PASS: strategy switch, refusal, saved boot, session promotion, partial recovery, and exact reset")
 
 
 if __name__ == "__main__":

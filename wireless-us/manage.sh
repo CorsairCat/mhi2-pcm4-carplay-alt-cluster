@@ -243,10 +243,28 @@ if [ -d "$root" ]; then
     verify_services mixed || fail 'A service changed outside this installer.'
 fi
 
+session_receipt() {
+    kill -0 "$pid" 2>/dev/null || return 1
+    if [ ! -f "$card/cn-media-receipt" ]; then
+        [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] || return 1
+        echo 1
+        return
+    fi
+    [ -f "$ram/session.media" ] && [ ! -L "$ram/session.media" ] || return 1
+    IFS=' ' read -r run_pid daemon_pid epoch generation session receiver_pid extra < "$ram/session.media" || return 1
+    [ "$run_pid" = "$pid" ] && [ -z "$extra" ] || return 1
+    for number in "$daemon_pid" "$epoch" "$generation" "$session" "$receiver_pid"; do
+        case "$number" in ''|0|*[!0-9]*) return 1 ;; esac
+    done
+    [ "$daemon_pid" != 1 ] && [ "$receiver_pid" != 1 ] &&
+        kill -0 "$daemon_pid" 2>/dev/null && kill -0 "$receiver_pid" 2>/dev/null || return 1
+    echo "$run_pid $daemon_pid $epoch $generation $session $receiver_pid"
+}
+
 if [ "$action" = install ]; then
     [ ! -f "$card/cn-firewall-saved.sh" ] || [ ! -f "$state/enabled" ] ||
         fail 'Wireless CarPlay is already installed.'
-    echo 'Checking the wireless trial and accepted session for this boot.'
+    echo 'Checking the wireless trial and live session for this boot.'
     verify_services dispatch || fail 'Run the wireless trial first.'
     [ -f "$state/trial.consumed" ] && [ -f "$ram/active" ] &&
         [ -f "$ram/filter.applied" ] && [ -S "$prefix/tmp/carplay_si_control.sock" ] &&
@@ -254,13 +272,11 @@ if [ "$action" = install ]; then
     if [ -f "$card/cn-firewall.sh" ]; then
         pid=$(cat "$ram/runtime.pid" 2>/dev/null) || fail 'Wireless is no longer running.'
         case $pid in ''|0|1|*[!0-9]*) fail 'Wireless is no longer running.' ;; esac
-        kill -0 "$pid" 2>/dev/null &&
-            [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] ||
+        receipt=$(session_receipt) ||
             fail 'Connect wireless CarPlay and complete a session before installing.'
         if [ -f "$card/promotion-check.sh" ]; then
             sh "$card/promotion-check.sh" || fail 'Firewall verification failed. Wireless was not promoted.'
-            kill -0 "$pid" 2>/dev/null && [ -s "$ram/filter.applied" ] &&
-                [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] ||
+            [ -s "$ram/filter.applied" ] && [ "$(session_receipt)" = "$receipt" ] ||
                 fail 'The verified session ended during the firewall check. Wireless was not promoted.'
         else
             sh "$root/cn-firewall.sh" check || fail 'Connect wireless CarPlay and complete a session before installing.'
@@ -270,8 +286,7 @@ if [ "$action" = install ]; then
         saved_profiles check-stock || fail 'Saved firewall is not stock. Reset before trying again.'
         echo 'Saving verified firewall profiles for the next boot.'
         saved_profiles apply || cancel_saved_install 'Could not save the firewall profiles.'
-        kill -0 "$pid" 2>/dev/null && [ -s "$ram/filter.applied" ] &&
-            [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] ||
+        [ -s "$ram/filter.applied" ] && [ "$(session_receipt)" = "$receipt" ] ||
             cancel_saved_install 'The verified wireless session ended while saving the firewall.'
     fi
     echo 'Saving wireless boot preference.'

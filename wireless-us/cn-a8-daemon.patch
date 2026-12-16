@@ -1,0 +1,509 @@
+--- a/daemon/src/receiver_control.rs
++++ b/daemon/src/receiver_control.rs
+@@ -993,7 +993,7 @@
+                                         .unwrap_or_else(|e| e.into_inner()) = None;
+                                 }
+                                 worker_cleanup_pending.store(
+-                                    effective_phase == ReceiverPhase::Draining, Ordering::Release,
++                                    effective_phase == ReceiverPhase::Draining || lease.control.cleanup_pending(), Ordering::Release,
+                                 );
+                                 worker_media_active.store(is_active, Ordering::Release);
+                                 worker_streaming.store(
+@@ -1192,7 +1192,7 @@
+                                     .unwrap_or_else(|e| e.into_inner()) = None;
+                             }
+                             worker_cleanup_pending.store(
+-                                phase == ReceiverPhase::Draining, Ordering::Release,
++                                phase == ReceiverPhase::Draining || lease.control.cleanup_pending(), Ordering::Release,
+                             );
+                             worker_media_active.store(is_active, Ordering::Release);
+                             worker_streaming.store(
+--- a/daemon/src/si_control.rs
++++ b/daemon/src/si_control.rs
+@@ -367,6 +367,15 @@
+ }
+ 
+ const RESTART_IDLE_WAIT: Duration = Duration::from_secs(12);
++const OWNERSHIP_WAIT: Duration = Duration::from_secs(2);
++const CLEANUP_RETRY: Duration = Duration::from_secs(4);
++
++fn pid_alive(pid: u32) -> bool {
++    unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
++    const ESRCH: i32 = 3; // QNX 6.5 and the Unix test hosts.
++    pid > 1 && pid <= i32::MAX as u32 && (unsafe { kill(pid as i32, 0) } == 0
++        || io::Error::last_os_error().raw_os_error() != Some(ESRCH))
++}
+ fn startup_wait(value:Option<&str>)->io::Result<Duration> {
+     let milliseconds=match value {
+         None=>12_000,
+@@ -392,6 +401,11 @@
+     watch_failed: bool,
+     /// Last policy flags pushed from Java (:19811); re-sent automatically after SI restart.
+     last_policy: Option<u8>,
++    receipt_path: Option<PathBuf>,
++    runtime_pid: Option<u32>,
++    receipt: Option<(u64, u32, u32, u32)>,
++    cleanup_observation: Option<(i32, u32, u32, bool)>,
++    cleanup_retry_at: Instant,
+ }
+ impl SiReceiverControl {
+     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
+@@ -407,8 +421,43 @@
+             watch_epoch: None,
+             watch_failed: false,
+             last_policy: None,
++            receipt_path: std::env::var_os("CP_CN_RECEIPT_PATH").map(PathBuf::from),
++            runtime_pid: std::env::var("CP_CN_RUNTIME_PID").ok().and_then(|pid| pid.parse().ok()),
++            receipt: None,
++            cleanup_observation: None,
++            cleanup_retry_at: Instant::now(),
+         })
+     }
++    fn update_receipt(&mut self, streaming: bool) {
++        let Some(path) = &self.receipt_path else { return };
++        let current = self.binding.as_ref().filter(|binding| streaming && !binding.draining)
++            .map(|binding| (binding.epoch, binding.caller_link, binding.session, binding.child));
++        if self.receipt == current { return; }
++        let result = if let (Some(runtime), Some((epoch, link, session, child))) =
++            (self.runtime_pid, current)
++        {
++            let daemon = std::process::id();
++            let temporary = path.with_extension(format!("{daemon}.new"));
++            std::fs::write(&temporary, format!("{runtime} {daemon} {epoch} {link} {session} {child}\n"))
++                .and_then(|()| std::fs::rename(&temporary, path))
++                .inspect_err(|_| { let _ = std::fs::remove_file(&temporary); })
++        } else {
++            match std::fs::remove_file(path) {
++                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
++                result => result,
++            }
++        };
++        match result {
++            Ok(()) => {
++                self.receipt = current;
++                if let Some((epoch, link, session, child)) = current {
++                    eprintln!("[si-admission] media verified epoch={epoch:x} link={link} session={session} pid={child}");
++                }
++            }
++            Err(error) => eprintln!("[si-admission] could not update media receipt: {error}"),
++        }
++    }
++
+     /// With no wireless admission nothing else talks to SI, so a wired-only
+     /// session would end unseen. Read SI's snapshot for a key that names no
+     /// phone; every accepted reply feeds the release counter. Failures are
+@@ -587,10 +636,9 @@
+         self.binding = Some(binding.clone());
+         self.feature_link=Some(generation);
+         self.receiver.bind_si(binding.epoch, binding.session);
+-        // SI owns its native startup budget (10 s on HU, 30 s in TCG).
+-        // Do not cancel a valid initializing child at the old 8 s cutoff.
+         let admission_started = Instant::now();
+-        let deadline = admission_started + self.startup_wait;
++        let mut deadline = admission_started + self.startup_wait;
++        let mut bridge_started: Option<Instant> = None;
+         let mut child = AdmissionChild::default();
+         let mut last = None;
+         let mut missing_child = false;
+@@ -602,6 +650,10 @@
+             let state = match self.snapshot_before(&binding, deadline) {
+                 Ok(state) => state,
+                 Err(error) => {
++                    let phase = if bridge_started.is_some() { "bridge readiness snapshot" } else { "child discovery" };
++                    let error = io::Error::new(error.kind(), format!(
++                        "SI admission {phase} after {} ms: {error}", admission_started.elapsed().as_millis()
++                    ));
+                     if binding.child == 0 && prev_live_child.is_some() {
+                         // Transient snapshot error before observing the already-live child:
+                         // restore the previous live binding so stop() does not see
+@@ -643,6 +695,11 @@
+                         return Err((error, true));
+                     }
+                 }
++                if bridge_started.is_none() {
++                    let started = Instant::now();
++                    bridge_started = Some(started);
++                    deadline = started + self.startup_wait;
++                }
+                 binding.child = state.child;
+                 if prev_live_child == Some(state.child) {
+                     // Same already-started child survived RFCOMM drop; keep live-media
+@@ -653,8 +710,12 @@
+                 self.binding = Some(binding.clone());
+                 match self.receiver.start_before(si_link, deadline) {
+                     Ok(()) => {
+-                        let confirmed = self.snapshot_before(&binding, deadline)
+-                            .map_err(|error| (error, true))?;
++                        let bridge_ms = bridge_started.unwrap().elapsed().as_millis();
++                        eprintln!("[si-admission] bridge READY pid={} session={} elapsed_ms={bridge_ms}",
++                            binding.child, binding.session);
++                        let confirmed = self.snapshot_before(&binding, Instant::now() + OWNERSHIP_WAIT)
++                            .map_err(|error| (io::Error::new(error.kind(),
++                                format!("SI ownership confirmation after bridge READY: {error}")), true))?;
+                         if confirmed.wired_active || confirmed.active_device != binding.device
+                             || confirmed.app != 0 || confirmed.child != binding.child
+                         {
+@@ -693,8 +754,10 @@
+             );
+         }
+         Err((
+-            last.unwrap_or_else(|| {
+-                io::Error::new(io::ErrorKind::TimedOut, "SI receiver startup timed out")
++            io::Error::new(io::ErrorKind::TimedOut, match (bridge_started, last) {
++                (Some(_), Some(error)) => format!("SI receiver bridge readiness deadline: {error}"),
++                (Some(_), None) => "SI receiver bridge readiness deadline".into(),
++                (None, _) => "SI receiver child discovery deadline".into(),
+             }),
+             true,
+         ))
+@@ -953,6 +1016,12 @@
+                 Err(_) | Ok(()) => (),
+             }
+         }
++        self.update_receipt(false);
++        self.cleanup_observation = None;
++        self.cleanup_retry_at = Instant::now() + CLEANUP_RETRY;
++        let current = self.binding.as_mut().unwrap();
++        current.awaiting_restart_start = false;
++        current.draining = true;
+         self.client.call(
+             CANCEL,
+             binding.epoch,
+@@ -971,9 +1040,6 @@
+             "[si-cleanup] cancel and removal accepted rfcomm_gen={generation} session={} child_pid={} native_state={}; waiting for SI",
+             binding.session, state.child, state.state
+         );
+-        let current = self.binding.as_mut().unwrap();
+-        current.awaiting_restart_start = false;
+-        current.draining = true;
+         Err(io::Error::new(
+             io::ErrorKind::WouldBlock,
+             "SI native cleanup pending",
+@@ -1024,6 +1090,14 @@
+     }
+ 
+     fn poll(&mut self) -> io::Result<ReceiverPhase> {
++        let phase = self.poll_binding();
++        self.update_receipt(matches!(phase, Ok(ReceiverPhase::Streaming)));
++        phase
++    }
++}
++
++impl SiReceiverControl {
++    fn poll_binding(&mut self) -> io::Result<ReceiverPhase> {
+         let Some(binding) = self.binding.clone() else {
+             self.watch_unbound();
+             return Ok(ReceiverPhase::Unknown);
+@@ -1035,7 +1109,7 @@
+                 if fresh.epoch == binding.epoch {
+                     return Err(invalid("SI restart epoch did not change"));
+                 }
+-                if fresh.app == -1 && fresh.child == 0 {
++                if fresh.app == -1 && fresh.child == 0 && !fresh.wired_active && !pid_alive(binding.child) {
+                     self.binding = None;
+                     return Ok(ReceiverPhase::Ended);
+                 }
+@@ -1043,11 +1117,38 @@
+                 // an old process's context, or infer readiness from RPC loss.
+                 return Ok(ReceiverPhase::Blocked);
+             }
+-            Err(error) => return Err(error),
++            Err(error) => {
++                // An old phone record can disappear before its daemon observes
++                // the last keyed snapshot. Verify global SI idle and the old
++                // child exit independently before releasing the queued offer.
++                if binding.draining && !pid_alive(binding.child) {
++                    let idle = self.client.call_within(SNAPSHOT, binding.epoch, binding.link, 0,
++                        &watch_identity(), OWNERSHIP_WAIT);
++                    if matches!(idle, Ok(state) if state.app == -1 && state.child == 0 && !state.wired_active) {
++                        eprintln!("[si-cleanup] global SI idle; old child {} exited", binding.child);
++                        self.binding = None;
++                        return Ok(ReceiverPhase::Ended);
++                    }
++                }
++                return Err(error);
++            }
+         };
++        if binding.draining {
++            let pid = if state.child != 0 { state.child } else { binding.child };
++            let alive = pid_alive(pid);
++            let observed = (state.app, state.active_device, pid, alive);
++            if self.cleanup_observation != Some(observed) {
++                self.cleanup_observation = Some(observed);
++                eprintln!("[si-cleanup] session={} app={} device={} retained_pid={} alive={} native_state={}",
++                    binding.session, state.app, state.active_device, pid, alive, state.state);
++            }
++        }
+         // SI clears its retained child only after kill(pid,0) confirms exit.
+         // A socket error alone never authorizes a second receiver generation.
+         if state.app == -1 && state.child == 0 {
++            if binding.draining && pid_alive(binding.child) {
++                return Ok(ReceiverPhase::Draining);
++            }
+             if binding.draining {
+                 eprintln!(
+                     "[si-cleanup] child exited rfcomm_gen={} session={} prior_pid={} native_state={}",
+@@ -1064,11 +1165,11 @@
+             return Ok(ReceiverPhase::Blocked);
+         }
+         if binding.draining {
+-            if state.app == 0
+-                && state.active_device == binding.device
+-                && state.child != 0
+-                && state.child != binding.child
+-            {
++            let replacement = state.child != 0 && state.child != binding.child;
++            if replacement || Instant::now() >= self.cleanup_retry_at {
++                self.cleanup_retry_at = Instant::now() + CLEANUP_RETRY;
++                eprintln!("[si-cleanup] reissuing cancel/removal session={} pid={} replacement={replacement}",
++                    binding.session, state.child);
+                 let cancelled = self
+                     .client
+                     .call(
+@@ -1089,7 +1190,7 @@
+                         &binding.peer,
+                     )
+                     .is_ok();
+-                if cancelled || removed {
++                if replacement && (cancelled || removed) {
+                     self.binding.as_mut().unwrap().child = state.child;
+                 }
+             }
+@@ -1214,6 +1315,12 @@
+     }
+ }
+ impl ReceiverControl for ConfiguredReceiverControl {
++    fn cleanup_pending(&self) -> bool {
++        match self {
++            Self::Si(control) => control.cleanup_pending(),
++            Self::Standalone(control) => control.cleanup_pending(),
++        }
++    }
+     fn semantic(&mut self,g:u32,k:u8,d:&[u8])->io::Result<()> {
+         match self {Self::Si(c)=>c.semantic(g,k,d),Self::Standalone(c)=>c.semantic(g,k,d)}
+     }
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -2264,14 +2264,9 @@
+                 recovery::CleanupWait::Cleared(wait) => eprintln!(
+                     "[wireless-recovery] generation {gen_id}: SI cleanup cleared after {wait} ms elapsed_ms={now_ms}"
+                 ),
+-                recovery::CleanupWait::TimedOut(wait) => {
+-                    if let Some(peer) = current_peer.as_ref() {
+-                        bt_runtime.add_fallback(&peer.key);
+-                    }
+-                    eprintln!(
+-                        "[wireless-recovery] generation {gen_id}: SI cleanup timed out after {wait} ms; allowing Bluetooth fallback elapsed_ms={now_ms}"
+-                    );
+-                }
++                recovery::CleanupWait::StillWaiting(wait) => eprintln!(
++                    "[wireless-recovery] generation {gen_id}: SI cleanup still pending after {wait} ms; offer remains queued elapsed_ms={now_ms}"
++                ),
+             }
+             /* Continuously advance uap0 baseline while RFCOMM is open so accumulated
+              * CarPlay Wi-Fi packets never trigger a false uap0 probe on BT drop. */
+@@ -5600,7 +5595,7 @@
+         stream.write_all(&BridgeFrame { kind, generation, data }.encode().unwrap()).unwrap();
+     }
+ 
+-    fn run_phone(cleanup_times_out: bool) {
++    fn run_phone(cleanup_runs_long: bool) {
+         let (mut phone, mut bridge) = UnixStream::pair().unwrap();
+         for socket in [&phone, &bridge] {
+             socket.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+@@ -5615,7 +5610,7 @@
+         let driver = std::thread::spawn(move || {
+             let mut tunnel = iap_tunnel::TunnelServer::<Auth>::default();
+             let policy = std::env::temp_dir().join(format!(
+-                "cn-phone-replay-{}-{cleanup_times_out}.conf", std::process::id()
++                "cn-phone-replay-{}-{cleanup_runs_long}.conf", std::process::id()
+             ));
+             serve_stream_inner(
+                 &mut bridge,
+@@ -5631,7 +5626,7 @@
+             )
+         });
+         let mut decoder = FrameDecoder::default();
+-        let peer = vec![1, 2, 3, 4, 5, if cleanup_times_out { 8 } else { 7 }];
++        let peer = vec![1, 2, 3, 4, 5, if cleanup_runs_long { 8 } else { 7 }];
+         let mut got_start = false;
+         for generation in [1, 3] {
+             send_frame(&mut phone, TYPE_CONNECTED, generation, peer.clone());
+@@ -5689,7 +5684,6 @@
+                                 }
+                                 0x4301 => {
+                                     assert_eq!(generation, 3);
+-                                    assert!(!cleanup_times_out);
+                                     assert_eq!(CarPlayStartSession::decode(&frame).unwrap().public_key.as_deref(), Some("mock-receiver-pi"));
+                                     got_start = true;
+                                 }
+@@ -5710,17 +5704,17 @@
+                 if generation == 3 && let Some(offered) = offered_at {
+                     if offered.elapsed() >= Duration::from_millis(300) && !deadline_advanced {
+                         assert_eq!(started.load(Ordering::Acquire), 0);
+-                        if cleanup_times_out {
++                        if cleanup_runs_long {
+                             extra_time.store(13_000, Ordering::Release);
+                         } else {
+                             draining.store(false, Ordering::Release);
+                         }
+                         deadline_advanced = true;
+                     }
+-                    if cleanup_times_out && offered.elapsed() >= Duration::from_millis(600) {
++                    if cleanup_runs_long && offered.elapsed() >= Duration::from_millis(600) {
+                         draining.store(false, Ordering::Release);
+                     }
+-                    if got_start || (cleanup_times_out && offered.elapsed() >= Duration::from_millis(2900)) {
++                    if got_start {
+                         break;
+                     }
+                 }
+@@ -5729,8 +5723,8 @@
+         }
+         phone.shutdown(std::net::Shutdown::Write).unwrap();
+         driver.join().unwrap().unwrap();
+-        assert_eq!(got_start, !cleanup_times_out);
+-        assert_eq!(started.load(Ordering::Acquire), if cleanup_times_out { 0 } else { 3 });
++        assert!(got_start, "the queued offer must receive StartSession after SI cleanup");
++        assert_eq!(started.load(Ordering::Acquire), 3);
+     }
+ 
+     #[test]
+@@ -5739,7 +5733,7 @@
+     }
+ 
+     #[test]
+-    fn phone_reconnect_cleanup_timeout_drops_offer_even_when_cleanup_later_clears() {
++    fn phone_reconnect_keeps_offer_past_cleanup_warning() {
+         run_phone(true);
+     }
+ }
+--- a/daemon/src/recovery.rs
++++ b/daemon/src/recovery.rs
+@@ -1015,7 +1015,6 @@
+     Blocked,
+     /// Explicitly refused by SI policy (SI_DENIED); never auto-resumes.
+     Denied,
+-    CleanupTimedOut,
+     AwaitPeer,
+ }
+ 
+@@ -1024,7 +1023,7 @@
+     None,
+     Began,
+     Cleared(u64),
+-    TimedOut(u64),
++    StillWaiting(u64),
+ }
+ 
+ pub struct Recovery {
+@@ -1040,6 +1039,7 @@
+     last_start_failed: bool,
+     awaiting_media_since: u64,
+     cleanup_since: Option<u64>,
++    cleanup_warned: bool,
+ }
+ impl Default for Recovery {
+     fn default() -> Self {
+@@ -1056,6 +1056,7 @@
+             last_start_failed: false,
+             awaiting_media_since: 0,
+             cleanup_since: None,
++            cleanup_warned: false,
+         }
+     }
+ }
+@@ -1079,7 +1080,7 @@
+         )
+     }
+     pub fn offer(&mut self, generation: u32, reply: Vec<u8>) -> bool {
+-        if self.generation != Some(generation) || self.stage == Stage::CleanupTimedOut {
++        if self.generation != Some(generation) {
+             return false;
+         }
+         self.template = Some(reply);
+@@ -1100,7 +1101,7 @@
+     /// offer deferred so it resumes automatically once the blocker clears (or
+     /// immediately on a manual tap).
+     pub fn defer_offer(&mut self, generation: u32, reply: Vec<u8>) {
+-        if self.generation != Some(generation) || self.stage == Stage::CleanupTimedOut {
++        if self.generation != Some(generation) {
+             return;
+         }
+         self.template = Some(reply);
+@@ -1113,13 +1114,14 @@
+             self.deferred = true;
+         }
+     }
+-    /// Bound only an outstanding offer blocked by receiver cleanup.
+-    /// The AP and HMI can become ready independently of the old native child.
++    /// Report an extended cleanup once per deferred offer. Preserve that
++    /// offer until its RFCOMM generation ends or SI releases ownership.
+     pub fn cleanup_tick(&mut self, generation: u32, draining: bool, now: u64) -> CleanupWait {
+         if self.generation != Some(generation) {
+             return CleanupWait::None;
+         }
+         if !self.deferred || !draining || !matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
++            self.cleanup_warned = false;
+             return match self.cleanup_since.take() {
+                 Some(since) if self.deferred && !draining => CleanupWait::Cleared(now.saturating_sub(since)),
+                 _ => CleanupWait::None,
+@@ -1131,16 +1133,11 @@
+             return CleanupWait::Began;
+         };
+         let elapsed = now.saturating_sub(since);
+-        if elapsed < CLEANUP_WAIT_MS {
++        if elapsed < CLEANUP_WAIT_MS || self.cleanup_warned {
+             return CleanupWait::None;
+         }
+-        self.cleanup_since = None;
+-        self.stage = Stage::CleanupTimedOut;
+-        self.deferred = false;
+-        self.probing = false;
+-        self.template = None;
+-        self.bound_reply = None;
+-        CleanupWait::TimedOut(elapsed)
++        self.cleanup_warned = true;
++        CleanupWait::StillWaiting(elapsed)
+     }
+     /// True while the current RFCOMM generation is in `Stage::Starting`.
+     pub fn is_starting(&self, generation: u32) -> bool {
+@@ -1285,7 +1282,7 @@
+     }
+     pub fn observe(&mut self, generation: u32, phase: ReceiverPhase, now: u64) -> bool {
+         if self.generation != Some(generation)
+-            || matches!(self.stage, Stage::Starting | Stage::Denied | Stage::CleanupTimedOut)
++            || matches!(self.stage, Stage::Starting | Stage::Denied)
+         {
+             return false;
+         }
+@@ -1674,7 +1671,7 @@
+     }
+ 
+     #[test]
+-    fn prolonged_cleanup_times_out_one_generation_despite_duplicate_offers() {
++    fn prolonged_cleanup_keeps_the_latest_offer_until_si_releases() {
+         let mut r = Recovery::default();
+         r.reset(Some(3));
+         r.defer_offer(3, vec![3]);
+@@ -1682,16 +1679,12 @@
+         assert_eq!(r.cleanup_tick(3, true, 100_000), CleanupWait::Began);
+         r.defer_offer(3, vec![4]);
+         assert_eq!(r.cleanup_tick(3, true, 111_999), CleanupWait::None);
+-        assert_eq!(r.cleanup_tick(3, true, 112_000), CleanupWait::TimedOut(12_000));
++        assert_eq!(r.cleanup_tick(3, true, 112_000), CleanupWait::StillWaiting(12_000));
+         assert_eq!(r.cleanup_tick(3, true, 115_000), CleanupWait::None);
+-        assert!(!r.observe(3, ReceiverPhase::Ended, 116_000));
+-        assert!(!r.offer(3, vec![4]));
+-        r.defer_offer(3, vec![4]);
+-        assert_eq!(r.cleanup_tick(3, false, 117_000), CleanupWait::None);
+-        assert_eq!(r.resume_deferred(3, true), None);
+-        assert_eq!(r.wired_released(3, true), None);
++        assert_eq!(r.cleanup_tick(3, false, 117_000), CleanupWait::Cleared(17_000));
++        assert_eq!(r.resume_deferred(3, true), Some(vec![4]));
+         r.reset(Some(5));
+-        assert!(r.offer(5, vec![5]));
++        assert_eq!(r.resume_deferred(5, true), None);
+     }
+ 
+     #[test]

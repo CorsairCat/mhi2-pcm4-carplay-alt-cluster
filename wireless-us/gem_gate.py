@@ -11,6 +11,7 @@ import time
 
 ENTRY = "pcm4-wireless/entry.sh"
 WRAPPER = "esd/scripts/pcm4-wireless-"
+DISPATCH = "pcm4-wireless/dispatch/"
 QNX_SHELL = b"""qnx_unset() { return 1; }
 uname() { echo QNX; }
 mkdir() {
@@ -39,8 +40,22 @@ echo "MMX manager ran $1"
 def gate_wireless_release(files, sd_mount):
     # Run against the bytes about to be archived, including inherited scripts.
     for name, body in files.items():
-        if not name.endswith(".sh") or not name.startswith(("pcm4-wireless/", WRAPPER)):
+        if not name.startswith(("pcm4-wireless/", WRAPPER)):
             continue
+        if not (name.endswith(".sh") or name.startswith(DISPATCH)):
+            continue
+        syntax = subprocess.run(["/bin/sh", "-n", "-s"], input=body,
+                                capture_output=True, timeout=4)
+        if syntax.returncode:
+            detail = syntax.stderr.decode(errors="replace").strip()
+            raise ValueError(f"{name}: shell syntax check failed: {detail}")
+        if name in ("pcm4-wireless/promotion-check.sh", "pcm4-wireless/saved-readback.sh"):
+            read_rules = re.search(rb"(?ms)^read_rules\(\) \{\n(.*?)^\}", body)
+            if read_rules and b'"$@"' in read_rules[1]:
+                raise ValueError(
+                    f"{name}: PF root readback may leave no arguments after shift. "
+                    "Use explicit pfctl arguments under QNX nounset."
+                )
         for number, line in enumerate(body.splitlines(), 1):
             if re.match(rb"\s*unset(?:\s|$)", line) and not re.search(
                 rb"\|\|\s*(?::|true)\s*(?:#.*)?$", line

@@ -1,0 +1,199 @@
+--- a/wireless/receiver_bridge/bridge.c
++++ b/wireless/receiver_bridge/bridge.c
+@@ -28,6 +28,7 @@
+ #include <sys/socket.h>
+ #include <sys/time.h>
+ #include <unistd.h>
++#include <time.h>
+ #include "listener_policy.h"
+ #include "bridge_build.h"
+ #include "dio_symbols.h"
+@@ -339,12 +340,46 @@
+     return fd;
+ }
+ 
++static uint64_t bridge_monotonic_ms(void)
++{
++    struct timespec t;
++    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
++        return 0;
++    return (uint64_t)t.tv_sec * 1000u + (unsigned long)t.tv_nsec / 1000000u;
++}
++
++static int cn_si_binding(void)
++{
++    const struct dio_symbols *symbols = dio_symbols();
++    return symbols && symbols->manager_new_size == 0x310u && si_environment().enabled;
++}
++
++static void cn_readiness_stage(uint32_t generation, const char *phase)
++{
++    static uint32_t current;
++    static const char *last;
++    static uint64_t started;
++    uint64_t now = bridge_monotonic_ms();
++    if (current != generation) {
++        current = generation;
++        started = now;
++        last = NULL;
++    }
++    if (last != phase) {
++        last = phase;
++        fprintf(stderr, "[dio-timing] pid=%ld bridge gen=%u phase=%s elapsed_ms=%llu\n",
++                (long)getpid(), generation, phase, (unsigned long long)(now - started));
++    }
++}
++
+ static int probe_info(void)
+ {
+     static const char request[] =
+         "GET /info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+     uint8_t reply[8192];
+     struct timeval timeout = { 3, 0 };
++    const int cn = cn_si_binding();
++    const uint64_t deadline = cn ? bridge_monotonic_ms() + 750 : 0;
+     size_t used = 0;
+     size_t index;
+     int fd = connect_airplay();
+@@ -357,6 +392,15 @@
+         return 0;
+     }
+     while (used < sizeof(reply)) {
++        if (cn) {
++            uint64_t now = bridge_monotonic_ms();
++            if (!now || now >= deadline)
++                break;
++            timeout.tv_sec = 0;
++            timeout.tv_usec = (long)(deadline - now) * 1000;
++            if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0)
++                break;
++        }
+         ssize_t step = read(fd, reply + used, sizeof(reply) - used);
+         if (step <= 0)
+             break;
+@@ -473,9 +517,13 @@
+     void *manager = probe_manager();
+     int need_fresh_bonjour = 0;
+     int attempt;
++    const int cn = cn_si_binding();
++#define STAGE(name) do { if (cn) cn_readiness_stage(generation, name); } while (0)
+ #ifdef MHI2Q_BRIDGE_PROPERTY_HANDOFF
+-    if (property_handoff_is_quiesced())
++    if (property_handoff_is_quiesced()) {
++        STAGE("property-quiesced");
+         return MHI2Q_RBR_NOT_READY;
++    }
+ #endif
+     if (active) {
+ #ifdef MHI2Q_BRIDGE_PROPERTY_HANDOFF
+@@ -490,12 +538,16 @@
+         }
+         return active_generation == generation ? MHI2Q_RBR_OK : MHI2Q_RBR_BUSY;
+     }
+-    if (!manager)
++    if (!manager) {
++        STAGE("manager");
+         return MHI2Q_RBR_NOT_READY;
++    }
+ #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
+     extern int si_transport_initialized(void *);
+-    if(si_environment().enabled && !si_transport_initialized(manager))
++    if(si_environment().enabled && !si_transport_initialized(manager)) {
++        STAGE("transport-setup");
+         return MHI2Q_RBR_NOT_READY;
++    }
+ #endif
+     if (probe_airplay_server()) {
+         if (server_stopped) {
+@@ -503,7 +555,7 @@
+             if (control_server("startServer") != 0)
+                 return MHI2Q_RBR_NOT_READY;
+             server_stopped = 0;
+-        } else if (!event_is_posted() && !probe_info()) {
++        } else if (!cn && !event_is_posted() && !probe_info()) {
+             need_fresh_bonjour = 1;
+             if (control_server("startServer") != 0)
+                 return MHI2Q_RBR_NOT_READY;
+@@ -513,13 +565,45 @@
+         /* HMI startService owns the first start for an SI child: it sets
+          * dimensions, physical size, HID and initial resource modes first.
+          * A bootstrap readiness probe must not race that native operation. */
+-        if (si_environment().enabled)
++        if (si_environment().enabled) {
++            STAGE("native-startService");
+             return MHI2Q_RBR_NOT_READY;
++        }
+ #endif
+         need_fresh_bonjour = 1;
+         if (!event_is_posted() && post_first_start(manager) != 0)
+             return MHI2Q_RBR_NOT_READY;
+     }
++    if (cn) {
++        if (probe_manager() != manager) {
++            STAGE("manager-changed");
++            return MHI2Q_RBR_NOT_READY;
++        }
++#ifdef MHI2Q_BRIDGE_PROPERTY_HANDOFF
++        if (!property_handoff_ready()) {
++            STAGE("property-handoff");
++            return MHI2Q_RBR_NOT_READY;
++        }
++#endif
++        if (!hook_ready()) {
++            STAGE("receiver-hook");
++            return MHI2Q_RBR_NOT_READY;
++        }
++        if (probe_airplay_bonjour_port() != AIRPLAY_PORT ||
++            probe_airplay_bonjour_successes() <= (need_fresh_bonjour ? previous_bonjour : 0)) {
++            STAGE("bonjour");
++            return MHI2Q_RBR_NOT_READY;
++        }
++        if (!probe_info()) {
++            STAGE("local-info");
++            return MHI2Q_RBR_NOT_READY;
++        }
++        STAGE("ready");
++        active_generation = generation;
++        active = 1;
++        return MHI2Q_RBR_OK;
++    }
++
+     for (attempt = 0; attempt < 60; ++attempt) {
+         if (probe_manager() != manager)
+             return MHI2Q_RBR_NOT_READY;
+@@ -539,6 +623,7 @@
+         usleep(100000);
+     }
+     return MHI2Q_RBR_NOT_READY;
++#undef STAGE
+ }
+ 
+ static uint8_t bridge_stop(uint32_t generation)
+--- a/wireless/receiver_bridge/si_location.c
++++ b/wireless/receiver_bridge/si_location.c
+@@ -80,8 +80,23 @@
+         0x0287700cu, 0x15933000u, 0x10837007u,
+     };
+     const char *utf8 = dlsym(RTLD_DEFAULT, "_ZNK4util14UnicodeString84utf8Ev");
+-    return utf8 && (((uintptr_t)utf8 & 3u) == 0) &&
+-           memcmp(utf8 + 0x44, layout, sizeof(layout)) == 0;
++    if (!utf8) {
++        fprintf(stderr, "[dio-timing] pid=%ld GPS layout guard: utf8 symbol unavailable\n", (long)getpid());
++        return 0;
++    }
++    if ((uintptr_t)utf8 & 3u) {
++        fprintf(stderr, "[dio-timing] pid=%ld GPS layout guard: unaligned utf8 entry\n", (long)getpid());
++        return 0;
++    }
++    for (unsigned i = 0; i < sizeof(layout) / sizeof(layout[0]); ++i) {
++        const unsigned offset = 0x44 + 4 * i;
++        if (word(utf8, offset) != layout[i]) {
++            fprintf(stderr, "[dio-timing] pid=%ld GPS layout guard: utf8 word mismatch at +0x%x\n",
++                    (long)getpid(), offset);
++            return 0;
++        }
++    }
++    return 1;
+ }
+ static void send_location_base4(void *self,const void *value){send_location((char *)self-4,value);}
+ int si_location_install(void) {

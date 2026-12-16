@@ -10,6 +10,9 @@ export H="$root"
 export CP_ENV_FILE="$state/unit.env"
 export CARPLAY_SI_POLICY_PATH="$state/wireless_policy.conf"
 export CP_WIRELESS_LOG=-
+if [ -f "$root/cn-pairing-retry" ]; then
+    export CP_SETTINGS_DISABLED=1
+fi
 export LD_LIBRARY_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib
 export IPL_CONFIG_DIR="${IPL_CONFIG_DIR:-/etc/eso/production}"
 export IPL_CONFIG_DIR_DIO_MANAGER="${IPL_CONFIG_DIR_DIO_MANAGER:-$IPL_CONFIG_DIR}"
@@ -28,11 +31,11 @@ finish() {
         echo 'Could not clear the CarPlay PF anchor. Restart PCM.'
         status=78
     fi
-    rm -f "$ram/session.verified"
     if [ -n "$child" ]; then
         kill -TERM "$child" 2>/dev/null || true
         wait "$child" 2>/dev/null || true
     fi
+    rm -f "$ram/session.verified" "$ram/session.media" "$ram"/session.*.new
     if [ -n "$identity_dir" ]; then
         rm -rf "$identity_dir" || status=78
     fi
@@ -42,7 +45,11 @@ finish() {
 trap finish 0
 trap 'exit 1' 1 2 15
 echo "$$" > "$ram/runtime.pid"
-rm -f "$ram/session.verified"
+rm -f "$ram/session.verified" "$ram/session.media" "$ram"/session.*.new
+if [ -f "$root/cn-media-receipt" ]; then
+    export CP_CN_RECEIPT_PATH="$ram/session.media"
+    export CP_CN_RUNTIME_PID=$$
+fi
 
 while running; do
     result=0

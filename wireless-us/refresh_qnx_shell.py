@@ -8,6 +8,17 @@ from combine_cn import checked_card, refresh_wired_cleanup, write_card
 from package import HERE, SD, digest
 
 
+def update_payload_manifest(files, new_names=()):
+    prefix = "pcm4-wireless/"
+    manifest = prefix + "payload.sha256"
+    names = {line.split("  ", 1)[1] for line in files[manifest][0].decode().splitlines()}
+    names.update(new_names)
+    files[manifest] = (
+        "".join(f"{digest(files[prefix + name][0])}  {name}\n" for name in sorted(names)).encode(),
+        files[manifest][1],
+    )
+
+
 def refresh_qnx_shell(files, verifier=None):
     prefix = "pcm4-wireless/"
     saved = prefix + "saved-readback.sh" in files
