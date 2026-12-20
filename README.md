@@ -20,7 +20,16 @@ an additional presentation from the phone; it does not mirror the center screen.
 > - Before installing, make sure you can open the GEM and know how to restore stock.
 > - If you want the stable version, use wired v0.4.7 below.
 
-[Download v0.6.15-alpha][wireless-alpha]: one universal SD card for US MU1476, CN K0816 / MU0815, CN P1502 / MU1502 and ER MU1394. It ships with `INSTALL.html`, a log card and a restore card.
+[Download v0.6.15-alpha][wireless-alpha]: one universal SD card. It picks the matching firmware profile by itself, and ships with `INSTALL.html`, a log card and a restore card.
+
+| Region | PCM4 firmware | Tested in a car |
+| --- | --- | --- |
+| CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes |
+| CN | `MHI2_CN_POG11_P1502` / MU1502 | No |
+| EU | `MHI2_ER_POG11_K5126_1` / MU1394 | No |
+| US | `MHI2_US_POG11_K5186_1` / MU1476 | Yes |
+
+**Other regions with the same MU:** a car from another region with the same MU may work with the matching profile, but this is untested and **at your own risk**. Every action first checks the unit's firmware files: if they don't match a known profile, the card refuses and changes nothing.
 
 **Features**
 - **Wireless CarPlay** over the PCM's own Wi‑Fi:
@@ -131,16 +140,15 @@ Photos from development and test vehicles.
 
 *Separate navigation views on the center display and cluster, tall cluster layout.*
 
-![CarPlay settings entry added to the stock PCM CAR vehicle settings](docs/images/carplay-settings-entry-demo.jpg)
+![CarPlay settings page in the PCM CAR settings, Simplified Chinese, on a CN PCM4](docs/images/carplay-settings-entry-demo.jpg)
 
-*CarPlay settings entry in the stock CAR menu.*
+*The CarPlay settings page in CAR settings, here in Simplified Chinese. It shows a cockpit picture with a preview of the cluster view.*
 
-The CarPlay settings page (CAR > CarPlay settings) follows the PCM language: English, German, French, Italian, Spanish, Simplified and Traditional Chinese. It controls:
+The page (CAR > CarPlay settings) follows the PCM language: English, German, French, Italian, Spanish, Simplified and Traditional Chinese. It controls:
 - cluster CarPlay on or off;
 - cluster mode: map, instructions or both;
-- speed limit and arrival time.
-
-It also shows a cockpit picture and a preview of the cluster view.
+- the cluster layout: Standard or Cayenne 958;
+- turn hints, speed limit and arrival time.
 
 ## Guides
 
