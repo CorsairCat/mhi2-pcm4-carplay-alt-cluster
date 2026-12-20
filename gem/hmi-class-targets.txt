@@ -2,3 +2,16 @@ de/audi/tghu/fwhmi/porsche/DisplayManagerMIB2PorscheHigh|Cluster display context
 de/audi/tghu/storage/StorageAccess|Settings storage
 de/audi/tghu/car/hmi/porschehigh/CarScreenFactory|CAR page factory
 com/elektrobit/hmi/widgets/core/ScreenWidget|CAR page widget and input
+de/audi/app/terminalmode/dsi/smartphoneintegration/SmartphoneIntegrationDSILifecycleController$SmartphoneIntegrationDSIListener|Wireless SI callback
+de/audi/app/terminalmode/device/TMDeviceControl|Wireless device control
+de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$NotDiscoveredState|Wireless device state
+de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState|Wireless device state
+de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect|Wireless device state
+de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState$Busy$SubsystemActive$ActivatingSubsystem|Wireless device state
+de/audi/app/terminalmode/smartphone/carplay/CarPlayDSIManager|Wireless CarPlay DSI
+de/audi/app/terminalmode/hmi/NewDeviceHMIHandler|Wireless new-device popup
+de/audi/app/terminalmode/AutomaticDeviceActivator$EventListener|Wireless activation
+de/audi/app/terminalmode/AutomaticDeviceActivator$LastModeTracker|Wireless activation
+de/audi/app/terminalmode/smartphone/AbstractDSISmartphoneManager|Wireless smartphone manager
+de/audi/app/terminalmode/SmartphoneManager|Wireless smartphone manager
+de/audi/app/terminalmode/bt/dsi/BTDSIController|Wireless new-phone Bluetooth probe

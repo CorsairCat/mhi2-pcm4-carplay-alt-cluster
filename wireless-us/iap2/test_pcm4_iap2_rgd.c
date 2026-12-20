@@ -1,0 +1,624 @@
+/*
+ * Host tests for wired route guidance (r5).
+ *
+ *   core:        test_pcm4_iap2_rgd [RE_DIR]
+ *                RE_DIR holds cn/ and us/ with ipod-drvr-iap2.so and mm-ipod:
+ *                the plan and patch run against each real image mapped at a
+ *                fake base with its relocations applied.
+ *   integration: built with -DRGD_INTEGRATION, pcm4_iap2_rgd.c
+ *                (-DRGD_HOST_TEST) and the shared hook sources (rgd_hook.c,
+ *                rgd_tlv.c, iap2_protocol.c): identification append, the
+ *                [ident] lists, 0x5200, decoding to bus frames on a local
+ *                19810 listener, rejection fallback.
+ */
+#include "pcm4_iap2_rgd_core.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+/* ------------------------------------------------------------------------ */
+
+static void test_sha(void)
+{
+    rgd_sha256_t s;
+    char hex[65];
+    rgd_sha256_init(&s);
+    rgd_sha256_update(&s, "abc", 3);
+    rgd_sha256_hex(&s, hex);
+    CHECK(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+    rgd_sha256_init(&s);
+    {
+        char a[1000];
+        int i;
+        memset(a, 'a', sizeof(a));
+        for (i = 0; i < 1000; i++) rgd_sha256_update(&s, a, sizeof(a));
+    }
+    rgd_sha256_hex(&s, hex);
+    CHECK(strcmp(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0") == 0);
+}
+
+/* ------------------------------------------------------------------------ */
+/* A driver image mapped at a fake base. */
+
+typedef struct {
+    uint32_t base, size;
+    uint8_t *mem;
+    int fail_writes_at;            /* nth write fails (readback differs); 0 = never */
+    int writes;
+} image_t;
+
+static uint32_t rd(void *u, uint32_t a)
+{
+    image_t *im = (image_t *)u;
+    uint32_t v;
+    if (a < im->base || a + 4 > im->base + im->size) return 0xdeadbeefu;
+    memcpy(&v, im->mem + (a - im->base), 4);
+    return v;
+}
+
+static void wr(void *u, uint32_t a, uint32_t v)
+{
+    image_t *im = (image_t *)u;
+    im->writes++;
+    if (im->fail_writes_at && im->writes == im->fail_writes_at) return;
+    if (a < im->base || a + 4 > im->base + im->size) return;
+    memcpy(im->mem + (a - im->base), &v, 4);
+}
+
+static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+static uint8_t *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *b;
+    long len;
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    b = (uint8_t *)malloc((size_t)len);
+    if (b && fread(b, 1, (size_t)len, f) != (size_t)len) { free(b); b = NULL; }
+    fclose(f);
+    if (b) *n = (size_t)len;
+    return b;
+}
+
+/* PT_LOAD segments, then R_ARM_RELATIVE and R_ARM_JUMP_SLOT (lazy: PLT0+base). */
+static int map_image(const char *path, uint32_t base, image_t *im, char sha[65])
+{
+    size_t n = 0, i;
+    uint8_t *f = slurp(path, &n);
+    uint32_t phoff, top = 0, dyn = 0, dynsz = 0, rel = 0, relsz = 0, jmprel = 0, pltrelsz = 0;
+    uint16_t phnum;
+    rgd_sha256_t s;
+    if (!f) return -1;
+    rgd_sha256_init(&s);
+    rgd_sha256_update(&s, f, n);
+    rgd_sha256_hex(&s, sha);
+    phoff = le32(f + 28);
+    phnum = le16(f + 44);
+    for (i = 0; i < phnum; i++) {
+        const uint8_t *p = f + phoff + 32 * i;
+        if (le32(p) == 1 && le32(p + 8) + le32(p + 20) > top) top = le32(p + 8) + le32(p + 20);
+        if (le32(p) == 2) { dyn = le32(p + 8); dynsz = le32(p + 16); }
+    }
+    im->base = base;
+    im->size = top;
+    im->mem = (uint8_t *)calloc(1, top);
+    for (i = 0; i < phnum; i++) {
+        const uint8_t *p = f + phoff + 32 * i;
+        if (le32(p) == 1) memcpy(im->mem + le32(p + 8), f + le32(p + 4), le32(p + 16));
+    }
+    for (i = 0; i + 8 <= dynsz; i += 8) {
+        uint32_t tag = le32(im->mem + dyn + i), val = le32(im->mem + dyn + i + 4);
+        if (tag == 17) rel = val;
+        if (tag == 18) relsz = val;
+        if (tag == 23) jmprel = val;
+        if (tag == 2) pltrelsz = val;
+    }
+    for (i = 0; i < relsz + pltrelsz; i += 8) {
+        uint32_t at = i < relsz ? rel + i : jmprel + (i - relsz);
+        uint32_t off = le32(im->mem + at), info = le32(im->mem + at + 4);
+        uint32_t v;
+        if ((info & 0xff) == 23 || (info & 0xff) == 22) {
+            memcpy(&v, im->mem + off, 4);
+            v += base;
+            memcpy(im->mem + off, &v, 4);
+        }
+    }
+    free(f);
+    return 0;
+}
+
+static void test_image(const char *dir, const char *region)
+{
+    char path[512], dpath[512], sha[65], why[96];
+    image_t im;
+    const rgd_profile_t *p;
+    rgd_plan_t pl;
+    rgd_mem_t m;
+    rgd_hooks_t h = { 0x70001000u, 0x70002000u, 0x70003000u, 0x70004000u, 0x70005000u };
+    uint32_t base = 0x78100000u;
+
+    memset(&im, 0, sizeof(im));
+    snprintf(path, sizeof(path), "%s/%s/ipod-drvr-iap2.so", dir, region);
+    snprintf(dpath, sizeof(dpath), "%s", path);
+    if (map_image(path, base, &im, sha) != 0) { fprintf(stderr, "skip %s (no image)\n", path); return; }
+    p = rgd_profile_by_driver(sha);
+    CHECK(p != NULL);
+    if (!p) return;
+    CHECK(strncmp(p->name, region, 2) == 0);
+    {
+        char esha[65];
+        size_t n;
+        uint8_t *e;
+        rgd_sha256_t s;
+        snprintf(path, sizeof(path), "%s/%s/mm-ipod", dir, region);
+        e = slurp(path, &n);
+        if (e) {
+            rgd_sha256_init(&s);
+            rgd_sha256_update(&s, e, n);
+            rgd_sha256_hex(&s, esha);
+            CHECK(rgd_profile_by_exe(esha) == p);
+            free(e);
+        }
+    }
+    m.rd = rd; m.wr = wr; m.u = &im;
+
+    CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) == 0);
+    if (why[0]) fprintf(stderr, "%s: %s\n", region, why);
+    CHECK(pl.orig_builder == base + RGD_DRV_BUILDER_LAST);
+    CHECK(pl.recv_ret == base + 0x125e8u);
+    CHECK(pl.orig_cfg >= base + RGD_DRV_PLT_START && pl.orig_cfg < base + RGD_DRV_PLT_END);
+
+    /* A profile for the other region must not pass on this image. */
+    {
+        size_t i;
+        for (i = 0; i < rgd_profile_count(); i++) {
+            const rgd_profile_t *o = rgd_profile_at(i);
+            if (o != p) CHECK(rgd_plan(&m, base, o, &pl, why, sizeof(why)) != 0);
+        }
+        CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) == 0);
+    }
+    /* Bound GOT values are accepted too. */
+    wr(&im, base + p->got_cfg_find, RGD_EXE_CFG_FIND);
+    wr(&im, base + p->got_memcpy, 0x101c78u);
+    CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) == 0);
+
+    /* Failed write: everything changed is restored. */
+    im.writes = 0;
+    im.fail_writes_at = 5;                         /* the ipod_cfg_find slot */
+    CHECK(rgd_apply(&m, &pl, &h) == -1);
+    im.fail_writes_at = 0;
+    CHECK(rd(&im, pl.group) == 0 && rd(&im, pl.group + 4) == 0 && rd(&im, pl.group + 8) == 0);
+    CHECK(rd(&im, pl.ident_slot) == pl.orig_builder);
+    CHECK(rd(&im, pl.got_cfg) == pl.orig_cfg);
+
+    CHECK(rgd_apply(&m, &pl, &h) == 4);
+    CHECK(rd(&im, pl.group) == h.group_name && rd(&im, pl.group + 4) == h.group_msgs &&
+          rd(&im, pl.group + 8) == RGD_GROUP_COUNT);
+    CHECK(rd(&im, pl.ident_slot) == h.ident_builder);
+    CHECK(rd(&im, pl.got_cfg) == h.cfg_find);
+    CHECK(rd(&im, pl.got_memcpy) == h.memcpy_tap);
+    /* Patched once: a second plan refuses (group 0x52 is taken). */
+    CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) != 0);
+    /* One stock word off: refused. */
+    free(im.mem);
+    map_image(dpath, base, &im, sha);
+    wr(&im, base + p->ctrl_table + 12u * 0x50u + 8, 5);
+    CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) != 0);
+    free(im.mem);
+    printf("image %s: ok (%s)\n", region, p->name);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Link layer */
+
+struct seen { int n; uint16_t ids[16]; size_t lens[16]; uint8_t last[64]; };
+
+static void cb(void *u, uint16_t id, const uint8_t *msg, size_t len)
+{
+    struct seen *s = (struct seen *)u;
+    if (s->n < 16) { s->ids[s->n] = id; s->lens[s->n] = len; }
+    memcpy(s->last, msg, len < 64 ? len : 64);
+    s->n++;
+}
+
+static size_t packet(uint8_t *out, uint8_t ctl, uint8_t seq, uint8_t session, const uint8_t *pl, size_t n)
+{
+    size_t len = 9 + (n ? n + 1 : 0);
+    out[0] = 0xff; out[1] = 0x5a; out[2] = (uint8_t)(len >> 8); out[3] = (uint8_t)len;
+    out[4] = ctl; out[5] = seq; out[6] = 0; out[7] = session; out[8] = 0;
+    if (n) { memcpy(out + 9, pl, n); out[9 + n] = 0; }
+    return len;
+}
+
+static size_t msg(uint8_t *out, uint16_t id, size_t body)
+{
+    size_t len = 6 + body, i;
+    out[0] = 0x40; out[1] = 0x40; out[2] = (uint8_t)(len >> 8); out[3] = (uint8_t)len;
+    out[4] = (uint8_t)(id >> 8); out[5] = (uint8_t)id;
+    for (i = 0; i < body; i++) out[6 + i] = (uint8_t)i;
+    return len;
+}
+
+static void test_link(void)
+{
+    static rgd_link_t l;
+    struct seen s;
+    uint8_t m[400], p[512], two[1024];
+    size_t n, k;
+    memset(&s, 0, sizeof(s));
+    rgd_link_init(&l);
+
+    /* Before StartIdentification nothing is trusted. */
+    n = packet(p, 0x40, 1, 10, m, msg(m, 0x5201, 4));
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 0);
+    n = packet(p, 0x40, 2, 10, m, msg(m, 0x1d00, 0));
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 1 && s.ids[0] == 0x1d00 && l.ctrl_session == 10);
+    /* A retransmission (same seq/session/length) is skipped. */
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 1);
+    /* Another session and unwanted IDs are ignored. */
+    n = packet(p, 0x40, 3, 11, m, msg(m, 0x5201, 4));
+    rgd_link_feed(&l, p, n, cb, &s);
+    n = packet(p, 0x40, 4, 10, m, msg(m, 0x5001, 4));
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 1);
+    /* SYN and ACK-only packets. */
+    n = packet(p, 0x80, 5, 10, m, msg(m, 0x5201, 4));
+    rgd_link_feed(&l, p, n, cb, &s);
+    n = packet(p, 0x40, 6, 0, NULL, 0);
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 1);
+    /* Two packets in one copy. */
+    n = packet(two, 0x40, 7, 10, m, msg(m, 0x5201, 10));
+    n += packet(two + n, 0x40, 8, 10, m, msg(m, 0x5202, 20));
+    rgd_link_feed(&l, two, n, cb, &s);
+    CHECK(s.n == 3 && s.ids[1] == 0x5201 && s.lens[1] == 16 && s.ids[2] == 0x5202 && s.lens[2] == 26);
+    /* A message split over three packets. */
+    k = msg(m, 0x5204, 300);
+    n = packet(p, 0x40, 9, 10, m, 100);
+    rgd_link_feed(&l, p, n, cb, &s);
+    n = packet(p, 0x40, 10, 10, m + 100, 100);
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 3);
+    n = packet(p, 0x40, 11, 10, m + 200, k - 200);
+    rgd_link_feed(&l, p, n, cb, &s);
+    CHECK(s.n == 4 && s.ids[3] == 0x5204 && s.lens[3] == k);
+    /* Truncated copy: nothing read past n. */
+    n = packet(p, 0x40, 12, 10, m, msg(m, 0x5201, 10));
+    rgd_link_feed(&l, p, n - 3, cb, &s);
+    CHECK(s.n == 4);
+    /* 0x1D02 / 0x1D03 are wanted. */
+    CHECK(rgd_wanted(0x1d02) && rgd_wanted(0x1d03) && !rgd_wanted(0x1d01) && !rgd_wanted(0x5300));
+    printf("link: ok\n");
+}
+
+static void test_misc(void)
+{
+    char out[64];
+    uint8_t params[64];
+    size_t n = 0;
+    const uint8_t *v;
+    size_t vl;
+    uint8_t id[] = { 0x40,0x40,0x00,0x14,0x1d,0x01, 0x00,0x06,0x00,0x02,0xab,0xcd, 0x00,0x08,0x00,0x1e,1,2,3,4 };
+
+    CHECK(strcmp(rgd_cfg_merge(NULL, RGD_RECV_MSGS, out, sizeof(out)), RGD_RECV_MSGS) == 0);
+    CHECK(strcmp(rgd_cfg_merge("", RGD_SEND_MSGS, out, sizeof(out)), RGD_SEND_MSGS) == 0);
+    CHECK(strcmp(rgd_cfg_merge("0x4e0a", RGD_SEND_MSGS, out, sizeof(out)), "0x4e0a,0x5200,0x5203") == 0);
+    CHECK(strcmp(rgd_cfg_merge("0x4e0a", RGD_SEND_MSGS, out, 10), "0x4e0a") == 0);
+
+    v = rgd_ident_param(id, sizeof(id), 0x1e, &vl);
+    CHECK(v && vl == 4 && v[0] == 1 && v[3] == 4);
+    CHECK(rgd_ident_param(id, sizeof(id), 0x1f, &vl) == NULL);
+
+    /* Component 0x16 with ID 0x0010, a string param, and component 0x12 with 0x0011. */
+    {
+        const uint8_t a[] = { 0x00,0x0a,0x00,0x16, 0x00,0x06,0x00,0x00,0x00,0x10 };
+        const uint8_t b[] = { 0x00,0x06,0x00,0x0c, 'e','n' };
+        const uint8_t c[] = { 0x00,0x0a,0x00,0x12, 0x00,0x06,0x00,0x00,0x00,0x11 };
+        memcpy(params + n, a, sizeof(a)); n += sizeof(a);
+        memcpy(params + n, b, sizeof(b)); n += sizeof(b);
+        CHECK(rgd_free_component_id(params, n, 0x10) == 0x11);
+        memcpy(params + n, c, sizeof(c)); n += sizeof(c);
+        CHECK(rgd_free_component_id(params, n, 0x10) == 0x12);
+        CHECK(rgd_free_component_id(params, n, 0x20) == 0x20);
+        CHECK(rgd_free_component_id(NULL, 0, 0x10) == 0x10);
+    }
+    {
+        uint8_t h[16];
+        rgd_bus_header(h, 7, 0x0020, 1, 300);
+        CHECK(memcmp(h, "CPHB", 4) == 0 && h[7] == 7 && h[8] == 0 && h[9] == 0x20 && h[10] == 1 &&
+              h[11] == 0 && h[14] == 1 && h[15] == 44);
+    }
+    printf("misc: ok\n");
+}
+
+/* ------------------------------------------------------------------------ */
+#ifdef RGD_INTEGRATION
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+
+typedef int (*builder_fn)(void *ctx, void *pkt);
+typedef int (*addparam_fn)(void *ctx, void *pkt, uint16_t id, const void *data, size_t len);
+typedef char *(*cfg_find_fn)(void *cfg, const char *section, const char *key);
+typedef void *(*cli_connect_fn)(const char *path, int flags);
+typedef void (*cli_disconnect_fn)(void *h);
+typedef int (*cli_raw_fn)(void *h, const void *buf, size_t len);
+void rgd_test_reset(void);
+void rgd_test_feed(const uint8_t *buf, size_t n);
+void rgd_test_pass(void);
+int rgd_test_ident(builder_fn orig, addparam_fn add, void *ctx, void *pkt);
+char *rgd_test_cfg(cfg_find_fn real, const char *section, const char *key);
+void rgd_test_client(cli_connect_fn c, cli_disconnect_fn d, cli_raw_fn r);
+int rgd_test_flags(int *accepted, int *append_on, unsigned long *starts, unsigned long *route_msgs);
+
+/* The driver packet: params base at +36 (u32), param length at +40 (u16). */
+static uint8_t pkt_buf[1024];
+static uint8_t pkt[64];
+static uint8_t added[256];
+static size_t added_len;
+static int add_fail;
+
+static int fake_builder(void *ctx, void *p)
+{
+    (void)ctx; (void)p;
+    return 0;
+}
+
+static int fake_addparam(void *ctx, void *p, uint16_t id, const void *data, size_t len)
+{
+    (void)ctx; (void)p;
+    if (add_fail || id != 0x1e || len > sizeof(added)) return -1;
+    memcpy(added, data, len);
+    added_len = len;
+    return 0;
+}
+
+static char cfg_stock_value[32];
+static char *fake_cfg(void *cfg, const char *s, const char *k)
+{
+    (void)cfg; (void)s; (void)k;
+    return cfg_stock_value[0] ? cfg_stock_value : NULL;
+}
+
+static uint8_t sent[8][64];
+static size_t sent_len[8];
+static int nsent;
+static int dummy_handle = 3;
+static void *fake_connect(const char *path, int flags) { (void)flags; return strstr(path, "/ipod0") ? &dummy_handle : NULL; }
+static void fake_disconnect(void *h) { (void)h; }
+static int fake_raw(void *h, const void *buf, size_t len)
+{
+    (void)h;
+    if (nsent < 8 && len <= 64) { memcpy(sent[nsent], buf, len); sent_len[nsent] = len; }
+    nsent++;
+    return 0;
+}
+
+static void feed_msg(uint8_t seq, const uint8_t *m, size_t n)
+{
+    uint8_t p[1024];
+    size_t k = packet(p, 0x40, seq, 10, m, n);
+    rgd_test_feed(p, k);
+}
+
+static size_t tlv(uint8_t *o, uint16_t id, const void *v, size_t n)
+{
+    o[0] = (uint8_t)((n + 4) >> 8); o[1] = (uint8_t)(n + 4); o[2] = (uint8_t)(id >> 8); o[3] = (uint8_t)id;
+    memcpy(o + 4, v, n);
+    return n + 4;
+}
+
+static int read_frame(int fd, uint16_t *type, char *payload, size_t cap)
+{
+    uint8_t h[16];
+    size_t got = 0, len;
+    while (got < 16) { ssize_t r = recv(fd, h + got, 16 - got, 0); if (r <= 0) return -1; got += (size_t)r; }
+    if (memcmp(h, "CPHB", 4) != 0) return -1;
+    *type = (uint16_t)((h[8] << 8) | h[9]);
+    len = ((size_t)h[12] << 24) | ((size_t)h[13] << 16) | ((size_t)h[14] << 8) | h[15];
+    if (len >= cap) return -1;
+    got = 0;
+    while (got < len) { ssize_t r = recv(fd, payload + got, len - got, 0); if (r <= 0) return -1; got += (size_t)r; }
+    payload[len] = 0;
+    return 0;
+}
+
+static const uint8_t edzenis_component[82] = {
+    0x00,0x06,0x00,0x00,0x00,0x10, 0x00,0x22,0x00,0x01,
+    'R','o','u','t','e','G','u','i','d','a','n','c','e','D','i','s','p','l','a','y','C','o','m','p','o','n','e','n','t',0,
+    0x00,0x06,0x00,0x02,0x01,0x00, 0x00,0x06,0x00,0x03,0x01,0x00, 0x00,0x06,0x00,0x04,0x01,0x00,
+    0x00,0x06,0x00,0x05,0x01,0x00, 0x00,0x06,0x00,0x06,0x00,0x06, 0x00,0x06,0x00,0x07,0x01,0x00,
+    0x00,0x06,0x00,0x08,0x00,0x06
+};
+
+static void test_integration(void)
+{
+    uint8_t m[512];
+    size_t n;
+    int acc, app, lfd, cfd = -1, one = 1, i, saw_route = 0;
+    unsigned long starts, route;
+    struct sockaddr_in a;
+    char payload[8192];
+    uint16_t type;
+    uint32_t base32;
+
+    lfd = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(19810);
+    a.sin_addr.s_addr = htonl(0x7f000001u);
+    CHECK(bind(lfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    listen(lfd, 1);
+
+    {
+        char dev[256];
+        FILE *d;
+        snprintf(dev, sizeof(dev), "%s/ipod0", RGD_DIR);
+        d = fopen(dev, "w");
+        if (d) fclose(d);
+    }
+    rgd_test_reset();
+    rgd_test_client(fake_connect, fake_disconnect, fake_raw);
+
+    /* [ident] lists */
+    cfg_stock_value[0] = 0;
+    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "recvmsgs"), "0x5201,0x5202,0x5204") == 0);
+    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "sendmsgs"), "0x5200,0x5203") == 0);
+    CHECK(rgd_test_cfg(fake_cfg, "ident", "other") == NULL);
+    CHECK(rgd_test_cfg(fake_cfg, "location", "recvmsgs") == NULL);
+    strcpy(cfg_stock_value, "0x4e0a");
+    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "sendmsgs"), "0x4e0a,0x5200,0x5203") == 0);
+    cfg_stock_value[0] = 0;
+
+    /* StartIdentification, then the builder appends the component. */
+    feed_msg(1, m, msg(m, 0x1d00, 0));
+    base32 = 0;
+    memset(pkt, 0, sizeof(pkt));
+    (void)base32;
+    /* params so far: one component with ID 0x0010 (forces 0x0011) */
+    {
+        const uint8_t c[] = { 0x00,0x0a,0x00,0x16, 0x00,0x06,0x00,0x00,0x00,0x10 };
+        uintptr_t b = (uintptr_t)pkt_buf;
+        memcpy(pkt_buf + 6, c, sizeof(c));
+        if (sizeof(uintptr_t) == 4) {
+            memcpy(pkt + 36, &b, 4);
+            pkt[40] = sizeof(c); pkt[41] = 0;
+        }
+    }
+    added_len = 0;
+    CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0);
+    if (sizeof(uintptr_t) == 4) {
+        CHECK(added_len == 82 && added[5] == 0x11 && memcmp(added + 6, edzenis_component + 6, 76) == 0);
+    } else {
+        /* 64-bit host: no packet parameters visible, so ID 0x0010. */
+        CHECK(added_len == 82 && memcmp(added, edzenis_component, 82) == 0);
+    }
+    /* A failing append keeps the stock rc and appends nothing. */
+    add_fail = 1;
+    CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0);
+    add_fail = 0;
+
+    /* Accepted: client on our /dev/ipod0, 0x5200 on the next tick. */
+    feed_msg(2, m, msg(m, 0x1d02, 0));
+    for (i = 0; i < 12 && nsent == 0; i++) { rgd_test_pass(); usleep(100000); }
+    CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 1 && acc == 1 && app == 1);
+    CHECK(nsent >= 1);
+    {
+        const uint8_t start[] = { 0x40,0x40,0x00,0x18,0x52,0x00, 0x00,0x06,0x00,0x00,0x00,0x00,
+                                  0x00,0x04,0x00,0x01, 0x00,0x04,0x00,0x02, 0x00,0x04,0x00,0x03 };
+        CHECK(sent_len[0] == sizeof(start));
+        CHECK(memcmp(sent[0], start, 10) == 0 && memcmp(sent[0] + 12, start + 12, 12) == 0);
+        CHECK(sent[0][11] == added[5]);
+    }
+
+    /* RouteGuidanceUpdate: state active, a road (never logged), distances. */
+    {
+        uint8_t body[256];
+        size_t b = 0;
+        uint16_t comp = (uint16_t)((added[4] << 8) | added[5]);
+        uint8_t cid[2] = { (uint8_t)(comp >> 8), (uint8_t)comp }, st = 1, ms = 1;
+        uint8_t dist[4] = { 0, 0, 0x13, 0x88 }, units = 1;
+        uint8_t list[2] = { 0, 0 };
+        b += tlv(body + b, 0x0000, cid, 2);
+        b += tlv(body + b, 0x0001, &st, 1);
+        b += tlv(body + b, 0x0002, &ms, 1);
+        b += tlv(body + b, 0x0003, "Secret Road", 12);
+        b += tlv(body + b, 0x0007, dist, 4);
+        b += tlv(body + b, 0x0009, &units, 1);
+        b += tlv(body + b, 0x000D, list, 2);
+        n = 6 + b;
+        m[0] = 0x40; m[1] = 0x40; m[2] = (uint8_t)(n >> 8); m[3] = (uint8_t)n; m[4] = 0x52; m[5] = 0x01;
+        memcpy(m + 6, body, b);
+        feed_msg(3, m, n);
+    }
+    for (i = 0; i < 30; i++) {
+        rgd_test_pass();
+        if (cfd < 0) {
+            struct timeval tv = { 0, 100000 };
+            fd_set r;
+            FD_ZERO(&r); FD_SET(lfd, &r);
+            if (select(lfd + 1, &r, NULL, NULL, &tv) == 1) cfd = accept(lfd, NULL, NULL);
+        } else {
+            struct timeval tv = { 0, 200000 };
+            setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            while (read_frame(cfd, &type, payload, sizeof(payload)) == 0) {
+                if (type == 0x0001) CHECK(strstr(payload, "proto:s:carplay_bus") != NULL);
+                if (type == 0x0020 && strstr(payload, "route_state:n:1")) saw_route = 1;
+            }
+            if (saw_route) break;
+        }
+    }
+    CHECK(cfd >= 0);
+    CHECK(saw_route);
+    CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 1 && route >= 1);
+
+    /* The log never holds the road name. */
+    {
+        char path[256], buf[65536];
+        FILE *f;
+        size_t got;
+        snprintf(path, sizeof(path), "%s/rgd.log", RGD_DIR);
+        f = fopen(path, "r");
+        CHECK(f != NULL);
+        if (f) {
+            got = fread(buf, 1, sizeof(buf) - 1, f);
+            buf[got] = 0;
+            fclose(f);
+            CHECK(strstr(buf, "Secret") == NULL);
+            CHECK(strstr(buf, "appended") != NULL);
+        }
+    }
+
+    /* New identification cycle, rejected with the component: append off. */
+    feed_msg(4, m, msg(m, 0x1d00, 0));
+    CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0);
+    feed_msg(5, m, msg(m, 0x1d03, 0));
+    rgd_test_pass();
+    CHECK(rgd_test_flags(&acc, &app, &starts, &route) >= 0 && app == 0);
+    {
+        char path[256];
+        snprintf(path, sizeof(path), "%s/rgd.rejected", RGD_DIR);
+        CHECK(access(path, F_OK) == 0);
+    }
+    added_len = 0;
+    CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0 && added_len == 0);
+    cfg_stock_value[0] = 0;
+    CHECK(rgd_test_cfg(fake_cfg, "ident", "recvmsgs") == NULL);
+
+    if (cfd >= 0) close(cfd);
+    close(lfd);
+    printf("integration: ok\n");
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    const char *re = argc > 1 ? argv[1] : NULL;
+    test_sha();
+    test_link();
+    test_misc();
+    if (re) {
+        test_image(re, "cn");
+        test_image(re, "us");
+    }
+#ifdef RGD_INTEGRATION
+    test_integration();
+#endif
+    if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
+    printf("all ok\n");
+    return 0;
+}

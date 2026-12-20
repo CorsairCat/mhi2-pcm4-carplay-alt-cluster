@@ -50,22 +50,28 @@ HOOKED = {
 }
 
 
-def replace_callback(files, stage, jar):
+def replace_callback(files, stage, jar, extra_hooked=frozenset(), extra_helpers=frozenset()):
+    """Swap in a rebuilt callback add-on. Later cards may hook more stock
+    classes (extra_hooked) or rebuild helpers already in the add-on
+    (extra_helpers); nothing else may change."""
     path = f"pcm4-tests/{stage}/full/"
     old, mode = files[path + ADDON]
     new = jar.read_bytes()
+    hooked = HOOKED | set(extra_hooked)
     with ZipFile(BytesIO(old)) as source, ZipFile(BytesIO(new)) as built:
         names = source.namelist()
-        ours = HOOKED | {PROBE, FIX}
+        ours = hooked | {PROBE, FIX} | set(extra_helpers)
         if set(built.namelist()) != set(names) | ours or not ours <= set(built.namelist()):
             raise ValueError(f"The {stage} add-on entries differ from the A10 add-on plus the fix.")
         changed = {name for name in built.namelist()
                    if name not in names or source.read(name) != built.read(name)}
         if not changed or not changed <= ours:
             raise ValueError(f"The {stage} add-on changes more than the SMI hooks: {sorted(changed - ours)}")
-        for name in HOOKED:
+        for name in hooked:
             data = built.read(name)
-            if data[7] != 48 or (b"local/pcm4/CnSmiProbe" not in data and b"local/pcm4/CnWirelessFix" not in data):
+            if data[7] != 48 or not any(helper in data for helper in (
+                    b"local/pcm4/CnSmiProbe", b"local/pcm4/CnWirelessFix", b"local/pcm4/CnBluetoothProbe",
+                    b"local/pcm4/CnVehicleData", b"local/pcm4/ClusterZoom", b"local/pcm4/CnBootAudio")):
                 raise ValueError(f"The {stage} hooked class {name} is not a Java 1.4 hooked class.")
         if b"smi probe class loaded enabled=" not in built.read(PROBE):
             raise ValueError(f"The {stage} SMI probe lacks the unconditional class-load line.")

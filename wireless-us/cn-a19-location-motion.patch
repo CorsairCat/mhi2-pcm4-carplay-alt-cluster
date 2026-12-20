@@ -1,0 +1,113 @@
+CN A19 daemon: CP_LOCATION_MOTION=1 adds VehicleGyroData (21) and VehicleAccelerometerData (22)
+to the tunnel identification's LocationInformationComponent (base: the A16/A17 daemon source).
+
+diff -ruN a/daemon/src/carplay_control.rs b/daemon/src/carplay_control.rs
+--- a/daemon/src/carplay_control.rs	2026-12-16 17:24:49
++++ b/daemon/src/carplay_control.rs	2026-12-16 17:24:48
+@@ -572,6 +572,7 @@
+             language: "en".into(),
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
++            location_motion: false,
+         }
+     }
+     /// Tick with a frozen injected clock until the worker reports. The wall
+diff -ruN a/daemon/src/control.rs b/daemon/src/control.rs
+--- a/daemon/src/control.rs	2026-12-16 17:24:50
++++ b/daemon/src/control.rs	2026-12-16 17:24:48
+@@ -66,6 +66,9 @@
+     pub language: String,
+     pub supported_languages: Vec<String>,
+     pub vehicle_display_name: String,
++    /// A19: also offer VehicleGyroData (21) and VehicleAccelerometerData (22) in the
++    /// LocationInformationComponent (CP_LOCATION_MOTION=1; off by default).
++    pub location_motion: bool,
+ }
+ 
+ fn allow_eu_24g_channels(get: &impl Fn(&str) -> Option<String>) -> bool {
+@@ -163,6 +166,10 @@
+             language,
+             supported_languages,
+             vehicle_display_name,
++            location_motion: matches!(
++                get("CP_LOCATION_MOTION").as_deref().map(str::trim),
++                Some("1" | "true" | "yes" | "on")
++            ),
+         };
+         if config.airplay_port != expected_port {
+             return Err(format!(
+@@ -610,8 +617,11 @@
+             if frame[off+2..off+4]==[0,22] {
+                 /* R29 LocationInformationComponent VehicleSpeedData. The
+                  * vendored schema models only GPS/RMC, so extend on wire. */
+-                frame.splice(off+size..off+size,[0,4,0,20]);
+-                frame[off..off+2].copy_from_slice(&((size+4)as u16).to_be_bytes());break;
++                let mut extra=vec![0,4,0,20];
++                if self.config.location_motion { extra.extend_from_slice(&[0,4,0,21,0,4,0,22]); }
++                let added=extra.len();
++                frame.splice(off+size..off+size,extra);
++                frame[off..off+2].copy_from_slice(&((size+added)as u16).to_be_bytes());break;
+             }
+             off+=size;
+         }
+@@ -973,6 +983,7 @@
+             language: "en".into(),
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
++            location_motion: false,
+         }
+     }
+ 
+@@ -1204,6 +1215,30 @@
+         assert!(identity.bluetooth_transport_component[0].supports_iap2_connection);
+         assert!(identity.usb_device_transport_component.is_empty());
+         assert!(identity.usb_host_transport_component.is_empty());
++    }
++
++    #[test]
++    fn tunnel_identification_offers_motion_only_when_configured() {
++        fn location_component(frame: &[u8]) -> Vec<u8> {
++            let mut off = 6;
++            while off + 4 <= frame.len() {
++                let size = u16::from_be_bytes([frame[off], frame[off + 1]]) as usize;
++                if frame[off + 2..off + 4] == [0, 22] { return frame[off..off + size].to_vec(); }
++                off += size;
++            }
++            panic!("no location component");
++        }
++        let plain = ControlMachine::new_for_tunnel(config(), TestAuth).identification_frame();
++        let mut cfg = config();
++        cfg.location_motion = true;
++        let motion = ControlMachine::new_for_tunnel(cfg, TestAuth).identification_frame();
++        let (a, b) = (location_component(&plain), location_component(&motion));
++        assert!(a.ends_with(&[0, 4, 0, 20]));
++        assert!(b.ends_with(&[0, 4, 0, 20, 0, 4, 0, 21, 0, 4, 0, 22]));
++        assert_eq!(b.len(), a.len() + 8);
++        assert_eq!(motion.len(), plain.len() + 8);
++        assert_eq!(u16::from_be_bytes([motion[2], motion[3]]) as usize, motion.len());
++        assert!(IdentificationInformation::decode(&motion).is_ok());
+     }
+ 
+     #[test]
+diff -ruN a/daemon/src/iap_tunnel.rs b/daemon/src/iap_tunnel.rs
+--- a/daemon/src/iap_tunnel.rs	2026-12-16 17:24:49
++++ b/daemon/src/iap_tunnel.rs	2026-12-16 17:24:49
+@@ -415,6 +415,7 @@
+             language: "en".into(),
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
++            location_motion: false,
+         };
+         let mut server = TunnelServer::<MockAuth>::default();
+ 
+diff -ruN a/daemon/src/lib.rs b/daemon/src/lib.rs
+--- a/daemon/src/lib.rs	2026-12-16 17:24:50
++++ b/daemon/src/lib.rs	2026-12-16 17:24:49
+@@ -3071,6 +3071,7 @@
+             language: "en".into(),
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
++            location_motion: false,
+         };
+         let mut link = BridgeLink::default();
+         link.handle(

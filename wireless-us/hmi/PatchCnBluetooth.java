@@ -79,7 +79,7 @@ public final class PatchCnBluetooth implements Opcodes {
                 write(result, entry.getName(), read(addon, entry));
             }
             write(result, LISTENER + ".class", writer.toByteArray());
-            for (String name : new String[] { HELPER, HELPER + "$Event" }) {
+            for (String name : new String[] { HELPER, HELPER + "$Event", HELPER + "$Later" }) {  // 0.6.13 Later
                 write(result, name + ".class", Files.readAllBytes(Paths.get(args[2], name + ".class")));
             }
         }

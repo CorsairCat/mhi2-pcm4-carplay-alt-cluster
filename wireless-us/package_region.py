@@ -1,0 +1,1105 @@
+#!/usr/bin/env python3
+"""Build a combined wireless CarPlay SD card for one region from shared parts.
+
+    package_region.py --region all OUTPUT.zip            (universal card, the release)
+    package_region.py --region us-mu1476 OUTPUT.zip
+    package_region.py --region cn-k0816-mu0815 OUTPUT.zip [--compare A21.zip]
+    package_region.py --region all --activate PROFILE UNIVERSAL.zip OUTPUT.zip
+
+The universal card holds every region card's shared files once and each
+region's own files under pcm4-select/profiles/<region>/; pcm4-select/select.sh
+picks the profile on the unit by exact firmware identity (identity.manifest).
+
+The card is the region base card (regions/<region>.conf: GEM shell, wired
+payload, saved PF profiles, region SI image, stock dio_manager, airplay
+profile) plus:
+  - shared components (regions/shared.conf): wireless-daemon, the hook, the SI
+    adapter, pcm4-vdata, pcm4-iap2-vehicle, pcm4-exlap-probe;
+  - shared scripts from this directory (their legacy cn-* names are kept on
+    the card so install, reset and evidence keep working unchanged);
+  - region-built parts named in the region config: the grafted btstack, the
+    HMI add-on jars and, where verified, the wireless Alt Screen library;
+  - feature markers listed in the config, and pcm4-wireless/region.conf, the
+    run-time subset of the config (label, train, switches).
+Every input is pinned by sha256; the base card's factory identities must be
+the ones in the config. See docs/REGION_PORTING.md.
+"""
+import argparse
+import json
+import re
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+from combine_cn import checked_card, write_card
+from gem_gate import gate_wireless_release
+from package import HERE, SD, digest
+from package_cn_a12 import ADDON, RECORD, REGISTRY, replace_callback
+from package_cn_a14 import HOOK, PREFIX
+from package_cn_a15 import DAEMON, arm_elf
+from package_cn_a18 import SERVICE_MANAGER
+from package_cn_a20 import BTDSI, shell_gate
+from package_cn_a20r6 import BUSY
+from package_cn_a21 import check_jar, helpers_for
+from refresh_qnx_shell import update_payload_manifest
+
+ROOT = HERE.parent
+REGIONS = HERE / "regions"
+VALUE = re.compile(r"^[A-Za-z0-9_./:+,@=$-]*$")
+SHA = re.compile(r"^[0-9a-f]{64}$")
+BT_LISTENER = "de/audi/app/bluetooth/core/BluetoothDSIListener.class"
+# A21 r3 cluster map zoom (docs/REGION_PORTING.md): the stock class hooked in
+# the HMI add-on, its helper, and the wired Alt Screen library rebuilt from
+# each region's v0.4.2 tree plus the zoom worker.
+COMBI = "de/audi/tghu/navi/app/cluster/CombiBAPListener.class"
+# 0.6.12: NowPlaying evidence hooks (PatchCnSmi np-track/np-position/np-focus).
+NP_TRACK = "de/audi/app/terminalmode/hmi/CurrentPlayingTrackHandler.class"
+NP_FOCUS = "de/audi/app/terminalmode/combi/TerminalModeBapCombi$AudioStateListener.class"
+# 0.6.15: boot audio hand-back (PatchCnBootAudio).
+LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
+BOOT_AUDIO = "local/pcm4/CnBootAudio.class"
+ZOOM_HELPER = "local/pcm4/ClusterZoom.class"
+BRIDGE = "local/pcm4/ProjectionBridge.class"
+WIRED_LIB = "libpcm4-carplay.so"
+WIRED_LIB_PATH = "/mnt/app/root/pcm4-projection/libpcm4-carplay.so"
+ZOOM_STRINGS = (b"changeMapZoomLevel", b"zoomDirection", b"/tmp/pcm4-cluster-zoom", b"cluster-zoom-invert")
+
+REGION_KEYS = {
+    "region", "label", "train", "mu", "card_name", "feature", "base_card", "base_card_sha256",
+    "factory_btstack_sha256", "factory_si_sha256", "factory_libairplay_sha256", "stock_dio_sha256",
+    "wired_dio_sha256", "airplay_profile_sha256", "region_si_sha256", "si_layout", "si_handler_kick",
+    "region_btstack", "region_btstack_sha256", "aac", "si_state18_release", "boot_audio_handback", "touch_second_finger",
+    "iap2_align", "iap2_cfg", "iap2_cfg_stock_sha256", "iap2_driver_sha256", "hotspot_iface", "vdata_port",
+    "alt_screen_wireless", "markers", "wired_lib", "wired_lib_sha256", "wired_lib_base_sha256",
+    "wired_lib_known_sha256", "wired_runtime", "wired_runtime_sha256", "wired_runtime_base_sha256",
+    "wired_runtime_known_sha256",
+    "hmi_stage6_jar", "hmi_stage6_sha256", "hmi_stage7_jar", "hmi_stage7_sha256", "hmi_extra_class",
+    "hmi_known_addon_sha256", "identity_nvss_video_sha256", "identity_nvmedia_audio_sha256",
+    "identity_mm_ipod_sha256", "identity_iap2client_sha256", "identity_libutil_sha256", "identity_lsd_jxe_sha256",
+}
+SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
+                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher")
+               for suffix in ("", "_sha256")} | {"version"}
+# Release version of the wireless card (MAJOR.MINOR.PATCH; 0.5.0 = the former
+# A21 r6f). Written to region.conf and the card READMEs; release files are
+# named <card_name>-v<version>-sd.zip.
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Written to the card as pcm4-wireless/region.conf and read by runtime.sh,
+# boot.sh and collect-evidence.sh. No identifiers, only names and switches.
+RUNTIME_KEYS = ("region", "label", "train", "mu", "si_layout", "aac", "si_state18_release", "boot_audio_handback",
+                "touch_second_finger", "iap2_align", "alt_screen_wireless", "hotspot_iface", "vdata_port")
+SWITCHES = {
+    "aac": ("auto",),
+    "si_state18_release": ("on", "off"),
+    "boot_audio_handback": ("on", "off"),
+    "touch_second_finger": ("on", "off"),
+    "iap2_align": ("on", "off"),
+    "alt_screen_wireless": ("on", "off"),
+    "si_layout": ("mu0815", "mu1476"),
+}
+# On-card name -> source in this directory. Shared by every region.
+SCRIPTS = {
+    "boot.sh": "boot.sh",
+    "carplay.sh": "carplay.sh",
+    "carplay-child.sh": "carplay-child.sh",
+    "cn-crash-evidence.sh": "cn-crash-evidence.sh",
+    "cn-firewall.awk": "cn-firewall.awk",
+    "cn-firewall.rules": "cn-firewall.rules",
+    "cn-firewall.sh": "cn-firewall-saved.sh",
+    "collect-evidence.sh": "collect-evidence.sh",
+    "entry.sh": "entry.sh",
+    "identity-check.sh": "identity-check.sh",
+    "manage.sh": "manage.sh",
+    "promotion-check.sh": "promotion-check.sh",
+    "pcm4-bootcard.sh": "pcm4-bootcard.sh",
+    "qnx-tools.sh": "qnx-tools.sh",
+    "runtime.sh": "cn-runtime.sh",
+    "saved-profiles.sh": "saved-profiles.sh",
+    "saved-readback.sh": "promotion-check.sh",
+    "saved-pf/pcm4-carplay-pf.conf": "cn-firewall.rules",
+}
+ALIGN = "cn-iap2-align.sh"
+# 0.6.5 boot-time restore (pcm4-bootcard.sh, pcm4-restore.txt on the SD card):
+# the card-only restore files are installed under restore-kit/ so the restore
+# runs from files on the unit alone. Copies of this card's own files.
+BOOTCARD = "pcm4-bootcard.sh"
+RESTORE_KIT = "restore-kit/"
+RESTORE_KIT_WIRELESS = ("manage.sh", "carplay.sh", "factory.sha256", "saved-pf.sha256")
+RESTORE_KIT_WIRED = ("stage6/action.sh", "stage6/complete.sh", "stage6/known-variants.manifest",
+                     "stage7/full/manifest", "integration/install.sh", "integration/pcm4-verify", "pcm4tools.exe")
+# Feature markers: informational, except cn-hmi-callback (the HMI helpers'
+# enable switch), cn-media-receipt (manage.sh/runtime.sh session receipt),
+# cn-native-pf-order (cn-firewall.sh) and cn-pairing-retry (runtime.sh,
+# evidence). Texts are the CN A21 ones; the names are legacy.
+MARKERS = {
+    "cn-a20-touch-name-popup": b"A20: car name via terminalmode Bluetooth and in-place HMI files, no CarPlay popup for a known wireless phone, second finger from dio_manager, shell commands the unit has, ignition/AP timeline evidence.\n",
+    "cn-a20r5-live-wifi-stop": b"RFCOMM handover never stops a live Wi-Fi receiver\n",
+    "cn-a20r6-stale-gone-forget": b"A20 r6: stale device-gone dropped, PCM delete forgets the phone, gear/range values, stamped daemon log, Bluetooth and Wi-Fi evidence\n",
+    "cn-a21-name-eap-dashboard-motion": b"A21: car name updated at each identification, opt-in car data app channel over wireless CarPlay, web dashboard, CarPlay settings switches, calibrated vehicle motion on by default, Wi-Fi driver evidence\n",
+    "cn-aac-fallback": b"Voice-only wireless audio when the firmware has no AAC decoder; /info diagnostics.\n",
+    "cn-alt-reconnect": b"Wireless Alt Screen via the paired stream-111 bridge; SI and daemon share the phone policy for Bluetooth reconnect.\n",
+    "cn-drain-bound": b"Bound SI wireless drain and A9 evidence collection.\n",
+    "cn-hmi-callback": b"Enable the CN Bluetooth callback for the active wireless trial.\n",
+    "cn-boot-audio-handback": b"0.6.15: saved CarPlay audio left by a wireless session is handed back at boot and on the first CarPlay audio focus (MU0815 HMI add-on).\n",
+    "cn-hmi-evidence": b"Java 1.4 SMI hooks, WLAN CarPlay HMI transition fixes and a searchable payload directory.\n",
+    "cn-hmi-settle": b"Delay wireless ACTIVATE until the HMI has discovered the phone; SMI evidence.\n",
+    "cn-iap2-align": b"Car data (range, outside temperature, range warning, speed) to the iPhone over wired and wireless iAP2; wired config offers wireless CarPlay; wireless identity matches the wired one.\n",
+    "cn-media-receipt": b"Require verified live wireless media for permanent install.\n",
+    "cn-native-pf-order": b"Wait for the native CN network startup before querying live PF.\n",
+    "cn-nvmedia-aac": b"Wireless AAC media via libnvmedia_audio.so; 30 s HMI activation wait.\n",
+    "cn-pairing-retry": b"CN Bluetooth pairing retry trial.\n",
+    "cn-popup-state18": b"Stock new-device popup for wireless phones with refusals handed to SI; SI finishes a wireless cleanup whose stop notification was lost; a newly paired phone gets the CarPlay Bluetooth probe.\n",
+    "cn-stable-gps-touch": b"PCM4 teardown keeps the session alive until stock teardown returns; vehicle GPS layout check reads libutil; touch keeps stock ranges; slow boot-time Bluetooth probes.\n",
+    "cn-vehicle-data": b"Vehicle data services: PVD2 snapshot, pcm4-vdata (TCP 28510 on the CarPlay Wi-Fi and EAP local.pcm4.vdata on the cable), EXLAP probe, opt-in PAGCD/PAACD motion for CarPlay.\n",
+}
+REQUIRED_MARKERS = {"cn-hmi-callback", "cn-media-receipt"}
+MENU = "esd/Launcher-sda0.esd"
+WRAPPERS = "esd/scripts/pcm4-"
+REGION_DOCS = ("README.md", "README-INSTALL.md")
+
+# v0.6.1 GEM: one PCM4_CarPlay screen of one-press actions (carplay.sh) and an
+# Advanced screen. The card carries only the project trees and its two READMEs:
+# the M.I.B. toolkit of the base card (apps/, config/, mod/, its esd/ screens
+# and scripts) is not used by any project script and is left out.
+GEM_MAIN = (
+    ("pcm4-wireless-backup.sh", "backup", "Back up CarPlay recovery files"),
+    ("pcm4-carplay-install.sh", "carplay-install", "Install or upgrade CarPlay (wired + wireless)"),
+    ("pcm4-carplay-alt-only.sh", "carplay-alt-only", "Install Alt Screen only (wired CarPlay)"),
+    ("pcm4-carplay-restore.sh", "carplay-restore", "Restore stock"),
+)
+GEM_ADVANCED = (
+    ("pcm4-carplay-status.sh", "carplay-status", "Installed version and next step"),
+    # 0.6.9 cluster profile (the wired card's GEM entries; Stage6Settings key).
+    ("pcm4-stage6-cluster-profile-status.sh", "stage6-cluster-profile-status", "Cluster profile - status"),
+    ("pcm4-stage6-cluster-profile-standard.sh", "stage6-cluster-profile-standard", "Cluster profile - Standard 448 (default)"),
+    ("pcm4-stage6-cluster-profile-cayenne.sh", "stage6-cluster-profile-cayenne", "Cluster profile - Cayenne 958 (240x256)"),
+    ("pcm4-wireless-status.sh", "status", "Last action result"),
+    ("pcm4-wireless-collect.sh", "collect", "Collect logs"),
+    ("pcm4-wireless-firewall-restore.sh", "firewall-restore", "Restore factory firewall"),
+    ("pcm4-wireless-sd-check.sh", None, "Verify SD1 writes"),
+)
+REGION_CHECK = ("pcm4-region-check.sh", "check", "Check firmware profile")
+SCREEN = "PCM4_CarPlay"
+INTERLOCK = b"""    for path in "$prefix/mnt/app/root/pcm4-wireless" "$prefix/mnt/persist/pcm4-wireless" \\
+                "$run/pcm4-wireless/active" "$run/pcm4-wireless/runtime.pid"; do
+        [ ! -e "$path" ] && [ ! -L "$path" ] ||
+            fail 'Reset wireless and restart PCM before changing the wired installation.'
+    done
+"""
+ONE_PRESS = b"""    # v0.6.1: carplay.sh (PCM4_CARPLAY_ONE_PRESS) runs the wired step itself
+    # in its install, upgrade and restore order, once this boot's wireless
+    # runtime has stopped. Every other caller keeps the interlock.
+    if [ "${PCM4_CARPLAY_ONE_PRESS-}" != 1 ] || [ -e "$run/pcm4-wireless/runtime.pid" ]; then
+""" + b"".join(b"    " + line + b"\n" for line in INTERLOCK.splitlines()) + b"""    fi
+"""
+
+
+def gem_menu(version, title, region_check=False):
+    """The GEM screens (CRLF lines, as GEM reads them)."""
+    def item(script, label):
+        return f'script\r\n    value sys 1 0x0100 "{SD}/esd/scripts/{script}"\r\n    label "{label}"\r\n\r\n'
+    text = (f"# PCM4 CarPlay v{version} ({title}), written by package_region.py.\r\n"
+            f"screen {SCREEN} main\r\n\r\n"
+            f'keyValue\r\n    value String sys 0x00000000 0\r\n    label "CarPlay v{version} - {title}"\r\n'
+            "    poll 0\r\n\r\n")
+    text += "".join(item(script, label) for script, _, label in GEM_MAIN)
+    text += f"screen {SCREEN}_Advanced {SCREEN}\r\n\r\n"
+    text += "".join(item(script, label) for script, _, label in GEM_ADVANCED)
+    if region_check:
+        text += item(REGION_CHECK[0], REGION_CHECK[2])
+    return text.encode()
+
+
+def gem_wrapper(action):
+    if action is not None and action.startswith("stage6-"):
+        # A wired action (pcm4-tests/stage6/entry.sh), as the wired card's launchers.
+        return f"#!/bin/sh\n/bin/sh {SD}/pcm4-tests/stage6/entry.sh {action}\n".encode()
+    if action is None:
+        return f'#!/bin/sh\nexec /bin/sh "{SD}/pcm4-tests/sd-rw.sh"\n'.encode()
+    return f'#!/bin/sh\nexec /bin/sh "{SD}/pcm4-wireless/entry.sh" {action}\n'.encode()
+
+
+def gem_shell(files, version, title):
+    """Keep the project trees; write the v0.6.1 menu and its wrappers."""
+    for name in list(files):
+        if not name.startswith(("pcm4-tests/", "pcm4-wireless/")) and name not in REGION_DOCS:
+            del files[name]
+    files[MENU] = (gem_menu(version, title), DATA)
+    for script, action, _ in GEM_MAIN + GEM_ADVANCED:
+        files[f"esd/scripts/{script}"] = (gem_wrapper(action), EXEC)
+    name = "pcm4-tests/stage6/complete.sh"
+    body, mode = files[name]
+    if body.count(INTERLOCK) != 1 or b"PCM4_CARPLAY_ONE_PRESS" in body:
+        raise ValueError("The wired installer's wireless interlock has changed.")
+    body = body.replace(INTERLOCK, ONE_PRESS)
+    # 0.6.3: the full process list (pidin ar) holds the j9 command line (VIN,
+    # IMSI). Keep it in RAM for the check and delete it; drop old SD copies.
+    if body.count(PROCESS_LIST) != 1:
+        raise ValueError("The wired installer's process check has changed.")
+    files[name] = (body.replace(PROCESS_LIST, PROCESS_LIST_RAM), mode)
+PROCESS_LIST = b"""            pidin ar > "$state/complete-processes.txt" || fail 'Cannot establish process state'
+            while IFS= read -r line; do
+                case "$line" in *pcm4-projection-runtime*|*pcm4-supervisor*|*pcm4-render-test*|*'/pcm4-projection/supervisor.sh'*|*pattern-context.sh*) active=1;;esac
+            done < "$state/complete-processes.txt"
+"""
+PROCESS_LIST_RAM = b"""            rm -f "$state/complete-processes.txt"
+            list=/tmp/pcm4-complete-processes.$$
+            pidin ar > "$list" || { rm -f "$list"; fail 'Cannot establish process state'; }
+            while IFS= read -r line; do
+                case "$line" in *pcm4-projection-runtime*|*pcm4-supervisor*|*pcm4-render-test*|*'/pcm4-projection/supervisor.sh'*|*pattern-context.sh*) active=1;;esac
+            done < "$list"
+            rm -f "$list"
+"""
+EXEC = 0o100755 << 16
+DATA = 0o100644 << 16
+
+
+def load_conf(path, keys):
+    conf = {}
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or key not in keys or key in conf or not VALUE.match(value):
+            raise ValueError(f"{path.name}:{number}: bad line {line!r}")
+        conf[key] = value
+    missing = keys - set(conf)
+    if missing:
+        raise ValueError(f"{path.name}: missing {sorted(missing)}")
+    for key, value in conf.items():
+        if key.endswith("_sha256") and key not in ("hmi_known_addon_sha256", "wired_lib_known_sha256", "wired_runtime_known_sha256") and value and not SHA.match(value):
+            raise ValueError(f"{path.name}: {key} is not a sha256")
+        if key in SWITCHES and value not in SWITCHES[key]:
+            raise ValueError(f"{path.name}: {key}={value} (allowed {SWITCHES[key]})")
+    return conf
+
+
+def pinned(conf, key, sha_key=None):
+    sha_key = sha_key or key + "_sha256"
+    path = ROOT / conf[key]
+    data = path.read_bytes()
+    if digest(data) != conf[sha_key]:
+        raise ValueError(f"{conf[key]}: sha256 differs from {sha_key}.")
+    return data
+
+
+def region_config(name):
+    conf = load_conf(REGIONS / f"{name}.conf", REGION_KEYS)
+    if conf["region"] != name:
+        raise ValueError(f"{name}.conf names region {conf['region']}.")
+    if (conf["si_state18_release"] == "on") != (conf["si_layout"] == "mu0815"):
+        # libsi_adapter.so releases state 18 by cave header (MU0815 only).
+        raise ValueError("si_state18_release must be on exactly for the MU0815 SI layout.")
+    markers = conf["markers"].split(",")
+    unknown = set(markers) - set(MARKERS)
+    if unknown or not REQUIRED_MARKERS <= set(markers) or len(set(markers)) != len(markers):
+        raise ValueError(f"markers: unknown {sorted(unknown)} or missing {sorted(REQUIRED_MARKERS - set(markers))}")
+    if ("cn-iap2-align" in markers) != (conf["iap2_align"] == "on"):
+        raise ValueError("The cn-iap2-align marker must follow iap2_align.")
+    if ("cn-alt-reconnect" in markers) != (conf["alt_screen_wireless"] == "on"):
+        raise ValueError("The cn-alt-reconnect marker must follow alt_screen_wireless.")
+    # 0.6.15: the boot audio hand-back is built into the MU0815 HMI add-on only.
+    if ("cn-boot-audio-handback" in markers) != (conf["boot_audio_handback"] == "on"):
+        raise ValueError("The cn-boot-audio-handback marker must follow boot_audio_handback.")
+    if conf["boot_audio_handback"] == "on" and conf["si_layout"] != "mu0815":
+        raise ValueError("boot_audio_handback is for the MU0815 profile only.")
+    return conf
+
+
+def runtime_conf(conf, version):
+    lines = ["# Written by package_region.py; read by runtime.sh, boot.sh and collect-evidence.sh."]
+    lines += [f"version={version}"] + [f"{key}={conf[key]}" for key in RUNTIME_KEYS]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def shared_version(shared):
+    if not VERSION_RE.fullmatch(shared["version"]):
+        raise ValueError(f"shared.conf: version={shared['version']} is not MAJOR.MINOR.PATCH")
+    return shared["version"]
+
+
+def put(files, name, data, mode):
+    files[name] = (data, files[name][1] if name in files else mode)
+
+
+def package(region, output):
+    conf = region_config(region)
+    shared = load_conf(REGIONS / "shared.conf", SHARED_KEYS)
+    version = shared_version(shared)
+    base = ROOT / conf["base_card"]
+    if digest(base.read_bytes()) != conf["base_card_sha256"]:
+        raise ValueError(f"{base}: not the pinned region base card.")
+    files = checked_card(base)
+
+    expected = {
+        f"{conf['factory_btstack_sha256']}  eso/bin/apps/btstack",
+        f"{conf['factory_si_sha256']}  eso/bin/apps/smartphone_integrator",
+        f"{conf['factory_libairplay_sha256']}  eso/lib/libairplay.so",
+        f"{conf['stock_dio_sha256']}  eso/bin/apps/dio_manager  {conf['wired_dio_sha256']}",
+    }
+    if set(files[PREFIX + "factory.sha256"][0].decode().splitlines()) != expected:
+        raise ValueError(f"The base card is not a {region} card (factory.sha256).")
+    for name, key in (("wireless/smartphone_integrator", "region_si_sha256"),
+                      ("wireless/dio_manager", "stock_dio_sha256"),
+                      ("airplay210.profile", "airplay_profile_sha256")):
+        if digest(files[PREFIX + name][0]) != conf[key]:
+            raise ValueError(f"The base card's {name} is not {key}.")
+
+    # Shared and region-built binaries.
+    binaries = {
+        DAEMON: arm_elf(pinned(shared, "daemon"), "wireless-daemon", (
+            b"CP_CAR_NAME_FILE", b"CP_EAP_SOCKET", b"CP_LOCATION_MOTION")),
+        HOOK: arm_elf(pinned(shared, "hook"), "libcarplay_hook.so", (
+            b"nvmedia AAC-LC ready", b"two-finger touch: dio_manager touch report layout matches",
+            b"voice input: Opus limited to the stock voice rate")),
+        PREFIX + "wireless/libsi_adapter.so": arm_elf(pinned(shared, "si_adapter"), "libsi_adapter.so", (
+            b"[si-settle] device=", b"receiver exited before SI cleanup began; releasing state 18 now")),
+        PREFIX + "pcm4-vdata": arm_elf(pinned(shared, "vdata"), "pcm4-vdata", ()),
+        PREFIX + "pcm4-iap2-vehicle": arm_elf(pinned(shared, "iap2_vehicle"), "pcm4-iap2-vehicle", ()),
+        PREFIX + "pcm4-exlap-probe": arm_elf(pinned(shared, "exlap_probe"), "pcm4-exlap-probe", ()),
+        PREFIX + "wireless/btstack": arm_elf(pinned(conf, "region_btstack"), "btstack", ()),
+    }
+    if conf["iap2_align"] == "on":
+        # r5 wired turn-by-turn: one build for every region, profiles by exact sha256.
+        binaries[PREFIX + "libpcm4-iap2-rgd.so"] = arm_elf(pinned(shared, "iap2_rgd"), "libpcm4-iap2-rgd.so", (
+            b"ipod-drvr-iap2.so", b"mm-ipod.stock", b"RouteGuidanceDisplayComponent",
+            conf["iap2_driver_sha256"].encode(), conf["identity_mm_ipod_sha256"].encode()))
+        binaries[PREFIX + "pcm4-mm-ipod"] = arm_elf(pinned(shared, "mm_ipod_launcher"), "pcm4-mm-ipod", (
+            b"--pcm4-check", b"/mnt/app/armle/usr/sbin/mm-ipod", b"libpcm4-iap2-rgd.so",
+            conf["identity_mm_ipod_sha256"].encode()))
+    alt = PREFIX + "libpcm4-carplay.so"
+    if conf["alt_screen_wireless"] == "on":
+        # One build for every region: it must carry the profile row of each.
+        binaries[alt] = arm_elf(pinned(shared, "alt_screen_lib"), "libpcm4-carplay.so", (
+            b"CN K0816 / MU0815", b"US K5186_1 / MU1476",
+            conf["factory_libairplay_sha256"].encode()) + ZOOM_STRINGS)
+    elif alt in files:
+        raise ValueError("The base card already carries the wireless Alt Screen library.")
+    for name, data in binaries.items():
+        put(files, name, data, EXEC)
+
+    # Shared scripts (legacy names kept on the card).
+    scripts = dict(SCRIPTS)
+    if conf["iap2_align"] == "on":
+        scripts[ALIGN] = ALIGN
+    # entry.sh, manage.sh and promotion-check.sh run from the card only; the
+    # rest is installed and listed in payload.sha256 (recomputed below).
+    for name, source in scripts.items():
+        body = (HERE / source).read_bytes()
+        if name.endswith(".sh"):
+            shell_gate(source, body)
+        put(files, PREFIX + name, body, DATA if name.endswith((".rules", ".conf", ".awk")) else EXEC)
+    if conf["iap2_align"] == "off" and PREFIX + ALIGN in files:
+        raise ValueError("The base card already carries the iAP2 overlay.")
+    rules = files[PREFIX + "cn-firewall.rules"][0]
+    if f"{conf['vdata_port']} }}".encode() not in rules or f"on {conf['hotspot_iface']} ".encode() not in rules:
+        raise ValueError("cn-firewall.rules does not open vdata_port on hotspot_iface.")
+    manifest, mode = files[PREFIX + "saved-pf.sha256"]
+    lines = manifest.decode().splitlines()
+    if sum(line.endswith("  saved-pf/pcm4-carplay-pf.conf") for line in lines) != 1:
+        raise ValueError("saved-pf.sha256 does not list the saved CarPlay rules once.")
+    # Every row from the card's own bytes: the rules and saved-profiles.sh
+    # (upgrade actions, v0.6.1) are written by this script.
+    lines = [f"{digest(files[PREFIX + line.split('  ', 1)[1]][0])}  {line.split('  ', 1)[1]}" for line in lines]
+    files[PREFIX + "saved-pf.sha256"] = (("\n".join(lines) + "\n").encode(), mode)
+
+    evidence = files[PREFIX + "collect-evidence.sh"][0]
+    if (b"pidin ar" in evidence or re.search(rb"(cat|cp|od|tail|head|awk|sed|grep)[^\n|;]*vdata\.key", evidence)
+            or re.search(rb"(cat|cp|od|tail|head|sed|grep)[^\n|;]*uaputl\.cfg", evidence)
+            or b"sys_cfg_scan_channels" in evidence or b"wifi-driver.txt" not in evidence):
+        raise ValueError("collect-evidence.sh would copy secrets or lost the Wi-Fi driver section.")
+
+    markers = conf["markers"].split(",")
+    for name in markers:
+        put(files, PREFIX + name, MARKERS[name], DATA)
+    put(files, PREFIX + "region.conf", runtime_conf(conf, version), DATA)
+    feature_text = (f"Region build ({conf['label']} {conf['mu']}), wireless CarPlay v{version}: shared stack "
+                    f"from package_region.py (formerly A21); "
+                    f"state-18 release {conf['si_state18_release']}, iAP2 overlay {conf['iap2_align']}, "
+                    f"wireless Alt Screen {conf['alt_screen_wireless']}; A21 r3 cluster map zoom "
+                    f"(wired and wireless Alt Screen, CarPlay settings switch); A21 r4 shared wired library "
+                    f"and wireless cluster turn-by-turn (CarPlay settings switch); r5 wired cluster turn-by-turn "
+                    f"(mm-ipod launcher and route guidance preload, same switch); r6 stalled-cluster nudge, "
+                    f"GPS offered on Bluetooth too, phone SETUP trace.\n").encode()
+    put(files, PREFIX + conf["feature"], feature_text, DATA)
+    for name, (body, _) in sorted(files.items()):
+        if name.startswith(PREFIX) and name.endswith(".sh") and not name.startswith(PREFIX + RESTORE_KIT + "pcm4-tests/"):
+            shell_gate(name, body)
+    update_payload_manifest(files, tuple(n[len(PREFIX):] for n in binaries) + (BOOTCARD,)
+                            + ((ALIGN,) if conf["iap2_align"] == "on" else ())
+                            + tuple(markers) + ("region.conf", conf["feature"]))
+
+    # HMI add-on.
+    registry, rmode = files[REGISTRY]
+    for known in filter(None, conf["hmi_known_addon_sha256"].split(",")):
+        if not SHA.match(known):
+            raise ValueError(f"hmi_known_addon_sha256: {known!r}")
+        line = f"/mnt/app/eso/hmi/lsd/jars/{ADDON}|{known}\n".encode()
+        if line not in registry:
+            registry += line
+    files[REGISTRY] = (registry, rmode)
+    record = json.loads(files[RECORD][0])
+    extra = set(filter(None, conf["hmi_extra_class"].split(",")))
+    for stage in ("stage6", "stage7"):
+        jar_path = ROOT / conf[f"hmi_{stage}_jar"]
+        pinned(conf, f"hmi_{stage}_jar", f"hmi_{stage}_sha256")
+        check_jar(jar_path, stage)
+        with ZipFile(BytesIO(jar_path.read_bytes())) as built:
+            local = {name for name in built.namelist() if name.startswith("local/pcm4/")}
+            helpers = helpers_for(files, stage, jar_path, extra) | local
+            if BT_LISTENER in built.namelist():
+                helpers.add(BT_LISTENER)
+        check_zoom_jar(jar_path, stage)
+        check_tbt_jar(jar_path, stage)
+        # 0.6.15: the boot audio hand-back (MU0815 add-on only) also replaces LastmodeHandler.
+        with ZipFile(BytesIO(jar_path.read_bytes())) as built:
+            boot = {LASTMODE, BOOT_AUDIO} & set(built.namelist())
+        if (conf["boot_audio_handback"] == "on") != (len(boot) == 2) or len(boot) == 1:
+            raise ValueError(f"The {stage} add-on and boot_audio_handback disagree: {sorted(boot)}")
+        hooked = {SERVICE_MANAGER, BTDSI, BUSY, COMBI, NP_TRACK, NP_FOCUS} | ({LASTMODE} if boot else set())
+        jar_digest, manifest_digest = replace_callback(files, stage, jar_path, hooked, helpers)
+        record[f"{stage}_jar_sha256"] = jar_digest
+        record[f"{stage}_manifest_sha256"] = manifest_digest
+    replace_wired_lib(files, conf, record)
+    replace_wired_lsd(files, record)
+    replace_wired_runtime(files, conf, record)
+    add_cluster_routes(files)
+    files[RECORD] = ((json.dumps(record, indent=2) + "\n").encode(), files[RECORD][1])
+
+    gem_shell(files, version, f"{conf['label']} {conf['train']} / {conf['mu']}")
+
+    # Firmware identity of this profile: boot.sh checks it at every boot, the
+    # universal card's pcm4-select/select.sh at every action.
+    put(files, PREFIX + "identity.manifest", identity_manifest(files, conf), DATA)
+    # After the HMI and wired library steps: the kit copies their manifests.
+    kit = restore_kit(files)
+    update_payload_manifest(files, ("identity.manifest", "identity-check.sh") + kit)
+    gate_wireless_release({name: data for name, (data, _) in files.items()}, SD)
+
+    rmode = files["README.md"][1]
+    files["README-INSTALL.md"] = (CARD_INSTALL.replace("{version}", version).encode(), rmode)
+    files["README.md"] = (CARD_README.format(version=version, label=conf["label"], train=conf["train"],
+                                             mu=conf["mu"]).encode() + f"""
+## {conf['label']} {conf['mu']}: what v{version} carries (package_region.py)
+
+Built from shared parts and the {conf['region']} region config
+(docs/REGION_PORTING.md).
+
+- SI state-18 release (A17/A20r5): {conf['si_state18_release']}
+- Two-finger touch from dio_manager (A20): {conf['touch_second_finger']}
+- Wired iAP2 overlay, car data and car name (A18-A21): {conf['iap2_align']}
+- Wireless Alt Screen (A15): {conf['alt_screen_wireless']}
+- Cluster map zoom (A21 r3): on while CarPlay shows on the cluster map page,
+  wired and wireless. Right roller press, map menu, untick Auto zoom,
+  "Man. zoom", press, turn. Switch: CarPlay settings, "Map zoom".
+- Cluster turn-by-turn (A21 r4, wired from r5): while the iPhone Maps route
+  is active, its next maneuvers, distances, lanes and time to destination
+  show on the cluster's navigation page; the PCM's own guidance is held back
+  and comes back at route end or disconnect. Switch: CarPlay settings,
+  "Turn guidance". Log: /tmp/pcm4-rgd.log (numbers only).
+  Wired (r5): stock mm-ipod is started through /mnt/app/root/pcm4-wireless/
+  pcm4-mm-ipod (a per-boot link, gone after a restart) with a preload that
+  adds the route guidance component to the iPhone identification. Unknown
+  firmware, the switch off or a rejected identification: stock mm-ipod.
+  Logs: /ramdisk/var/run/pcm4-iap2/rgd.log, rgd.state, launcher.log.
+- Wired Alt Screen library (A21 r4): the same shared libpcm4-carplay.so as
+  wireless (offsets per libairplay sha256, unchanged from v0.4.2).
+- Cluster nudge (r6): when the cluster stream stays idle after the iPhone
+  accepted the cluster view (black Alt Screen until a reconnect, A21r2), the
+  receiver asks the iPhone again: first the same view request, then stop and
+  show. At most twice per session. Trace: cluster-nudge.
+- GPS on Bluetooth (r6): location, speed and motion are offered on the
+  Bluetooth iAP2 link too, for iPhones that never open the Wi-Fi iAP2
+  channel. Log: "[iap2] location start link=rfcomm|tunnel". The wireless hook
+  logs what the iPhone asks for at setup ("phone SETUP:", no identifiers).
+- Wireless AAC: {conf['aac']} (Cinemo if the firmware has it, else libnvmedia_audio.so)
+- Car name: the PCM Bluetooth name as set; the factory name ("PORSCHE BT 1234")
+  gets the model family ("PORSCHE BT 1234 - Macan"); fallback "Porsche PCM <id>"
+  (+ family). Same rule as CN A21 r2.
+""".encode(), rmode)
+    if output is not None:
+        write_card(files, output)
+    return files, conf
+
+
+def restore_kit(files):
+    """Copies of the card's restore files under pcm4-wireless/restore-kit/."""
+    names = []
+    for name in RESTORE_KIT_WIRELESS:
+        names.append(RESTORE_KIT + name)
+        put(files, PREFIX + names[-1], files[PREFIX + name][0], DATA if name.endswith(".sha256") else EXEC)
+    for name in RESTORE_KIT_WIRED:
+        source = f"pcm4-tests/{name}"
+        names.append(f"{RESTORE_KIT}pcm4-tests/{name}")
+        put(files, PREFIX + names[-1], files[source][0],
+            DATA if name.endswith(("manifest",)) else EXEC)
+    return tuple(names)
+
+
+def check_zoom_jar(jar_path, stage):
+    """The A21 r3 add-on: hooked CombiBAPListener, ClusterZoom, the bridge accessor, the switch."""
+    with ZipFile(BytesIO(jar_path.read_bytes())) as built:
+        names = set(built.namelist())
+        if not {COMBI, ZOOM_HELPER, BRIDGE} <= names:
+            raise ValueError(f"{jar_path}: the cluster map zoom classes are missing.")
+        combi, helper, bridge = built.read(COMBI), built.read(ZOOM_HELPER), built.read(BRIDGE)
+        if combi[7] != 48 or b"local/pcm4/ClusterZoom" not in combi or helper[7] != 48:
+            raise ValueError(f"{jar_path}: CombiBAPListener is not hooked for cluster map zoom.")
+        for marker in (b"/tmp/pcm4-cluster-zoom", b"/tmp/pcm4-cluster-zoom.log", b"/tmp/pcm4-flags-state", b"PCM4ZOOM1"):
+            if marker not in helper:
+                raise ValueError(f"{jar_path}: ClusterZoom lacks {marker.decode()!r}.")
+        if b"pcm4ClusterOwned" not in bridge or b"pcm4ClusterOwned" not in helper:
+            raise ValueError(f"{jar_path}: ProjectionBridge lacks pcm4ClusterOwned().")
+        if stage == "stage7":
+            page = b"".join(built.read(n) for n in names if n.startswith("local/pcm4/Stage7Page"))
+            if b"Map zoom" not in page:  # 0.6.7 short label
+                raise ValueError(f"{jar_path}: Stage7Page lacks the Cluster map zoom switch.")
+
+
+TBT_CLASSES = tuple(f"local/pcm4/{n}.class" for n in (
+    "ClusterTbt", "ClusterTbt$Reader", "ClusterTbt$StockUnits", "TbtGate", "TbtRoute", "TbtMapper", "TbtOutput"))
+
+
+def check_tbt_jar(jar_path, stage):
+    """The A21 r4 add-on: setCombiService wraps the BAP service in ClusterTbt, the reader, the switch."""
+    with ZipFile(BytesIO(jar_path.read_bytes())) as built:
+        names = set(built.namelist())
+        if not set(TBT_CLASSES) <= names:
+            raise ValueError(f"{jar_path}: the cluster turn-by-turn classes are missing.")
+        combi = built.read(COMBI)
+        if b"local/pcm4/ClusterTbt" not in combi or any(built.read(n)[7] != 48 for n in TBT_CLASSES):
+            raise ValueError(f"{jar_path}: CombiBAPListener is not hooked for cluster turn-by-turn.")
+        tbt = b"".join(built.read(n) for n in TBT_CLASSES)
+        for marker in (b"/tmp/pcm4-rgd.log", b"/tmp/pcm4-flags-state", b"127.0.0.1", b"PCM4RGDLOG1", b"@routeguidance"):
+            if marker not in tbt:
+                raise ValueError(f"{jar_path}: ClusterTbt lacks {marker.decode()!r}.")
+        if stage == "stage7":
+            page = b"".join(built.read(n) for n in names if n.startswith("local/pcm4/Stage7Page"))
+            if b"Turn guidance" not in page:  # 0.6.7 short label
+                raise ValueError(f"{jar_path}: Stage7Page lacks the Turn-by-turn in cluster switch.")
+
+
+def replace_wired_lib(files, conf, record):
+    """A21 r4: the wired Alt Screen library (stage6 and stage7 full payloads)
+    is the shared libpcm4-carplay.so, the same binary as alt_screen_lib. The
+    v0.4.2 library and the r3 wired builds (wired_lib_known_sha256) stay known
+    variants, so an installed one is a known upgrade."""
+    alt = files.get(PREFIX + "libpcm4-carplay.so")
+    if alt is None or conf["wired_lib_sha256"] != digest(alt[0]):
+        raise ValueError("wired_lib must be the shared alt_screen_lib (A21 r4).")
+    new = arm_elf(pinned(conf, "wired_lib"), "wired libpcm4-carplay.so",
+                  (conf["factory_libairplay_sha256"].encode(), b"CARPLAY_DIO_OWNER_MODE",
+                   b"CN K0816 / MU0815", b"US K5186_1 / MU1476") + ZOOM_STRINGS)
+    old_digest, new_digest = conf["wired_lib_base_sha256"], digest(new)
+    for stage in ("stage6", "stage7"):
+        path = f"pcm4-tests/{stage}/full/"
+        old, mode = files[path + WIRED_LIB]
+        if digest(old) != old_digest:
+            raise ValueError(f"The {stage} wired library is not wired_lib_base_sha256.")
+        files[path + WIRED_LIB] = (new, mode)
+        manifest, mmode = files[path + "manifest"]
+        row = f"{WIRED_LIB}|{WIRED_LIB_PATH}|755|{old_digest}|NEW".encode()
+        if manifest.decode().splitlines().count(row.decode()) != 1:
+            raise ValueError(f"The {stage} manifest lacks the wired library row.")
+        files[path + "manifest"] = (manifest.replace(row, row.replace(old_digest.encode(), new_digest.encode())), mmode)
+        sums, smode = files[path + "SHA256SUMS"]
+        line = f"{old_digest}  {WIRED_LIB}".encode()
+        if sums.count(line) != 1 or sums.count(old_digest.encode()) != 1:
+            raise ValueError(f"The {stage} SHA256SUMS lacks the wired library once.")
+        files[path + "SHA256SUMS"] = (sums.replace(line, f"{new_digest}  {WIRED_LIB}".encode()), smode)
+        record[f"{stage}_manifest_sha256"] = digest(files[path + "manifest"][0])
+    registry, rmode = files[REGISTRY]
+    lines = registry.decode().splitlines()
+    if f"{WIRED_LIB_PATH}|{old_digest}" not in lines:
+        raise ValueError("The wired installer does not know the v0.4.2 wired library.")
+    known = [k for k in conf["wired_lib_known_sha256"].split(",") if k]
+    for value in known:
+        if not SHA.match(value):
+            raise ValueError(f"wired_lib_known_sha256: {value!r}")
+    for value in known + [new_digest]:
+        if f"{WIRED_LIB_PATH}|{value}" not in lines:
+            registry += f"{WIRED_LIB_PATH}|{value}\n".encode()
+            lines.append(f"{WIRED_LIB_PATH}|{value}")
+    files[REGISTRY] = (registry, rmode)
+    if record.get("native_hook_sha256") == old_digest:
+        record["native_hook_sha256"] = new_digest
+
+
+WIRED_RUNTIME = "pcm4-projection-runtime"
+
+
+def replace_wired_runtime(files, conf, record):
+    """0.6.9 cluster profile: the region's wired v0.4.3 renderer (its v0.4.2
+    source plus native/pcm4_cluster_display.h: standard unchanged, cayenne
+    240x256 at 0,0). The v0.4.2 renderer stays a known variant."""
+    new = arm_elf(pinned(conf, "wired_runtime"), "pcm4-projection-runtime",
+                  (b"/tmp/pcm4-cluster-profile", b"runtime-cluster-profile-changed"))
+    old_digest, new_digest = conf["wired_runtime_base_sha256"], digest(new)
+    target = None
+    for stage in ("stage6", "stage7"):
+        path = f"pcm4-tests/{stage}/full/"
+        old, mode = files[path + WIRED_RUNTIME]
+        if digest(old) != old_digest:
+            raise ValueError(f"The {stage} wired renderer is not wired_runtime_base_sha256.")
+        files[path + WIRED_RUNTIME] = (new, mode)
+        manifest, mmode = files[path + "manifest"]
+        rows = manifest.decode().splitlines()
+        hits = [i for i, row in enumerate(rows) if row.startswith(f"{WIRED_RUNTIME}|") and f"|{old_digest}|" in row]
+        if len(hits) != 1:
+            raise ValueError(f"The {stage} manifest lacks the wired renderer row.")
+        target = rows[hits[0]].split("|")[1]
+        rows[hits[0]] = rows[hits[0]].replace(f"|{old_digest}|", f"|{new_digest}|")
+        files[path + "manifest"] = (("\n".join(rows) + "\n").encode(), mmode)
+        sums, smode = files[path + "SHA256SUMS"]
+        line = f"{old_digest}  {WIRED_RUNTIME}".encode()
+        if sums.count(line) != 1 or sums.count(old_digest.encode()) != 1:
+            raise ValueError(f"The {stage} SHA256SUMS lacks the wired renderer once.")
+        files[path + "SHA256SUMS"] = (sums.replace(line, f"{new_digest}  {WIRED_RUNTIME}".encode()), smode)
+        record[f"{stage}_manifest_sha256"] = digest(files[path + "manifest"][0])
+    registry, rmode = files[REGISTRY]
+    lines = registry.decode().splitlines()
+    if f"{target}|{old_digest}" not in lines:
+        raise ValueError("The wired installer does not know the v0.4.2 wired renderer.")
+    known = [k for k in conf["wired_runtime_known_sha256"].split(",") if k]
+    for value in known:
+        if not SHA.match(value):
+            raise ValueError(f"wired_runtime_known_sha256: {value!r}")
+    for value in known + [new_digest]:
+        if f"{target}|{value}" not in lines:
+            registry += f"{target}|{value}\n".encode()
+            lines.append(f"{target}|{value}")
+    files[REGISTRY] = (registry, rmode)
+
+
+# 0.6.9: the wired card's cluster profile routes (wired v0.4.3+ action.sh).
+CLUSTER_ROUTES = b"""  stage6-cluster-profile-status)
+    echo 'Cluster profile (CAR > CarPlay settings > Cluster display, or GEM).'
+    echo 'Saved profile, as published by the PCM settings service:'
+    if [ -f "$prefix/tmp/pcm4-cluster-profile" ];then cat "$prefix/tmp/pcm4-cluster-profile";else echo 'Not published yet: Standard 448 (default) is used';fi
+    echo 'Last advertised profile (diagnostic record):'
+    if [ -f "$prefix/tmp/pcm4-cluster-profile-active" ];then cat "$prefix/tmp/pcm4-cluster-profile-active";else echo 'No CarPlay connection since PCM start';fi
+    echo 'Standard 448: the full 448 x 448 cluster map, for every car except the one below.'
+    echo 'Cayenne 958 (240x256): only for a Cayenne 958.2 retrofit whose cluster shows'
+    echo 'the stock map in its top-left 240 x 257 corner. Experimental; not vehicle-tested.'
+    echo 'A change applies at the next CarPlay connection.' ;;
+  stage6-cluster-profile-standard|stage6-cluster-profile-cayenne)
+    verify_current;request setting "${1#stage6-}"
+    echo 'Saved through database service. Disconnect and reconnect CarPlay, or restart PCM, to apply.' ;;
+"""
+CLUSTER_ANCHOR = b"  stage6-db-status) verify_current;request status '' ;;\n"
+
+
+def add_cluster_routes(files):
+    name = "pcm4-tests/stage6/action.sh"
+    body, mode = files[name]
+    if b"stage6-cluster-profile-" in body or body.count(CLUSTER_ANCHOR) != 1:
+        raise ValueError("The wired action.sh is not the v0.4.2 one (cluster routes).")
+    files[name] = (body.replace(CLUSTER_ANCHOR, CLUSTER_ROUTES + CLUSTER_ANCHOR), mode)
+
+
+WIRED_LSD = "lsd.sh"
+WIRED_LSD_PATH = "/mnt/app/eso/hmi/lsd/lsd.sh"
+# The v0.4.2 wired lsd.sh (stock plus the pcm4-projection VMOPTIONS lines).
+WIRED_LSD_BASE = "13c236064a97410156fa0b2a90e4afcd66f08c72a9914f57b56799f26ca87261"
+WATCHER_DIR = "/mnt/app/root/pcm4-bootcard"
+LSD_WATCHER = f"""
+# PCM4 (v0.6.7): the boot-time SD card check of wired CarPlay / Alt Screen
+# (pcm4-log.txt, pcm4-restore.txt), installed by carplay.sh. Once per boot:
+# the RAM gate is shared with the wireless boot.sh, so only one copy runs.
+# Detached, low priority, after the HMI is started; nothing here waits for it.
+if [ -f {WATCHER_DIR}/pcm4-bootcard.sh ] && [ -d /ramdisk/var/run ] && mkdir /ramdisk/var/run/pcm4-bootcard 2>/dev/null; then
+	if command -v nice >/dev/null 2>&1; then
+		( nice -n 10 sh {WATCHER_DIR}/pcm4-bootcard.sh </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+	else
+		( sh {WATCHER_DIR}/pcm4-bootcard.sh </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+	fi
+fi
+""".encode()
+
+
+def replace_wired_lsd(files, record):
+    """v0.6.7: the wired lsd.sh (stage6 and stage7 full payloads) also starts
+    the installed boot-time SD card check, after the j9 start. The v0.4.2
+    wired lsd.sh stays a known variant, so an installed one is an upgrade."""
+    new = None
+    for stage in ("stage6", "stage7"):
+        path = f"pcm4-tests/{stage}/full/"
+        old, mode = files[path + WIRED_LSD]
+        if digest(old) != WIRED_LSD_BASE:
+            raise ValueError(f"The {stage} wired lsd.sh is not the v0.4.2 one.")
+        if not old.endswith(b"\nfi\n") or b"pcm4-bootcard" in old:
+            raise ValueError(f"The {stage} wired lsd.sh does not end with the j9 start.")
+        new = old + LSD_WATCHER
+        new_digest = digest(new)
+        files[path + WIRED_LSD] = (new, mode)
+        manifest, mmode = files[path + "manifest"]
+        rows = manifest.decode().splitlines()
+        hits = [i for i, row in enumerate(rows) if row.startswith(f"{WIRED_LSD}|{WIRED_LSD_PATH}|755|{WIRED_LSD_BASE}|")]
+        if len(hits) != 1:
+            raise ValueError(f"The {stage} manifest lacks the wired lsd.sh row.")
+        rows[hits[0]] = rows[hits[0]].replace(f"|{WIRED_LSD_BASE}|", f"|{new_digest}|")
+        files[path + "manifest"] = (("\n".join(rows) + "\n").encode(), mmode)
+        sums, smode = files[path + "SHA256SUMS"]
+        line = f"{WIRED_LSD_BASE}  {WIRED_LSD}".encode()
+        if sums.count(line) != 1 or sums.count(WIRED_LSD_BASE.encode()) != 1:
+            raise ValueError(f"The {stage} SHA256SUMS lacks the wired lsd.sh once.")
+        files[path + "SHA256SUMS"] = (sums.replace(line, f"{new_digest}  {WIRED_LSD}".encode()), smode)
+        record[f"{stage}_manifest_sha256"] = digest(files[path + "manifest"][0])
+    registry, rmode = files[REGISTRY]
+    lines = registry.decode().splitlines()
+    if f"{WIRED_LSD_PATH}|{WIRED_LSD_BASE}" not in lines:
+        raise ValueError("The wired installer does not know the v0.4.2 wired lsd.sh.")
+    if f"{WIRED_LSD_PATH}|{new_digest}" not in lines:
+        registry += f"{WIRED_LSD_PATH}|{new_digest}\n".encode()
+    files[REGISTRY] = (registry, rmode)
+
+
+# Unit files the stack depends on, with the conf key of their stock sha256.
+# Every one is "need": it must exist and match. See docs/REGION_PORTING.md.
+# r6b: /etc/mm/iap2.cfg is not a row. It is a config on writable flash that
+# can differ per car on the same firmware (the CN test car's does), it never
+# told CN from US, and cn-iap2-align.sh only ever overlays it in RAM from
+# whatever stock copy the car has ([accessory] required, rejection falls back
+# to stock). iap2_cfg_stock_sha256 stays the build-time test reference.
+IDENTITY_FIXED = (
+    ("need", "/mnt/app/eso/lib/libairplay.so", "factory_libairplay_sha256"),
+    ("need", "/mnt/app/armle/lib/libnvss_video.so", "identity_nvss_video_sha256"),
+    ("need", "/mnt/app/root/lib-target/libnvmedia_audio.so", "identity_nvmedia_audio_sha256"),
+    ("need", "/eso/lib/libutil.so", "identity_libutil_sha256"),
+    # r6d: "ipod" follows the r5 per-boot launcher link to the RAM stock copy.
+    ("ipod", "/mnt/app/armle/usr/sbin/mm-ipod", "identity_mm_ipod_sha256"),
+    ("need", "/mnt/app/armle/lib/dll/ipod-drvr-iap2.so", "iap2_driver_sha256"),
+    ("need", "/mnt/app/armle/usr/lib/libiap2client.so.1", "identity_iap2client_sha256"),
+    ("hmi", "/ifs/lsd.jxe", "identity_lsd_jxe_sha256"),
+)
+PF_PROFILES = ("pf.conf", "pf.ecm0.conf", "pf.mlan0.conf", "pf.ppp0.conf")
+
+
+def identity_manifest(files, conf):
+    """identity.manifest rows: KIND PATH SHA256[,SHA256...] (identity-check.sh)."""
+    def sha_of(name):
+        return digest(files[PREFIX + name][0])
+
+    rows = [(kind, path, [conf[key]]) for kind, path, key in IDENTITY_FIXED]
+    if conf["iap2_cfg"] != "/etc/mm/iap2.cfg":
+        raise ValueError("iap2_cfg: identity.manifest expects /etc/mm/iap2.cfg.")
+    # Services replaced by the installed dispatchers; the factory copies they
+    # keep in pcm4-wireless/wired/ must be the factory ones.
+    rows.append(("need", "/mnt/app/eso/bin/apps/btstack", [conf["factory_btstack_sha256"], sha_of("dispatch/btstack")]))
+    rows.append(("need", "/mnt/app/eso/bin/apps/smartphone_integrator",
+                 [conf["factory_si_sha256"], sha_of("dispatch/smartphone_integrator")]))
+    rows.append(("opt", "/mnt/app/root/pcm4-wireless/wired/btstack", [conf["factory_btstack_sha256"]]))
+    rows.append(("opt", "/mnt/app/root/pcm4-wireless/wired/smartphone_integrator", [conf["factory_si_sha256"]]))
+    # PF profiles: factory, or the saved-firewall profiles of this card.
+    for name in PF_PROFILES:
+        rows.append(("need", f"/mnt/system/etc/{name}",
+                     [sha_of(f"saved-pf/stock/{name}"), sha_of(f"saved-pf/modified/{name}")]))
+    # Wired files: stock (where the firmware has one) plus every variant the
+    # wired installer knows and this card's own builds.
+    variants = {}
+    for line in files[REGISTRY][0].decode().splitlines():
+        path, _, value = line.partition("|")
+        if line and SHA.match(value):
+            variants.setdefault(path, []).append(value)
+    for stage in ("stage6", "stage7"):
+        for line in files[f"pcm4-tests/{stage}/full/manifest"][0].decode().splitlines():
+            fields = line.split("|")
+            if len(fields) != 5:
+                raise ValueError(f"{stage}/full/manifest: bad row {line!r}")
+            _, path, _, new, old = fields
+            for value in (new, old):
+                if SHA.match(value):
+                    variants.setdefault(path, []).append(value)
+    if conf["stock_dio_sha256"] not in variants.get("/mnt/app/eso/bin/apps/dio_manager", ()) or \
+            conf["wired_dio_sha256"] not in variants["/mnt/app/eso/bin/apps/dio_manager"]:
+        raise ValueError("The wired installer does not know the stock and wired dio_manager.")
+    for path in sorted(variants):
+        if not path.startswith("/mnt/app/") or ".." in path:
+            raise ValueError(f"known variant path {path!r}")
+        kind = "need" if path in ("/mnt/app/eso/bin/apps/dio_manager", "/mnt/app/eso/hmi/lsd/lsd.sh") else "opt"
+        if kind == "opt" and not path.startswith(("/mnt/app/root/pcm4-projection/", "/mnt/app/eso/hmi/lsd/jars/")):
+            raise ValueError(f"unexpected wired path {path!r}")
+        rows.append((kind, path, variants[path]))
+    seen = set()
+    lines = ["# Firmware identity of this profile (package_region.py). A unit matches only",
+             "# if every row holds; see identity-check.sh and docs/REGION_PORTING.md."]
+    for kind, path, values in rows:
+        values = sorted(set(values))
+        if path in seen or not values or not all(SHA.match(v) for v in values):
+            raise ValueError(f"identity row {path!r}")
+        seen.add(path)
+        lines.append(f"{kind} {path} {','.join(values)}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+# P1502 (CN, MU1502) runs the US stack; its identity rows (factory btstack and
+# SI, stock dio_manager, libutil, lsd.jxe) tell it from MU1476. ER (MU1394)
+# differs from all three in libairplay, NvSS, NvMedia, SI, btstack, dio_manager,
+# libutil, lsd.jxe and the PF profiles.
+UNIVERSAL = ("cn-k0816-mu0815", "us-mu1476", "cn-p1502-mu1502", "er-k5126-mu1394")
+SELECT = "pcm4-select/"
+SELECT_SCRIPTS = {"select.sh": "region-select.sh", "identity-check.sh": "identity-check.sh"}
+
+
+def universal_wrapper(name, body):
+    """Route a region GEM wrapper through pcm4-select/select.sh."""
+    lines = body.decode().splitlines()
+    last = lines[-1]
+    wired = re.fullmatch(r'/bin/sh /net/mmx/fs/sda0/pcm4-tests/stage6/entry\.sh ((?:stage6|stage7)-[a-z0-9-]+)', last)
+    wireless = re.fullmatch(r'exec /bin/sh "/net/mmx/fs/sda0/pcm4-wireless/entry\.sh" '
+                            r'(backup|test|install|status|reset|firewall-restore|collect|'
+                            r'carplay-install|carplay-alt-only|carplay-restore|carplay-status)', last)
+    if wired:
+        lines[-1] = f'exec /bin/sh "{SD}/pcm4-select/select.sh" wired {wired[1]}'
+    elif wireless:
+        lines[-1] = f'exec /bin/sh "{SD}/pcm4-select/select.sh" wireless {wireless[1]}'
+    elif last != f'exec /bin/sh "{SD}/pcm4-tests/sd-rw.sh"':
+        raise ValueError(f"{name}: unexpected wrapper {last!r}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def universal_menu(menus, version):
+    """One PCM4_CarPlay screen for every profile, plus Check firmware profile."""
+    for region, body in menus.items():
+        title = re.search(rb'label "CarPlay v[^"]* - ([^"]*)"', body)
+        if not title or body != gem_menu(version, title[1].decode()):
+            raise ValueError(f"{region}: the menu is not the v0.6.1 menu.")
+    return gem_menu(version, "universal card", region_check=True)
+
+
+def universal(output):
+    """One card for every profile in UNIVERSAL; select.sh picks one on the unit."""
+    built = {region: package(region, None) for region in UNIVERSAL}
+    views = {region: files for region, (files, _) in built.items()}
+    names = set().union(*views.values())
+    card, overlay = {}, {region: {} for region in UNIVERSAL}
+    for name in sorted(names):
+        values = [views[region].get(name) for region in UNIVERSAL]
+        if name.startswith("esd/") or name in REGION_DOCS:
+            continue
+        if None not in values and all(v == values[0] for v in values):
+            card[name] = values[0]
+            continue
+        if not name.startswith(("pcm4-tests/", "pcm4-wireless/")) or not re.fullmatch(r"[A-Za-z0-9_./-]+", name):
+            raise ValueError(f"{name}: region file outside the region trees")
+        for region in UNIVERSAL:
+            if views[region].get(name) is not None:
+                overlay[region][name] = views[region][name]
+    # The GEM shell: identical except the menu; the wrappers go through select.sh.
+    esd = {name for name in names if name.startswith("esd/")}
+    for name in sorted(esd - {MENU}):
+        values = [views[region].get(name) for region in UNIVERSAL]
+        if None in values or any(v != values[0] for v in values):
+            raise ValueError(f"{name}: differs between regions")
+        data, mode = values[0]
+        if name.startswith(WRAPPERS) and name.endswith(".sh"):
+            data = universal_wrapper(name, data)
+        card[name] = (data, mode)
+    version = shared_version(load_conf(REGIONS / "shared.conf", SHARED_KEYS))
+    card[MENU] = (universal_menu({r: views[r][MENU][0] for r in UNIVERSAL}, version), views[UNIVERSAL[0]][MENU][1])
+    card[WRAPPERS + "region-check.sh"] = (f'#!/bin/sh\nexec /bin/sh "{SD}/pcm4-select/select.sh" check\n'.encode(), EXEC)
+    for name, source in SELECT_SCRIPTS.items():
+        body = (HERE / source).read_bytes()
+        shell_gate(source, body)
+        card[SELECT + name] = (body, EXEC)
+    for region, (files, conf) in built.items():
+        base = f"{SELECT}profiles/{region}/"
+        rows = []
+        for name, (data, mode) in sorted(overlay[region].items()):
+            card[base + "files/" + name] = (data, mode)
+            rows.append(f"{digest(data)} {name}")
+        card[base + "overlay.sha256"] = (("\n".join(rows) + "\n").encode(), DATA)
+        card[base + "identity.manifest"] = files[PREFIX + "identity.manifest"]
+        card[base + "profile.conf"] = (
+            f"# Information only: the profile is chosen by identity.manifest.\nlabel={conf['label']} {conf['train']} {conf['mu']}\n".encode(), DATA)
+        for doc in REGION_DOCS:
+            card[base + doc] = files[doc]
+        if files[PREFIX + "identity.manifest"] != overlay[region].get(PREFIX + "identity.manifest"):
+            raise ValueError(f"{region}: identity.manifest is not a region file")
+    version = shared_version(load_conf(REGIONS / "shared.conf", SHARED_KEYS))
+    card["README.md"] = (UNIVERSAL_README.replace("{version}", version).encode(), DATA)
+    card["README-INSTALL.md"] = (UNIVERSAL_INSTALL.encode(), DATA)
+    # Each region, as select.sh activates it, must pass the release gate.
+    for region in UNIVERSAL:
+        view = activate(card, region)
+        gate_wireless_release({name: data for name, (data, _) in view.items()}, SD)
+    write_card(card, output)
+    return card, built
+
+
+def activate(card, region):
+    """The SD tree select.sh leaves behind for one profile (host model)."""
+    base = f"{SELECT}profiles/{region}/"
+    view = {name: value for name, value in card.items() if name != "SHA256SUMS"}
+    others = set()
+    for name in view:
+        if name.startswith(SELECT + "profiles/") and name.endswith("/overlay.sha256") and not name.startswith(base):
+            others |= {line.split(" ", 1)[1] for line in view[name][0].decode().splitlines()}
+    for line in view[base + "overlay.sha256"][0].decode().splitlines():
+        sha, name = line.split(" ", 1)
+        data, mode = view[base + "files/" + name]
+        if digest(data) != sha:
+            raise ValueError(f"{region}: overlay {name}")
+        view[name] = (data, mode)
+        others.discard(name)
+    for name in others:
+        view.pop(name, None)
+    return view
+
+
+CARD_README = """# PCM4 CarPlay v{version}: {label} {train} / {mu}
+
+Wired CarPlay with the Alt Screen on the cluster, the CAR > CarPlay settings
+page, and wireless CarPlay over the PCM Wi-Fi, for PCM4 {train} / {mu}
+only. Every action checks the unit's firmware files first.
+
+GEM, screen PCM4_CarPlay:
+
+- Back up CarPlay recovery files
+- Install or upgrade CarPlay (wired + wireless)
+- Install Alt Screen only (wired CarPlay)
+- Restore stock
+- PCM4_CarPlay_Advanced: installed version and next step, last action
+  result, collect logs, restore factory firewall, verify SD1 writes
+
+Steps: README-INSTALL.md.
+"""
+CARD_INSTALL = """# Install, upgrade or restore (CarPlay v{version})
+
+Copy the card contents to an SD card, insert it in SD1 and open GEM, screen
+PCM4_CarPlay. Keep the engine running or a charger connected, and keep the
+card in until the action says DONE or REFUSED. If GEM closes the screen, the
+action goes on: see PCM4_CarPlay_Advanced, Last action result.
+
+## First install
+
+1. Back up CarPlay recovery files. Copy pcm4-tests/backups/ off the card.
+2. Install or upgrade CarPlay. It installs wired CarPlay, the Alt Screen and
+   the CarPlay settings page, and stages one wireless trial. Restart PCM.
+3. Unplug USB and connect the iPhone wirelessly (pair it in the PCM
+   Bluetooth menu and allow CarPlay on the iPhone).
+4. While CarPlay shows over Wi-Fi, select Install or upgrade CarPlay again.
+   Wireless is kept; no further restart.
+
+A trial that does not reach a wireless session changes nothing permanent:
+the next restart is wired CarPlay. Select Install or upgrade CarPlay again for
+a new trial, or Restore stock.
+
+## Upgrade
+
+Select Install or upgrade CarPlay once and restart PCM once. Every installed
+file is checked against the record of the install that put it there; then
+the stock files go back, this version goes in, and wireless stays enabled and
+paired. If a file differs from its record, nothing changes and the action
+says so: use Restore stock, restart, then First install.
+
+## Alt Screen only
+
+Install Alt Screen only: wired CarPlay with the Alt Screen and the CarPlay
+settings page, no wireless. An installed wireless CarPlay is removed first.
+Restart PCM once.
+
+## Restore stock
+
+Puts back every original file (Bluetooth and CarPlay services, firewall,
+wired CarPlay files) and removes the add-ons. Restart PCM once.
+
+## PCM4_CarPlay_Advanced
+
+- Installed version and next step
+- Last action result
+- Collect logs: pcm4-tests/logs/ on the card (no phone or car identifiers)
+- Restore factory firewall: the firewall only, then restart
+- Verify SD1 writes
+"""
+UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394)
+
+One SD card for four firmware profiles. Every PCM4 menu action first runs
+pcm4-select/select.sh on MMX. It hashes every file listed in each profile's
+pcm4-select/profiles/<profile>/identity.manifest (the firmware libraries,
+binaries, HMI image, iAP2 config and PF profiles the CarPlay stack patches,
+replaces, hooks or depends on; stock values plus this project's own installed
+variants). A profile is used only when all its files exist and match; with no
+match, or more than one, the action is refused before anything changes and
+pcm4-select/detected.txt lists every file with match or mismatch per profile.
+
+With one match, the first line on screen is "Region: ...", the profile's
+region files are copied (and verified) into pcm4-tests/ and pcm4-wireless/ on
+this card, the other profiles' region files are removed from there, and the
+action runs exactly as on that region's own card. The other profiles' files
+never reach the unit. The installed wireless runtime repeats the identity check
+at every boot and stays on stock wired CarPlay if any file differs.
+
+The region instructions are in pcm4-select/profiles/<profile>/README.md and
+README-INSTALL.md. "Check firmware profile" only runs the check.
+See docs/REGION_PORTING.md in the project for the file lists.
+"""
+UNIVERSAL_INSTALL = """# Install (universal card)
+
+1. Copy the card contents to an SD card and open GEM, screen PCM4_CarPlay.
+2. In PCM4_CarPlay_Advanced, run Check firmware profile. The first line must
+   name your firmware. REFUSED means this card does not support the unit's
+   files; nothing was changed (details in pcm4-select/detected.txt).
+3. Follow pcm4-select/profiles/<profile>/README-INSTALL.md for the detected
+   profile: Back up, Install or upgrade CarPlay, Install Alt Screen only,
+   Restore stock. Every action checks the firmware again before it runs.
+"""
+
+
+def compare(output, reference):
+    """Every difference between two cards, by path."""
+    ours, theirs = checked_card(output), checked_card(reference)
+    rows = []
+    for name in sorted(set(ours) | set(theirs)):
+        a, b = ours.get(name), theirs.get(name)
+        if a is None:
+            rows.append(("only-reference", name))
+        elif b is None:
+            rows.append(("only-new", name))
+        elif a[0] != b[0]:
+            rows.append(("differs", name))
+        elif a[1] != b[1]:
+            rows.append(("mode", name))
+    return rows
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--region", required=True, choices=sorted(p.stem for p in REGIONS.glob("*.conf")
+                                                                   if p.stem != "shared") + ["all"])
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--compare", type=Path, help="reference card; print every path that differs")
+    parser.add_argument("--activate", nargs=2, metavar=("PROFILE", "UNIVERSAL_ZIP"),
+                        help="with --region all: write OUTPUT as select.sh leaves UNIVERSAL_ZIP for PROFILE")
+    args = parser.parse_args()
+    if args.activate:
+        if args.region != "all" or args.activate[0] not in UNIVERSAL:
+            parser.error("--activate needs --region all and a universal profile")
+        view = activate(checked_card(Path(args.activate[1])), args.activate[0])
+        write_card(view, args.output)
+        print("activated", args.activate[0], digest(args.output.read_bytes()))
+        raise SystemExit(0)
+    if args.region == "all":
+        card, built = universal(args.output)
+        print("card", args.output.name, digest(args.output.read_bytes()))
+        for region in UNIVERSAL:
+            print(region, "identity.manifest", digest(card[f"{SELECT}profiles/{region}/identity.manifest"][0]),
+                  "overlay files", len(card[f"{SELECT}profiles/{region}/overlay.sha256"][0].splitlines()))
+        raise SystemExit(0)
+    files, conf = package(args.region, args.output)
+    print("card", args.output.name, digest(args.output.read_bytes()))
+    for name in (DAEMON, HOOK, PREFIX + "wireless/libsi_adapter.so", PREFIX + "wireless/btstack",
+                 PREFIX + "pcm4-vdata", PREFIX + "pcm4-iap2-vehicle", PREFIX + "pcm4-exlap-probe",
+                 PREFIX + "libpcm4-iap2-rgd.so", PREFIX + "pcm4-mm-ipod",
+                 PREFIX + "libpcm4-carplay.so", PREFIX + "wireless/smartphone_integrator",
+                 PREFIX + "wireless/dio_manager", PREFIX + "region.conf"):
+        if name in files:
+            print(name[len(PREFIX):], digest(files[name][0]))
+    for stage in ("stage6", "stage7"):
+        print(stage, digest(files[f"pcm4-tests/{stage}/full/{ADDON}"][0]))
+    for name in ("cn-iap2-align.sh", "runtime.sh", "boot.sh", "collect-evidence.sh"):
+        if PREFIX + name in files:
+            print(name, digest(files[PREFIX + name][0]))
+    if args.compare:
+        for kind, name in compare(args.output, args.compare):
+            print(kind, name)

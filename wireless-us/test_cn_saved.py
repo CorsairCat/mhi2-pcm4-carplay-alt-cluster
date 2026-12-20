@@ -117,6 +117,15 @@ def exercise(runtime_archive, saved_archive, stock, work):
     (root / "wireless/btstack").write_text("#!/bin/sh\necho saved-candidate\n")
     (root / "si_startup").write_text("#!/bin/sh\necho saved-si\n")
     (root / "runtime.sh").write_text("#!/bin/sh\nexit 0\n")
+    identity = (root / "identity.manifest").read_bytes() if (root / "identity.manifest").exists() else None
+    if identity is not None:
+        # boot.sh's firmware identity gate (test_universal_card.py tests it):
+        # this fixture has the services, dio_manager, libairplay and PF profiles.
+        rows = [line for line in (root / "identity.manifest").read_text().splitlines()
+                if line.startswith("opt ") or line.split(" ")[1:2] and (unit / line.split(" ")[1].lstrip("/")).is_file()
+                or line.startswith("#")]
+        assert any(" /mnt/app/eso/lib/libairplay.so " in line for line in rows)
+        (root / "identity.manifest").write_text("\n".join(rows) + "\n")
     if (root / "cn-native-pf-order").exists():
         assert "saved-candidate" in invoke(root / "boot.sh", "btstack")
         assert "saved-si" in invoke(root / "boot.sh", "smartphone_integrator")
@@ -140,6 +149,8 @@ def exercise(runtime_archive, saved_archive, stock, work):
         (model / "slow-root").unlink()
     for name in ("wireless/btstack", "si_startup", "runtime.sh"):
         shutil.copyfile(saved / name, root / name)
+    if identity is not None:
+        (root / "identity.manifest").write_bytes(identity)
     firewall = root / "cn-firewall.sh"
     receipt = ram / "filter.applied"
     (model / "fail-root").touch()

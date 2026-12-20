@@ -1,0 +1,133 @@
+--- pcm4-cn-a17/si-src/wireless/si/si_controller.c	2026-12-16 07:59:09.266556838 -0800
++++ pcm4-cn-a20r5/si-src/wireless/si/si_controller.c	2026-12-16 16:59:10.543920452 -0800
+@@ -46,6 +46,7 @@
+     int wired_draining;
+     uint64_t wired_drain_since_ms;
+     uint64_t cleanup_stall_since_ms;
++    int cleanup_receiver_gone;
+     /* Wireless twin of the wired bound: native SI idle, retained child PID
+      * still answering kill(0). Observed as an unbounded drain in A7/A8. */
+     uint64_t wireless_hung_since_ms;
+@@ -355,13 +356,21 @@
+     /* State 18 with app 0 is a wireless cleanup. Once our receiver child is
+      * gone SI should finish it within a tick; if it has not after 3 s its
+      * stop notification was lost (see release_cleanup in si_native.c). */
+-    int release_cleanup=0;
++    int release_cleanup=0, release_early=0;
+     if (state.app==0 && state.state==18 && state.device && phone_by_id(state.device) && !alive) {
+-        if (!control.cleanup_stall_since_ms) control.cleanup_stall_since_ms=t_now;
++        /* A20r5: the receiver exited before SI began this cleanup, so its stop
++         * notification preceded reset_jobs and was erased: release at once. */
++        if (control.cleanup_receiver_gone) {
++            release_cleanup=1; release_early=1; control.cleanup_receiver_gone=0;
++            control.cleanup_stall_since_ms=t_now;
++        } else if (!control.cleanup_stall_since_ms) control.cleanup_stall_since_ms=t_now;
+         else if (t_now-control.cleanup_stall_since_ms>=3000ULL) {
+             release_cleanup=1; control.cleanup_stall_since_ms=t_now;
+         }
+-    } else control.cleanup_stall_since_ms=0;
++    } else {
++        control.cleanup_stall_since_ms=0;
++        if (state.app==-1) control.cleanup_receiver_gone=0;
++    }
+     if (active && state.app==-1 && !alive) {
+         control.last_wireless_device = active->id;
+         active->child=0; control.active=0;
+@@ -437,6 +446,8 @@
+             pthread_mutex_lock(&lock); p->present=0; p->removing=0; pthread_mutex_unlock(&lock);
+         }
+     }
++    if (release_early)
++        fprintf(stderr,"[si-drain] receiver exited before SI cleanup began; releasing state 18 now\n");
+     if (release_cleanup && control.ops.release_cleanup) (void)control.ops.release_cleanup(ctx);
+     if(media_cancel)(void)control.ops.cancel(ctx,media_cancel);
+     if (wired) {
+@@ -794,6 +805,19 @@
+ void si_control_wired_child_started(uint32_t pid) {
+     pthread_mutex_lock(&lock); control.wired_child=pid; pthread_mutex_unlock(&lock);
+ }
++/* SI is starting a wireless cleanup (before reset_jobs). Remember whether our
++ * receiver child is already gone; its stop notification is then lost. */
++int si_control_cleanup_begun(void *ctx) {
++    pthread_mutex_lock(&lock);
++    struct phone *active=phone_by_id(control.active);
++    uint32_t pid=active?active->child:0;
++    pthread_mutex_unlock(&lock);
++    int gone=pid && control.ops.alive && !control.ops.alive(ctx,pid);
++    pthread_mutex_lock(&lock);
++    control.cleanup_receiver_gone=gone;
++    pthread_mutex_unlock(&lock);
++    return gone;
++}
+ uint32_t si_control_owner_pid(void) {
+     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(control.active);
+     uint32_t pid=p?p->child:0; pthread_mutex_unlock(&lock); return pid;
+--- pcm4-cn-a17/si-src/wireless/si/si_controller.h	2026-12-16 07:59:09.210555796 -0800
++++ pcm4-cn-a20r5/si-src/wireless/si/si_controller.h	2026-12-16 16:58:40.567339173 -0800
+@@ -41,6 +41,7 @@
+ void si_control_wired_child_started(uint32_t pid);
+ uint64_t si_control_epoch(void);
+ uint32_t si_control_owner_pid(void);
++int si_control_cleanup_begun(void *ctx);
+ int si_control_submit_child_state(const struct si_child_state *,unsigned *,struct si_reply *);
+ /* Test/diagnostic hooks for cold-start last_used clock and policy inspection. */
+ void si_control_set_clock_for_test(uint64_t (*fn)(void));
+--- pcm4-cn-a17/si-src/wireless/si/si_adapter.c	2026-12-13 14:03:08.000000000 -0800
++++ pcm4-cn-a20r5/si-src/wireless/si/si_adapter.c	2026-12-16 16:58:40.567339173 -0800
+@@ -402,7 +402,20 @@
+ }
+ static int32_t cb_cleanup(void *self, uint32_t error, uint32_t reset) {
+     __sync_fetch_and_add(&g_stat.cleanup_hits,1UL);
+-    return si_native_cleanup(self,error,reset);
++    int gone=0;
++    if (g_cfg.wireless) {
++        struct si_ready_snapshot ready;
++        if (si_guard_ready(read_memory,&g_memfd,&ready)) {
++            struct si_native_context ctx={ready.controller,ready.impl};
++            gone=si_control_cleanup_begun(&ctx);
++        }
++    }
++    int32_t result=si_native_cleanup(self,error,reset);
++    /* A20r5: tick now, not at the next 1 s idle, so state 18 is released at once. */
++    if (gone && result && !__sync_lock_test_and_set(&g_tick_pending,1) &&
++        enqueue_adapter_job(0,SI_JOB_OP_TICK))
++        __sync_lock_test_and_set(&g_tick_pending,0);
++    return result;
+ }
+ #else
+ static int32_t cb_prepare(int slot_id) {
+--- pcm4-cn-a17/si-src/wireless/si/test_si_controller.c	2026-12-16 07:59:09.266556838 -0800
++++ pcm4-cn-a20r5/si-src/wireless/si/test_si_controller.c	2026-12-16 16:59:02.459763758 -0800
+@@ -343,6 +343,24 @@
+     q=request(SI_SNAPSHOT); assert(execute(&m,&q).child_pid==0);
+     puts("SI wireless drain: busy native never released, idle+live PID bounded at 10 s, timer per session PASS");
+ }
++/* A20r5: the receiver exited before SI began its cleanup (its stop
++ * notification was erased by reset_jobs): released on the first tick. A
++ * cleanup that starts while the receiver lives keeps the 3 s bound. */
++static void early_release_when_receiver_gone_first(void) {
++    struct mock m; init(&m);
++    struct si_request add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).device_id==100);
++    struct si_request activate=request(SI_ACTIVATE);
++    assert(execute(&m,&activate).result==SI_OK);
++    uint32_t session,link; assert(si_control_child(&session,&link));
++    si_control_child_started(session,1234); m.child_alive=1;
++    m.s.app=0; m.s.state=6; m.s.device=100; si_control_tick(&m);
++    assert(!si_control_cleanup_begun(&m)); /* receiver alive: normal path */
++    m.child_alive=0;
++    assert(si_control_cleanup_begun(&m));
++    m.s.state=18; si_control_tick(&m); assert(m.releases==1 && m.s.app==-1);
++    si_control_tick(&m); assert(m.releases==1);
++    puts("SI state 18: receiver gone before cleanup released on the first tick PASS");
++}
+ /* A wireless cleanup stuck in state 18 after its receiver died is finished
+  * once, 3 s later; never while the receiver lives or for a wired session. */
+ static void stalled_cleanup_released(void) {
+@@ -388,6 +406,7 @@
+ }
+ int main(void) {
+     stalled_cleanup_released();
++    early_release_when_receiver_gone_first();
+     hmi_refusal_blocks_auto_activate();
+     hmi_discovery_settle();
+     child_state_lifetime();

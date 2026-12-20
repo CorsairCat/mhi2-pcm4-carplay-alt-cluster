@@ -1,0 +1,29 @@
+--- a/CnVehicleData.java
++++ b/CnVehicleData.java
+@@ -526,12 +526,15 @@
+      * 466 class, 467 derivate, 468 supplement), plus the Panamera
+      * (SysConstManagerPorsche.isPanamera: class 6, fastback or estate), which
+      * the mapper leaves to the 911 branch. null: not a known Porsche coding.
++     * US MU1476: the US mapper adds CAR_TYPE_CAYMAN_GT4RS (4/4/7),
++     * CAR_TYPE_982_BOXSTER_SPYDER (4/5/1) and CAR_TYPE_911_SPEEDSTER (6/5/4);
++     * its CAYMAN_SIX (4/4/2) and BOXSTER_SIX (4/5/2) keep the family name.
+      */
+     static String modelName(int cls, int gen, int der, int sup) {
+         switch (cls) {
+         case 4:
+-            if (der == 4) return sup == 5 ? "Cayman GT4" : "Cayman";
+-            if (der == 5) return "Boxster";
++            if (der == 4) return sup == 5 ? "Cayman GT4" : sup == 7 ? "Cayman GT4 RS" : "Cayman";
++            if (der == 5) return sup == 1 ? "Boxster Spyder" : "Boxster";
+             if (der == 6) return "Macan";
+             return null;
+         case 5:
+@@ -542,7 +545,7 @@
+             switch (sup) {
+             case 2: return "911 Targa";
+             case 3: return der == 4 ? "911 Turbo" : "911 Turbo Cabriolet";
+-            case 4: return "911 GT3";
++            case 4: return der == 5 ? "911 Speedster" : "911 GT3";
+             case 5: return "911 GT2 RS";
+             case 6: return "911 GT3 Touring";
+             case 7: return "911 GT3 RS";

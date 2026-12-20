@@ -1,0 +1,874 @@
+diff -ru pcm4-cn-a20r6/dbuild/daemon/src/carplay_control.rs pcm4-cn-a21/dbuild/daemon/src/carplay_control.rs
+--- pcm4-cn-a20r6/dbuild/daemon/src/carplay_control.rs	2026-12-16 14:08:39.614839134 -0800
++++ pcm4-cn-a21/dbuild/daemon/src/carplay_control.rs	2026-12-16 19:50:27.087877732 -0800
+@@ -573,6 +573,8 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            car_name_file: None,
++            eap_socket: None,
+         }
+     }
+     /// Tick with a frozen injected clock until the worker reports. The wall
+diff -ru pcm4-cn-a20r6/dbuild/daemon/src/control.rs pcm4-cn-a21/dbuild/daemon/src/control.rs
+--- pcm4-cn-a20r6/dbuild/daemon/src/control.rs	2026-12-16 14:08:39.614839134 -0800
++++ pcm4-cn-a21/dbuild/daemon/src/control.rs	2026-12-16 19:50:27.099877962 -0800
+@@ -5,6 +5,7 @@
+ use iap2_csm::messages::authentication::*;
+ use iap2_csm::messages::car_play::*;
+ use iap2_csm::messages::communications::*;
++use iap2_csm::messages::eap::*;
+ use iap2_csm::messages::identification::*;
+ use iap2_csm::messages::power::*;
+ use iap2_csm::messages::wifi::*;
+@@ -67,8 +68,57 @@
+     pub supported_languages: Vec<String>,
+     pub vehicle_display_name: String,
+     /// A19: also offer VehicleGyroData (21) and VehicleAccelerometerData (22) in the
+-    /// LocationInformationComponent (CP_LOCATION_MOTION=1; off by default).
++    /// LocationInformationComponent. A21: on by default; CP_LOCATION_MOTION=0 turns it off.
+     pub location_motion: bool,
++    /// A21: file with the current car name (CP_CAR_NAME_FILE), re-read before
++    /// every Identification so a renamed car needs no restart.
++    pub car_name_file: Option<String>,
++    /// A21: pcm4-vdata Unix socket for the External Accessory protocol
++    /// local.pcm4.vdata (CP_EAP_SOCKET); offered on the Wi-Fi tunnel only.
++    pub eap_socket: Option<String>,
++}
++
++/// A21 car name limits: one line, 1..=32 characters, no control characters,
++/// quotes or backslashes (the same name goes into iap2.cfg and JSON).
++pub const CAR_NAME_MAX_CHARS: usize = 32;
++
++pub fn valid_car_name(raw: &str) -> Option<String> {
++    let line = raw.lines().next()?.trim();
++    if line.is_empty() || line.chars().count() > CAR_NAME_MAX_CHARS {
++        return None;
++    }
++    if line.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
++        return None;
++    }
++    Some(line.to_string())
++}
++
++/// Reads the car-name file: a regular file (not a link) of at most 256 bytes.
++pub fn read_car_name(path: &str) -> Option<String> {
++    use std::io::Read;
++    let meta = std::fs::symlink_metadata(path).ok()?;
++    if !meta.file_type().is_file() || meta.len() > 256 {
++        return None;
++    }
++    let mut buf = Vec::new();
++    std::fs::File::open(path).ok()?.take(256).read_to_end(&mut buf).ok()?;
++    valid_car_name(std::str::from_utf8(&buf).ok()?)
++}
++
++/// A21 wireless External Accessory protocol (served by pcm4-vdata).
++pub const EA_PROTOCOL_ID: u8 = 1;
++pub const EA_PROTOCOL_NAME: &str = "local.pcm4.vdata";
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum EaRequest {
++    Start(u16),
++    Stop(u16),
++}
++
++fn env_path(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
++    get(name)
++        .map(|v| v.trim().to_string())
++        .filter(|v| v.starts_with('/') && v.len() < 108 && !v.contains('\n'))
+ }
+ 
+ fn allow_eu_24g_channels(get: &impl Fn(&str) -> Option<String>) -> bool {
+@@ -166,10 +216,12 @@
+             language,
+             supported_languages,
+             vehicle_display_name,
+-            location_motion: matches!(
++            location_motion: !matches!(
+                 get("CP_LOCATION_MOTION").as_deref().map(str::trim),
+-                Some("1" | "true" | "yes" | "on")
++                Some("0" | "false" | "no" | "off")
+             ),
++            car_name_file: env_path(get, "CP_CAR_NAME_FILE"),
++            eap_socket: env_path(get, "CP_EAP_SOCKET"),
+         };
+         if config.airplay_port != expected_port {
+             return Err(format!(
+@@ -277,11 +329,17 @@
+     metadata: std::collections::VecDeque<Vec<u8>>,
+     semantic: std::collections::VecDeque<Vec<u8>>,
+     identification_published: bool,
++    startup_name: String,
++    startup_display_name: String,
++    ea_requests: std::collections::VecDeque<EaRequest>,
+ }
+ 
+ impl<A: AuthProvider> ControlMachine<A> {
+     pub fn new(config: Config, auth: A) -> Self {
+         Self {
++            startup_name: config.name.clone(),
++            startup_display_name: config.vehicle_display_name.clone(),
++            ea_requests: std::collections::VecDeque::new(),
+             config,
+             auth,
+             link: Link::Rfcomm,
+@@ -315,6 +373,44 @@
+         self.metadata.pop_front()
+     }
+     pub fn take_semantic(&mut self) -> Option<Vec<u8>> { self.semantic.pop_front() }
++    /// A21: the EA protocol is offered only on the tunnel, and only with a socket.
++    pub fn offers_eap(&self) -> bool {
++        self.link == Link::Tunnel && self.config.eap_socket.is_some()
++    }
++    pub fn eap_socket(&self) -> Option<&str> {
++        self.config.eap_socket.as_deref()
++    }
++    pub fn take_ea_request(&mut self) -> Option<EaRequest> {
++        self.ea_requests.pop_front()
++    }
++    pub fn ea_status(session_id: u16, ok: bool) -> Vec<u8> {
++        StatusExternalAccessoryProtocolSession {
++            session_id,
++            status: if ok { SessionStatus::Ok } else { SessionStatus::Close },
++        }
++        .encode()
++    }
++    /// A21: the current car name (CP_CAR_NAME_FILE) for the next Identification;
++    /// the start-up value when the file is missing or invalid. The accessory
++    /// name follows only when it started equal to the display name. The name
++    /// itself is never logged.
++    fn refresh_car_name(&mut self) {
++        let Some(path) = self.config.car_name_file.clone() else { return };
++        let (name, source) = match read_car_name(&path) {
++            Some(name) => (name, "file"),
++            None => (self.startup_display_name.clone(), "start-up"),
++        };
++        let follow = self.startup_name == self.startup_display_name;
++        if follow {
++            self.config.name = name.clone();
++        }
++        eprintln!(
++            "[iap2] car name: {source} ({} chars{})",
++            name.chars().count(),
++            if follow { ", accessory name too" } else { "" }
++        );
++        self.config.vehicle_display_name = name;
++    }
+     pub fn take_identification(&mut self) -> Option<Vec<u8>> {
+         if self.phase!=Phase::Authenticated || self.identification_published { return None; }
+         self.identification_published=true; Some(self.identification_frame())
+@@ -498,9 +594,39 @@
+                 }
+                 Ok(None)
+             }
++            (Phase::Authenticated, 0xEA00) if self.offers_eap() => {
++                match StartExternalAccessoryProtocolSession::decode(frame) {
++                    Ok(start) if start.protocol_id == EA_PROTOCOL_ID && self.ea_requests.len() < 8 => {
++                        eprintln!("[iap2] EA session start id={} ({EA_PROTOCOL_NAME})", start.session_id);
++                        self.ea_requests.push_back(EaRequest::Start(start.session_id));
++                    }
++                    Ok(start) => eprintln!(
++                        "[iap2] EA session start id={} protocol={} ignored",
++                        start.session_id, start.protocol_id
++                    ),
++                    Err(err) => eprintln!("[iap2] ignoring malformed 0xEA00: {err}"),
++                }
++                Ok(None)
++            }
++            (Phase::Authenticated, 0xEA01) if self.offers_eap() => {
++                match StopExternalAccessoryProtocolSession::decode(frame) {
++                    Ok(stop) if self.ea_requests.len() < 8 => {
++                        eprintln!("[iap2] EA session stop id={}", stop.session_id);
++                        self.ea_requests.push_back(EaRequest::Stop(stop.session_id));
++                    }
++                    Ok(_) => eprintln!("[iap2] EA session stop dropped (queue full)"),
++                    Err(err) => eprintln!("[iap2] ignoring malformed 0xEA01: {err}"),
++                }
++                Ok(None)
++            }
++            (_, 0xEA00 | 0xEA01) => {
++                eprintln!("[iap2] ignoring EA 0x{id:04X}: not offered on link={}", self.link);
++                Ok(None)
++            }
+             (Phase::AwaitIdentification, 0x1D00) => {
+                 let location = if self.link.offers_location() { "on" } else { "off" };
+                 eprintln!("[iap2] identification location={location} link={}", self.link);
++                self.refresh_car_name();
+                 Ok(Some(self.identification_frame()))
+             }
+             (_, 0x1D02) => {
+@@ -628,7 +754,7 @@
+         let length=frame.len() as u16;frame[2..4].copy_from_slice(&length.to_be_bytes());frame
+     }
+     fn identification(&self) -> IdentificationInformation {
+-        let ids = |values: &[u16]| {
++        let ids = |values: &[u16]| -> Vec<u8> {
+             values.iter()
+                 .filter(|&&id| self.link.offers_location() || !is_location_message(id))
+                 .flat_map(|id| id.to_be_bytes())
+@@ -647,15 +773,31 @@
+                 0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
+                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
+                 0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
+-            ]),
++            ])
++            .into_iter()
++            .chain(if self.offers_eap() { vec![0xEA, 0x03] } else { vec![] })
++            .collect(),
+             messages_received_from_accessory: ids(&[
+                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
+                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
+                 STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
+-            ]),
++            ])
++            .into_iter()
++            .chain(if self.offers_eap() { vec![0xEA, 0x00, 0xEA, 0x01] } else { vec![] })
++            .collect(),
+             power_providing_capability: PowerProvidingCapability::None,
+             maximum_current_drawn_from_device: 0,
+-            supported_external_accessory_protocol: vec![],
++            supported_external_accessory_protocol: if self.offers_eap() {
++                vec![ExternalAccessoryProtocol {
++                    id: EA_PROTOCOL_ID,
++                    name: EA_PROTOCOL_NAME.into(),
++                    match_action: MatchAction::None,
++                    native_transport_component_identifier: None,
++                    car_play: false,
++                }]
++            } else {
++                vec![]
++            },
+             app_match_team_id: None,
+             current_language: self.config.language.clone(),
+             supported_language: self.config.supported_languages.clone(),
+@@ -984,6 +1126,8 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            car_name_file: None,
++            eap_socket: None,
+         }
+     }
+ 
+@@ -1557,6 +1701,20 @@
+         assert_eq!(cfg_default.language, "en");
+         assert_eq!(cfg_default.supported_languages, vec!["en"]);
+         assert_eq!(cfg_default.vehicle_display_name, "Test Manufacturer");
++        // A21: motion is offered unless CP_LOCATION_MOTION switches it off.
++        assert!(cfg_default.location_motion);
++        assert!(!base(&[("CP_LOCATION_MOTION", "0")]).unwrap().location_motion);
++        assert!(base(&[("CP_LOCATION_MOTION", "1")]).unwrap().location_motion);
++        assert!(cfg_default.eap_socket.is_none() && cfg_default.car_name_file.is_none());
++        assert_eq!(
++            base(&[("CP_EAP_SOCKET", "/tmp/pcm4-vdata.sock")]).unwrap().eap_socket.as_deref(),
++            Some("/tmp/pcm4-vdata.sock")
++        );
++        assert!(base(&[("CP_EAP_SOCKET", "relative.sock")]).unwrap().eap_socket.is_none());
++        assert_eq!(
++            base(&[("CP_CAR_NAME_FILE", "/run/car-name")]).unwrap().car_name_file.as_deref(),
++            Some("/run/car-name")
++        );
+ 
+         let cfg_custom = base(&[
+             ("CP_LANGUAGE", "de"),
+@@ -1690,4 +1848,132 @@
+         }
+         assert_eq!(synth_total, Some(150));
+     }
++
++    #[test]
++    fn car_name_validation() {
++        assert_eq!(valid_car_name("Cayenne 1A2B\n").as_deref(), Some("Cayenne 1A2B"));
++        assert_eq!(valid_car_name("  Taycan 4S 9F3C  \nsecond").as_deref(), Some("Taycan 4S 9F3C"));
++        assert_eq!(valid_car_name(&"x".repeat(32)).map(|n| n.len()), Some(32));
++        assert!(valid_car_name(&"x".repeat(33)).is_none());
++        assert!(valid_car_name("").is_none());
++        assert!(valid_car_name(" \n").is_none());
++        assert!(valid_car_name("Bad \"name\"").is_none());
++        assert!(valid_car_name("Bad\\name").is_none());
++        assert!(valid_car_name("Bad\tname").is_none());
++        assert!(valid_car_name("Bad\u{7f}").is_none());
++    }
++
++    fn identify(machine: &mut ControlMachine<TestAuth>) -> IdentificationInformation {
++        let reply = machine.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x00]).unwrap().unwrap();
++        IdentificationInformation::decode(&reply).unwrap()
++    }
++
++    fn display(identity: &IdentificationInformation) -> String {
++        identity.vehicle_information_component.as_ref().unwrap().display_name.clone().unwrap()
++    }
++
++    #[test]
++    fn car_name_is_reread_before_every_identification() {
++        let dir = std::env::temp_dir().join(format!("pcm4-car-name-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let file = dir.join("car-name");
++        let mut cfg = config();
++        cfg.name = "Porsche 1A2B".into();
++        cfg.vehicle_display_name = "Porsche 1A2B".into();
++        cfg.car_name_file = Some(file.to_str().unwrap().into());
++
++        // No file yet: the start-up name.
++        let mut m = ControlMachine::new_for_tunnel(cfg.clone(), TestAuth);
++        let id = identify(&mut m);
++        assert_eq!((id.name.as_str(), display(&id).as_str()), ("Porsche 1A2B", "Porsche 1A2B"));
++
++        // Renamed while running: the next Identification (RFCOMM or tunnel) uses it.
++        std::fs::write(&file, "Cayenne Turbo 1A2B\n").unwrap();
++        for mut m in [
++            ControlMachine::new(cfg.clone(), TestAuth),
++            ControlMachine::new_for_tunnel(cfg.clone(), TestAuth),
++        ] {
++            let id = identify(&mut m);
++            assert_eq!(id.name, "Cayenne Turbo 1A2B");
++            assert_eq!(display(&id), "Cayenne Turbo 1A2B");
++            assert_eq!(
++                m.take_identification(),
++                None,
++                "not authenticated yet: nothing published"
++            );
++        }
++
++        // Invalid content or a link: back to the start-up value.
++        for bad in ["", "x\"y", &"z".repeat(40)] {
++            std::fs::write(&file, bad).unwrap();
++            let id = identify(&mut ControlMachine::new_for_tunnel(cfg.clone(), TestAuth));
++            assert_eq!(display(&id), "Porsche 1A2B");
++        }
++        let target = dir.join("target");
++        std::fs::write(&target, "Linked 1A2B\n").unwrap();
++        std::fs::remove_file(&file).unwrap();
++        std::os::unix::fs::symlink(&target, &file).unwrap();
++        let id = identify(&mut ControlMachine::new_for_tunnel(cfg.clone(), TestAuth));
++        assert_eq!(display(&id), "Porsche 1A2B");
++        std::fs::remove_file(&file).unwrap();
++
++        // The factory accessory name differs from the display name: only the
++        // CarPlay display name follows the file.
++        std::fs::write(&file, "Macan 1A2B\n").unwrap();
++        let mut other = cfg.clone();
++        other.name = "PCM4".into();
++        let id = identify(&mut ControlMachine::new_for_tunnel(other, TestAuth));
++        assert_eq!((id.name.as_str(), display(&id).as_str()), ("PCM4", "Macan 1A2B"));
++
++        // Without CP_CAR_NAME_FILE nothing is read.
++        let mut plain = cfg.clone();
++        plain.car_name_file = None;
++        let id = identify(&mut ControlMachine::new_for_tunnel(plain, TestAuth));
++        assert_eq!(display(&id), "Porsche 1A2B");
++
++        // The published identification (for the hook) carries the same name.
++        let mut m = ControlMachine::new_for_tunnel(cfg.clone(), TestAuth);
++        let _ = identify(&mut m);
++        let _ = m.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x02]);
++        authenticate(&mut m);
++        let published = m.take_identification().unwrap();
++        let published = IdentificationInformation::decode(&published).unwrap();
++        assert_eq!(display(&published), "Macan 1A2B");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn ea_messages_need_the_tunnel_offer_and_authentication() {
++        let start = StartExternalAccessoryProtocolSession { protocol_id: EA_PROTOCOL_ID, session_id: 5 }.encode();
++        let stop = StopExternalAccessoryProtocolSession { session_id: 5 }.encode();
++        let mut cfg = config();
++        cfg.eap_socket = Some("/tmp/pcm4-vdata.sock".into());
++        // RFCOMM never offers EA: requests are ignored, not errors.
++        let mut rfcomm = ControlMachine::new(cfg.clone(), TestAuth);
++        let _ = identify(&mut rfcomm);
++        let _ = rfcomm.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x02]);
++        authenticate(&mut rfcomm);
++        assert_eq!(rfcomm.handle(&start).unwrap(), None);
++        assert_eq!(rfcomm.take_ea_request(), None);
++        // Tunnel: queued after authentication.
++        let mut m = ControlMachine::new_for_tunnel(cfg, TestAuth);
++        let id = identify(&mut m);
++        assert_eq!(id.supported_external_accessory_protocol[0].name, EA_PROTOCOL_NAME);
++        assert_eq!(m.handle(&start).unwrap(), None);
++        assert_eq!(m.take_ea_request(), None, "before authentication");
++        let _ = m.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x02]);
++        authenticate(&mut m);
++        assert_eq!(m.handle(&start).unwrap(), None);
++        assert_eq!(m.handle(&stop).unwrap(), None);
++        assert_eq!(m.handle(&[0x40, 0x40, 0, 7, 0xEA, 0x00, 0xFF]).unwrap(), None, "malformed");
++        assert_eq!(m.take_ea_request(), Some(EaRequest::Start(5)));
++        assert_eq!(m.take_ea_request(), Some(EaRequest::Stop(5)));
++        assert_eq!(m.take_ea_request(), None);
++        let status = StatusExternalAccessoryProtocolSession::decode(
++            &ControlMachine::<TestAuth>::ea_status(5, false),
++        )
++        .unwrap();
++        assert_eq!(status.status, SessionStatus::Close);
++    }
+ }
+diff -ru pcm4-cn-a20r6/dbuild/daemon/src/iap_tunnel.rs pcm4-cn-a21/dbuild/daemon/src/iap_tunnel.rs
+--- pcm4-cn-a20r6/dbuild/daemon/src/iap_tunnel.rs	2026-12-16 14:08:39.614839134 -0800
++++ pcm4-cn-a21/dbuild/daemon/src/iap_tunnel.rs	2026-12-16 19:50:27.099877962 -0800
+@@ -10,7 +10,8 @@
+ //! over Wi-Fi so Bluetooth can be disabled cleanly on `disableBluetooth`!
+ 
+ use crate::control::{
+-    AuthProvider, Config, ControlMachine, CsmReader, LOCATION_INFORMATION, Phase, message_id,
++    AuthProvider, Config, ControlMachine, CsmReader, EaRequest, LOCATION_INFORMATION, Phase,
++    message_id,
+ };
+ use crate::file_transfer::Transfers;
+ use crate::receiver_control::{ReceiverWorker, TUNNEL_GEN_BASE};
+@@ -20,6 +21,20 @@
+ use std::collections::VecDeque;
+ use std::io::{self, Read, Write};
+ use std::net::{TcpListener, TcpStream};
++use std::os::unix::net::UnixStream;
++
++/// A21: at most two EA sessions (local.pcm4.vdata), each relayed to the
++/// pcm4-vdata Unix socket. Buffers are bounded; a full buffer closes the session.
++const EA_MAX_SESSIONS: usize = 2;
++const EA_CHUNK: usize = 1024;
++const EA_BUFFER_MAX: usize = 64 * 1024;
++const EA_TX_BACKLOG_MAX: usize = 16 * 1024;
++
++struct EaRelay {
++    session: u16,
++    sock: UnixStream,
++    to_sock: VecDeque<u8>,
++}
+ 
+ pub const TUNNEL_ADDR: &str = "127.0.0.1:57344";
+ 
+@@ -34,6 +49,7 @@
+     authenticated: bool,
+     subscribed: bool,
+     location_tx_count: u64,
++    ea: Vec<EaRelay>,
+ }
+ 
+ impl<A: AuthProvider> ActiveTunnel<A> {
+@@ -63,6 +79,112 @@
+             authenticated: false,
+             subscribed: false,
+             location_tx_count: 0,
++            ea: Vec::new(),
++        }
++    }
++
++    fn ea_close(&mut self, session: u16, notify: bool, why: &str, now_ms: u64) {
++        let before = self.ea.len();
++        self.ea.retain(|r| r.session != session);
++        if notify && self.engine.state() == LinkState::Normal {
++            self.engine
++                .send(CONTROL_SESSION_ID, ControlMachine::<A>::ea_status(session, false), now_ms);
++        }
++        if before != self.ea.len() || notify {
++            eprintln!("[iap-tunnel] EA session {session} closed: {why} gen={:#x}", self.generation);
++        }
++    }
++
++    fn ea_request(&mut self, req: EaRequest, now_ms: u64) {
++        match req {
++            EaRequest::Start(session) => {
++                if self.ea.iter().any(|r| r.session == session) {
++                    return;
++                }
++                if self.ea.len() >= EA_MAX_SESSIONS {
++                    self.ea_close(session, true, "too many sessions", now_ms);
++                    return;
++                }
++                let Some(path) = self.machine.eap_socket().map(str::to_owned) else {
++                    self.ea_close(session, true, "no data server socket", now_ms);
++                    return;
++                };
++                match UnixStream::connect(&path).and_then(|sock| {
++                    sock.set_nonblocking(true)?;
++                    Ok(sock)
++                }) {
++                    Ok(sock) => {
++                        eprintln!(
++                            "[iap-tunnel] EA session {session} relayed to pcm4-vdata gen={:#x}",
++                            self.generation
++                        );
++                        self.ea.push(EaRelay { session, sock, to_sock: VecDeque::new() });
++                    }
++                    Err(e) => {
++                        let why = format!("data server unavailable ({:?})", e.kind());
++                        self.ea_close(session, true, &why, now_ms);
++                    }
++                }
++            }
++            EaRequest::Stop(session) => self.ea_close(session, false, "stopped by phone", now_ms),
++        }
++    }
++
++    /// Moves bytes between the EA sessions and their sockets without blocking.
++    fn ea_pump(&mut self, now_ms: u64) {
++        let mut closed = Vec::new();
++        for relay in self.ea.iter_mut() {
++            while !relay.to_sock.is_empty() {
++                let (slice, _) = relay.to_sock.as_slices();
++                match relay.sock.write(slice) {
++                    Ok(0) => {
++                        closed.push((relay.session, "data server closed"));
++                        break;
++                    }
++                    Ok(n) => {
++                        relay.to_sock.drain(..n);
++                    }
++                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
++                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                    Err(_) => {
++                        closed.push((relay.session, "data server write failed"));
++                        break;
++                    }
++                }
++            }
++        }
++        for relay in self.ea.iter_mut() {
++            if closed.iter().any(|(s, _)| *s == relay.session) {
++                continue;
++            }
++            for _ in 0..4 {
++                if !self.engine.writable()
++                    || self.engine.state() != LinkState::Normal
++                    || self.tx_buf.len() > EA_TX_BACKLOG_MAX
++                {
++                    break;
++                }
++                let mut buf = [0u8; EA_CHUNK];
++                match relay.sock.read(&mut buf) {
++                    Ok(0) => {
++                        closed.push((relay.session, "data server closed"));
++                        break;
++                    }
++                    Ok(n) => {
++                        self.engine.send_ea(relay.session, &buf[..n], now_ms);
++                        self.tx_buf.extend(self.engine.take_output());
++                    }
++                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
++                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                    Err(_) => {
++                        closed.push((relay.session, "data server read failed"));
++                        break;
++                    }
++                }
++            }
++        }
++        for (session, why) in closed {
++            self.ea_close(session, true, why, now_ms);
+         }
+     }
+ 
+@@ -131,6 +253,7 @@
+ 
+         let mut control_chunks = Vec::new();
+         let mut file_chunks = Vec::new();
++        let mut ea_chunks = Vec::new();
+         let mut dead = false;
+         while let Some(ev) = self.engine.poll_event() {
+             match ev {
+@@ -144,6 +267,11 @@
+                     eprintln!("[iap-tunnel] link dead gen={:#x}: {:?}", self.generation, reason);
+                     dead = true;
+                 }
++                Event::Ea { stream_id, data } => {
++                    if self.authenticated {
++                        ea_chunks.push((stream_id, data));
++                    }
++                }
+                 _ => {}
+             }
+         }
+@@ -160,6 +288,26 @@
+             }
+         }
+ 
++        while let Some(req) = self.machine.take_ea_request() {
++            self.ea_request(req, now_ms);
++        }
++        for (session, data) in ea_chunks {
++            let mut overflow = false;
++            if let Some(relay) = self.ea.iter_mut().find(|r| r.session == session) {
++                if relay.to_sock.len() + data.len() > EA_BUFFER_MAX {
++                    overflow = true;
++                } else {
++                    relay.to_sock.extend(data);
++                }
++            }
++            if overflow {
++                self.ea_close(session, true, "buffer full", now_ms);
++            }
++        }
++        if !self.ea.is_empty() {
++            self.ea_pump(now_ms);
++        }
++
+         if let Some(identify) = self.machine.take_identification() {
+             if let Err(err) = receiver.identification(self.generation, identify) {
+                 eprintln!(
+@@ -416,6 +564,8 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            car_name_file: None,
++            eap_socket: None,
+         };
+         let mut server = TunnelServer::<MockAuth>::default();
+ 
+@@ -557,4 +707,243 @@
+             );
+         }
+     }
++
++    fn tunnel_config(eap_socket: Option<String>, car_name_file: Option<String>) -> Config {
++        Config {
++            name: "Porsche".into(),
++            manufacturer: "Porsche".into(),
++            model: "MHI2Q".into(),
++            serial: "MHI2Q-TEST".into(),
++            firmware: "1.0".into(),
++            hardware: "MHI2Q".into(),
++            bt_mac: [0x02, 0, 0, 0, 0, 1],
++            ssid: "Test_AP".into(),
++            passphrase: "password123".into(),
++            channel: 1,
++            ip_address: "10.173.189.1".into(),
++            airplay_port: 5000,
++            device_id: "00:05:04:03:02:01".into(),
++            pairing_id: Some("TEST-PAIR-ID".into()),
++            source_version: "210.81".into(),
++            vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
++            language: "en".into(),
++            supported_languages: vec!["en".into()],
++            vehicle_display_name: "Porsche".into(),
++            location_motion: true,
++            car_name_file,
++            eap_socket,
++        }
++    }
++
++    struct Phone {
++        sock: TcpStream,
++        link: LinkEngine,
++        csm: CsmReader,
++        identified: bool,
++        auth_ok: bool,
++        identification: Option<Vec<u8>>,
++        ea_in: Vec<(u16, Vec<u8>)>,
++        controls: Vec<Vec<u8>>,
++    }
++
++    impl Phone {
++        fn connect(addr: std::net::SocketAddr) -> Self {
++            let sock = TcpStream::connect(addr).unwrap();
++            sock.set_nonblocking(true).unwrap();
++            let mut link = LinkEngine::new(LinkConfig {
++                max_outgoing: 4,
++                control_version: 2,
++                zero_ack: true,
++                ..LinkConfig::default()
++            });
++            link.start(false, 0);
++            Self {
++                sock, link, csm: CsmReader::default(), identified: false, auth_ok: false,
++                identification: None, ea_in: Vec::new(), controls: Vec::new(),
++            }
++        }
++
++        fn tick(&mut self, now: u64) {
++            let mut buf = [0u8; 4096];
++            while let Ok(n) = self.sock.read(&mut buf) {
++                if n == 0 {
++                    break;
++                }
++                self.link.feed(&buf[..n], now);
++            }
++            self.link.advance_time(now);
++            while let Some(ev) = self.link.poll_event() {
++                match ev {
++                    Event::Control(bytes) => {
++                        for f in self.csm.push(&bytes).unwrap() {
++                            match message_id(&f).unwrap() {
++                                0x1D01 => {
++                                    self.identification = Some(f.clone());
++                                    self.link.send(CONTROL_SESSION_ID, csm(0x1D02, &[]), now);
++                                    self.link.send(CONTROL_SESSION_ID, csm(0xAA00, &[]), now);
++                                }
++                                0xAA01 if !self.auth_ok => {
++                                    self.auth_ok = true;
++                                    self.link.send(CONTROL_SESSION_ID, csm(0xAA05, &[]), now);
++                                }
++                                _ => self.controls.push(f),
++                            }
++                        }
++                    }
++                    Event::Ea { stream_id, data } => self.ea_in.push((stream_id, data)),
++                    _ => {}
++                }
++            }
++            if self.link.state() == LinkState::Normal && !self.identified {
++                self.identified = true;
++                self.link.send(CONTROL_SESSION_ID, csm(0x1D00, &[]), now);
++            }
++            let out = self.link.take_output();
++            if !out.is_empty() {
++                self.sock.write_all(&out).unwrap();
++            }
++        }
++    }
++
++    fn temp_path(name: &str) -> std::path::PathBuf {
++        let dir = std::env::temp_dir().join(format!("pcm4-a21-{}-{name}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn contains(hay: &[u8], needle: &[u8]) -> bool {
++        hay.windows(needle.len()).any(|w| w == needle)
++    }
++
++    #[test]
++    fn wifi_tunnel_relays_ea_session_to_vdata_socket() {
++        use iap2_csm::CsmMessage;
++        use iap2_csm::messages::eap::*;
++        use std::os::unix::net::UnixListener;
++        let dir = temp_path("ea");
++        let sock_path = dir.join("vdata.sock");
++        let unix = UnixListener::bind(&sock_path).unwrap();
++        unix.set_nonblocking(true).unwrap();
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let addr = listener.local_addr().unwrap();
++        listener.set_nonblocking(true).unwrap();
++        let worker = ReceiverWorker::new(MockReceiver::default());
++        let cfg = tunnel_config(Some(sock_path.to_str().unwrap().into()), None);
++        let mut server = TunnelServer::<MockAuth>::default();
++        let mut phone = Phone::connect(addr);
++        let mut sent_start = false;
++        let mut app: Option<UnixStream> = None;
++        let mut app_got = Vec::new();
++        let mut replied = false;
++        let mut closed_by_server = false;
++        for tick in 0..300u64 {
++            let now = tick * 20;
++            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
++            while let Some((gen_id, frame)) = worker.try_outgoing() {
++                server.send_control(gen_id, frame, now);
++            }
++            phone.tick(now);
++            if phone.auth_ok && !sent_start && server.is_authenticated() {
++                sent_start = true;
++                let start = StartExternalAccessoryProtocolSession { protocol_id: 1, session_id: 7 };
++                phone.link.send(CONTROL_SESSION_ID, start.encode(), now);
++                phone.link.send_ea(7, b"PV-hello", now);
++                // A protocol id we never offered is ignored.
++                let other = StartExternalAccessoryProtocolSession { protocol_id: 9, session_id: 8 };
++                phone.link.send(CONTROL_SESSION_ID, other.encode(), now);
++            }
++            if app.is_none() {
++                if let Ok((s, _)) = unix.accept() {
++                    s.set_nonblocking(true).unwrap();
++                    app = Some(s);
++                }
++            }
++            if let Some(s) = app.as_mut() {
++                let mut buf = [0u8; 256];
++                if let Ok(n) = s.read(&mut buf) {
++                    app_got.extend_from_slice(&buf[..n]);
++                }
++                if app_got.ends_with(b"PV-hello") && !replied {
++                    replied = true;
++                    s.write_all(b"PV-reply").unwrap();
++                }
++            }
++            if replied && phone.ea_in.iter().any(|(id, d)| *id == 7 && d == b"PV-reply") && app.is_some() && !closed_by_server {
++                closed_by_server = true;
++                app = None; // pcm4-vdata closes: the phone gets Status Close
++            }
++            if closed_by_server
++                && phone.controls.iter().any(|f| message_id(f).ok() == Some(0xEA03))
++            {
++                break;
++            }
++            let out = phone.link.take_output();
++            if !out.is_empty() {
++                phone.sock.write_all(&out).unwrap();
++            }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        let ident = phone.identification.clone().expect("no identification");
++        assert!(contains(&ident, b"local.pcm4.vdata"), "EA protocol not offered");
++        let identity = iap2_csm::messages::identification::IdentificationInformation::decode(&ident).unwrap();
++        assert_eq!(identity.supported_external_accessory_protocol.len(), 1);
++        assert!(identity.messages_received_from_accessory.chunks(2).any(|c| c == [0xEA, 0x00]));
++        assert!(identity.messages_sent_by_accessory.chunks(2).any(|c| c == [0xEA, 0x03]));
++        assert_eq!(app_got, b"PV-hello");
++        assert!(phone.ea_in.iter().any(|(id, d)| *id == 7 && d == b"PV-reply"));
++        let status: Vec<_> = phone.controls.iter()
++            .filter(|f| message_id(f).ok() == Some(0xEA03))
++            .map(|f| StatusExternalAccessoryProtocolSession::decode(f).unwrap())
++            .collect();
++        assert_eq!(status.len(), 1, "only session 7 is closed, session 8 was ignored");
++        assert_eq!(status[0].session_id, 7);
++        assert_eq!(status[0].status, SessionStatus::Close);
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn wifi_tunnel_closes_ea_session_without_vdata_and_omits_ea_when_unconfigured() {
++        use iap2_csm::CsmMessage;
++        use iap2_csm::messages::eap::*;
++        let dir = temp_path("ea-missing");
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let addr = listener.local_addr().unwrap();
++        listener.set_nonblocking(true).unwrap();
++        let worker = ReceiverWorker::new(MockReceiver::default());
++        let cfg = tunnel_config(Some(dir.join("absent.sock").to_str().unwrap().into()), None);
++        let mut server = TunnelServer::<MockAuth>::default();
++        let mut phone = Phone::connect(addr);
++        let mut sent = false;
++        for tick in 0..300u64 {
++            let now = tick * 20;
++            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
++            while let Some((gen_id, frame)) = worker.try_outgoing() {
++                server.send_control(gen_id, frame, now);
++            }
++            phone.tick(now);
++            if phone.auth_ok && !sent && server.is_authenticated() {
++                sent = true;
++                let start = StartExternalAccessoryProtocolSession { protocol_id: 1, session_id: 3 };
++                phone.link.send(CONTROL_SESSION_ID, start.encode(), now);
++                let out = phone.link.take_output();
++                phone.sock.write_all(&out).unwrap();
++            }
++            if phone.controls.iter().any(|f| message_id(f).ok() == Some(0xEA03)) {
++                break;
++            }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        let f = phone.controls.iter().find(|f| message_id(f).ok() == Some(0xEA03)).expect("no status");
++        let status = StatusExternalAccessoryProtocolSession::decode(f).unwrap();
++        assert_eq!((status.session_id, status.status), (3, SessionStatus::Close));
++
++        // Without CP_EAP_SOCKET the identification is unchanged: no EA protocol, no EA ids.
++        let plain = ControlMachine::new_for_tunnel(tunnel_config(None, None), MockAuth);
++        let with = ControlMachine::new_for_tunnel(tunnel_config(Some("/tmp/x.sock".into()), None), MockAuth);
++        assert!(!plain.offers_eap() && with.offers_eap());
++        let rfcomm = ControlMachine::new(tunnel_config(Some("/tmp/x.sock".into()), None), MockAuth);
++        assert!(!rfcomm.offers_eap(), "EA is offered on the Wi-Fi tunnel only");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
+ }
+diff -ru pcm4-cn-a20r6/dbuild/daemon/src/lib.rs pcm4-cn-a21/dbuild/daemon/src/lib.rs
+--- pcm4-cn-a20r6/dbuild/daemon/src/lib.rs	2026-12-16 17:39:45.199523380 -0800
++++ pcm4-cn-a21/dbuild/daemon/src/lib.rs	2026-12-16 19:50:27.103878039 -0800
+@@ -3086,6 +3086,8 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            car_name_file: None,
++            eap_socket: None,
+         };
+         let mut link = BridgeLink::default();
+         link.handle(

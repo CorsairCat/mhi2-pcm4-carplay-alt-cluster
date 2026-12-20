@@ -70,6 +70,7 @@ static void *checked_dlsym(void *scope,const char *name)
 #define pcm4_command_cancel hook_test_cancel
 #define pcm4_command_complete hook_test_complete
 #define pcm4_command_release hook_test_release
+#define pcm4_command_nudge hook_test_nudge
 #define setup_hook actual_setup_hook
 #define start_hook actual_start_hook
 #define PCM4_HOST_TEST 1
@@ -86,6 +87,9 @@ int hook_test_enqueue(void *session){queued_session=session;return 0;}
 void hook_test_cancel(void *session){if(queued_session==session)queued_session=NULL;}
 void hook_test_release(void *session){hook_test_cancel(session);}
 void hook_test_complete(uintptr_t token,int status){(void)token;(void)status;}
+static int nudge_result;
+static unsigned nudge_calls;
+int hook_test_nudge(void){nudge_calls++;return nudge_result;}
 static void drain_command(void)
 {void *session=queued_session;queued_session=NULL;if(session)dispatch_projection(session,1,ALT111_CMD_SHOW,0,configured_layout());}
 static Status setup_hook(void *session,CF request,CF *response)
@@ -175,9 +179,14 @@ static Status command_stock(void *s,CF request,void (*callback)(Status,CF,void *
  assert(!start_hook(NULL,NULL)); /* Synchronous stock reentry must not deadlock. */
  {const struct value *url=raw_lookup(raw_lookup(request,"params"),"url");if(url) {assert(url->kind==1);snprintf(last_command_url,sizeof(last_command_url),"%s",url->text);last_command_layout=!strcmp(url->text,layout_url(PCM4_CLUSTER_MAP_ONLY))?PCM4_CLUSTER_MAP_ONLY:!strcmp(url->text,layout_url(PCM4_CLUSTER_CARD_ONLY))?PCM4_CLUSTER_CARD_ONLY:PCM4_CLUSTER_MAP_CARD;}}
  commands++;return 0;}
-static unsigned teardown_calls,teardown_aux;
+static unsigned teardown_calls,teardown_aux,teardown_session_refs;
+static void *teardown_session_check;
+static void (*teardown_probe)(void *,CF);
 static void teardown_stock(void *s,CF request,Status reason,Boolean *done)
-{CF a=request?raw_lookup(request,"streams"):NULL;unsigned i;(void)s;(void)reason;teardown_calls++;teardown_aux=0;
+{CF a=request?raw_lookup(request,"streams"):NULL;unsigned i;(void)reason;teardown_calls++;teardown_aux=0;
+ if(teardown_probe)teardown_probe(s,request);
+ /* Stock frees session fields (AirTunesClock) here: the session must be alive. */
+ if(s && s==teardown_session_check)teardown_session_refs=((const struct value *)s)->refs;
  if(a && kind(a)==3)for(i=0;i<(unsigned)count(a);i++) {
      CF d=element(a,(Index)i),v=kind(d)==2?raw_lookup(d,"type"):NULL;
      if(v && ((const struct value *)v)->number==111)teardown_aux++;
@@ -226,10 +235,10 @@ static void receiver_network_test(void)
         for(i=0;i<4;i++){
             reserved[i]=pcm4_port_bind(AF_INET6,pcm4_aux_ports[i],1);
             assert(reserved[i]>=0);
-            if(i<3){assert(start_receiver(123)==pcm4_aux_ports[i+1]);stop_receiver();}
+            if(i<3){assert(start_receiver(123,NULL)==pcm4_aux_ports[i+1]);stop_receiver();}
         }
         before=generation;
-        assert(start_receiver(123)<0 && errno==EADDRINUSE);
+        assert(start_receiver(123,NULL)<0 && errno==EADDRINUSE);
         assert(generation==before && !worker_started && listener<0);
         assert(pcm4_port_bind(AF_INET,6031,1)<0 && errno==EACCES);
         assert(pcm4_port_bind(AF_INET,65502,1)<0 && errno==EACCES);
@@ -238,23 +247,23 @@ static void receiver_network_test(void)
     }
     /* IPv6 socket failure and denied dual-stack option both fall back to IPv4. */
     for(listener_mode=1;listener_mode<=2;listener_mode++) {
-        assert(start_receiver(123)>0);
+        assert(start_receiver(123,NULL)>0);
         memset(&v4,0,sizeof(v4));v4.sin_family=AF_INET;v4.sin_addr.s_addr=htonl(INADDR_LOOPBACK);v4.sin_port=htons(phone_port());
         phone=socket(AF_INET,SOCK_STREAM,0);assert(phone>=0);
         assert(!connect(phone,(struct sockaddr *)&v4,sizeof(v4)));await_receiver(1);close(phone);
         began=now_ms();stop_receiver();assert(now_ms()-began<1000 && !worker_started);
     }
-    listener_mode=0;assert(start_receiver(123)>0);
+    listener_mode=0;assert(start_receiver(123,NULL)>0);
     pthread_mutex_lock(&lock);test_disabled=1;pthread_mutex_unlock(&lock);
     began=now_ms();await_receiver(0);assert(now_ms()-began<1000 && worker_started);
     stop_receiver();pthread_mutex_lock(&lock);test_disabled=0;pthread_mutex_unlock(&lock);
-    assert(start_receiver(123)>0);began=now_ms();stop_receiver();assert(now_ms()-began<1000);
-    assert(start_receiver(123)>0);
+    assert(start_receiver(123,NULL)>0);began=now_ms();stop_receiver();assert(now_ms()-began<1000);
+    assert(start_receiver(123,NULL)>0);
     v4.sin_port=htons(phone_port());phone=socket(AF_INET,SOCK_STREAM,0);assert(phone>=0);
     assert(!connect(phone,(struct sockaddr *)&v4,sizeof(v4)));await_receiver(1);
     {unsigned char partial[8]={0};assert(send(phone,partial,sizeof(partial),0)==sizeof(partial));}
     began=now_ms();stop_receiver();assert(now_ms()-began<1000);close(phone);
-    assert(start_receiver(123)>0);
+    assert(start_receiver(123,NULL)>0);
     puts("PASS: real IPv6 connect after11s, IPv4 fallback on socket/dual-stack-option failure, disable/stop while waiting and ended-worker join ownership");
 }
 static void screen_packet(int fd,unsigned opcode,const unsigned char *body,size_t n)
@@ -335,6 +344,19 @@ static void receiver_reconnect_test(void)
      assert(after>before && after-before<=2);
      assert(!transfer(phone,(void *)(idr+2),sizeof(idr)-2,1));verify_au(consumer);}
     puts("PASS: partial phone header/body preserve framing while bounded keyframe resync continues");
+    /* Stalled cluster: a nudge after three idle-watchdog arms with no gap over
+     * 4 s; busy asks again at the next arm; refused stops asking for good. */
+    {struct alt111_resync_snapshot snap;struct source_watch w;memset(&snap,0,sizeof(snap));memset(&w,0,sizeof(w));
+     w.snapshot=&snap;nudge_calls=0;nudge_result=0;
+     stall_note(&w,1000);stall_note(&w,2800);assert(!nudge_calls);
+     stall_note(&w,4600);assert(nudge_calls==1);
+     stall_note(&w,6400);stall_note(&w,8200);assert(nudge_calls==1);
+     stall_note(&w,13000);stall_note(&w,14800);assert(nudge_calls==1); /* gap: count restarts */
+     nudge_result=1;stall_note(&w,16600);assert(nudge_calls==2);
+     stall_note(&w,18400);assert(nudge_calls==3);
+     nudge_result=-1;stall_note(&w,20200);assert(nudge_calls==4);
+     stall_note(&w,22000);stall_note(&w,23800);stall_note(&w,25600);stall_note(&w,27400);assert(nudge_calls==4);}
+    puts("PASS: stalled-cluster nudge after three idle arms, busy retry, refusal is final");
     /* A renderer assembly timeout closes with FIN while no new phone AU is
      * queued. The output worker must reconnect without requiring another send. */
     {unsigned before,after;
@@ -364,6 +386,117 @@ static void receiver_reconnect_test(void)
      assert(state.source_aus>=target);free(large);}
     close(consumer);close(server);close(phone);
     puts("PASS: Audi queued Annex-B output, IDR priming/reconnect, and12MiB phone intake while renderer stops reading");
+}
+/* Wireless paired stream-111 bridge double: XOR "cipher" plus a 16-byte tag
+ * of 0x5a, so the hook must hand over the header and shrink the body. */
+static unsigned bridge_claims,bridge_releases,bridge_opens,bridge_live;
+static uint64_t bridge_id;static int bridge_claim_error;static void *bridge_session;
+static int fake_claim(void *session,uint64_t id,void **out)
+{bridge_claims++;bridge_id=id;bridge_session=session;*out=NULL;if(bridge_claim_error)return bridge_claim_error;
+ *out=malloc(1);assert(*out);bridge_live++;return 0;}
+static int fake_open(void *ctx,const unsigned char *header,unsigned char *body,uint32_t *length)
+{
+    uint32_t wire,i;assert(ctx && header && body && length && header[4]==0);
+    wire=(uint32_t)header[0]|(uint32_t)header[1]<<8|(uint32_t)header[2]<<16|(uint32_t)header[3]<<24;
+    assert(wire==*length);if(*length<=16)return -6705;
+    for(i=*length-16;i<*length;i++)if(body[i]!=0x5a)return -6754;
+    *length-=16;for(i=0;i<*length;i++)body[i]^=0x33;bridge_opens++;return 0;
+}
+static void fake_release(void *ctx){assert(ctx && bridge_live);bridge_live--;bridge_releases++;free(ctx);}
+static void paired_frame(int fd,const unsigned char *plain,size_t n,unsigned char tag)
+{
+    unsigned char sealed[64];size_t i;assert(n+16<=sizeof(sealed));
+    for(i=0;i<n;i++)sealed[i]=plain[i]^0x33;memset(sealed+n,tag,16);screen_packet(fd,0,sealed,n+16);
+}
+static void await_source_aus(unsigned target)
+{
+    uint64_t until=now_ms()+3000;struct timespec delay={0,1000000};struct alt111_resync_snapshot s;
+    do{pcm4_video_snapshot(&s);if(s.source_aus>=target)return;nanosleep(&delay,NULL);}while(now_ms()<until);
+    assert(!"paired AU deadline");
+}
+/* The unified library picks its row by the receiver's sha256 only. With
+ * PCM4_TEST_AIRPLAY_<CN|US> naming the owner-supplied libairplay.so, each must
+ * resolve to its own row; any other file (one byte changed) to none. */
+static const struct airplay_profile *airplay_profile_test(const char *variable,const char *label)
+{
+    const char *path=getenv(variable);const struct airplay_profile *row;
+    char altered[]="/tmp/pcm4-airplay-XXXXXX";unsigned char buffer[4096];ssize_t n;int in,out;size_t i,j;
+    for(i=0;i<sizeof(airplay_profiles)/sizeof(airplay_profiles[0]);i++)
+        for(j=i+1;j<sizeof(airplay_profiles)/sizeof(airplay_profiles[0]);j++)
+            assert(strcmp(airplay_profiles[i].sha256,airplay_profiles[j].sha256));
+    if(!path || !*path) {
+        for(i=0;i<sizeof(airplay_profiles)/sizeof(airplay_profiles[0]);i++)
+            if(strstr(airplay_profiles[i].firmware,label))return &airplay_profiles[i];
+        assert(0);
+    }
+    row=find_airplay_profile(path);assert(row && strstr(row->firmware,label));
+    in=open(path,O_RDONLY);assert(in>=0);out=mkstemp(altered);assert(out>=0);
+    for(i=0;(n=read(in,buffer,sizeof(buffer)))>0;i++) {
+        if(!i)buffer[100]^=1;
+        assert(write(out,buffer,(size_t)n)==n);
+    }
+    assert(!close(in) && !close(out));
+    assert(!find_airplay_profile(altered));assert(!unlink(altered));
+    printf("PASS: %s receiver resolves to its own profile row; one changed byte resolves to none\n",label);
+    return row;
+}
+static unsigned paired_wireless_test(const struct airplay_profile *row)
+{
+    unsigned stock_before=stock_calls;
+    bridge_claims=bridge_releases=bridge_opens=bridge_live=0;bridge_id=0;bridge_session=NULL;
+    static const unsigned char config[]={1,66,0,30,255,225,0,2,0x67,0,1,0,2,0x68,0};
+    static const unsigned char idr[]={0,0,0,2,0x65,0xaa};
+    Mutable session=dict(),other=dict(),plain=dict(),request=dict(),requested=array(),descriptor=dict();
+    unsigned char key[16]={9},iv[16]={0};CF response;Boolean done=0;int phone;struct sockaddr_in6 address;
+    unsigned before=commands;
+    paired_mode=1;bridge_claim=fake_claim;bridge_open=fake_open;bridge_release=fake_release;
+    put_int(descriptor,"type",111);put_int(descriptor,"streamConnectionID",789);
+    cf.append(requested,descriptor);put(request,"streams",requested);
+    /* Stock SetSecurityInfo neither carries a key nor resets a paired session. */
+    assert(!security_hook(session,key,iv) && !key_valid && !key_session);
+    assert(!setup_hook(session,plain,&response) && key_session==session && !worker_started);cf.release(response);
+    assert(!security_hook(session,key,iv) && key_session==session && !key_valid);
+    assert(!start_hook(session,NULL) && session_started);
+    /* A refused claim advertises capabilities but never opens a listener. */
+    bridge_claim_error=-6709;
+    assert(!setup_hook(session,request,&response) && !worker_started && !bridge_live);
+    assert(count(get(response,"enabledFeatures"))==2 && !streams(response));cf.release(response);
+    bridge_claim_error=0;
+    assert(!setup_hook(session,request,&response) && worker_started && bridge_id==789 && bridge_session==session);
+    assert(bridge_live==1 && !cipher.initialized && commands==before+1);
+    assert(integer(cf.at(streams(response),0),"dataPort",NULL)>0);cf.release(response);
+    memset(&address,0,sizeof(address));address.sin6_family=AF_INET6;
+    address.sin6_addr=in6addr_loopback;address.sin6_port=htons(phone_port());
+    phone=socket(AF_INET6,SOCK_STREAM,0);assert(phone>=0);
+    assert(!connect(phone,(struct sockaddr *)&address,sizeof(address)));await_receiver(1);
+    {struct alt111_resync_snapshot s;unsigned base;pcm4_video_snapshot(&s);base=(unsigned)s.source_aus;
+     screen_packet(phone,1,config,sizeof(config)); /* avcC CONFIG stays clear text. */
+     paired_frame(phone,idr,sizeof(idr),0x5a);await_source_aus(base+1);
+     paired_frame(phone,idr,sizeof(idr),0x5a);await_source_aus(base+2);assert(bridge_opens==2);
+     /* An authentication failure ends the stream, as Audi's paired receiver does. */
+     paired_frame(phone,idr,sizeof(idr),0x00);await_receiver(0);}
+    close(phone);assert(bridge_live==1); /* Owned until the hook stops the receiver. */
+    teardown_hook(session,request,0,&done);assert(!done && !worker_started && !bridge_live && key_session==session);
+    /* Re-SETUP of 111 claims a fresh key; a new session is adopted cleanly. */
+    assert(!setup_hook(session,request,&response) && worker_started && bridge_live==1);cf.release(response);
+    assert(!setup_hook(other,plain,&response) && key_session==other && !worker_started && !bridge_live && !session_started);
+    cf.release(response);
+    teardown_hook(session,NULL,0,&done);assert(key_session==other);
+    teardown_hook(other,NULL,0,&done);assert(done && !key_session && !worker_started);
+    assert(bridge_claims==3 && bridge_releases==2 && !bridge_live);
+    /* The server may drop its reference first: the hook then holds the last
+     * one, and releasing it before stock would finalize the session (stock's
+     * finalizer re-enters TearDown) under stock's own full teardown. */
+    {Mutable last=dict();
+     assert(!setup_hook(last,plain,&response) && key_session==last);cf.release(response);
+     teardown_session_check=last;teardown_session_refs=0;cf.release(last);
+     teardown_hook(last,NULL,0,&done);
+     assert(teardown_session_refs==1 && !key_session);teardown_session_check=NULL;}
+    paired_mode=0;bridge_claim=NULL;bridge_open=NULL;bridge_release=NULL;
+    cf.release(descriptor);cf.release(requested);cf.release(request);cf.release(plain);cf.release(other);cf.release(session);
+    stock_before=stock_calls-stock_before;
+    printf("PASS: paired wireless 111 (%s): session adoption without legacy key, refused/one-shot claims, clear CONFIG, AEAD frames shrink by tag, auth failure ends stream, context freed on stop\n",row->firmware);
+    return stock_before;
 }
 static void save_setting(const char *root,const char *name,const char *value)
 {
@@ -434,11 +567,124 @@ static void cluster_input_test(Mutable stock)
     input_info_cases+=stock_calls-before;
     puts("PASS: actual hook knob advertisement, independent binary descriptor, repeated info, generator failure fallback and every allocation failure");
 }
+/* Cluster map zoom: region refusal, the command sent and the HMI record reader. */
+static unsigned zoom_commands;static int64_t zoom_direction_sent=-1;static char zoom_uuid_sent[64];
+static Status zoom_command_stub(void *s,CF request,void (*callback)(Status,CF,void *),void *opaque)
+{
+    const struct value *type=raw_lookup(request,"type"),*params=raw_lookup(request,"params"),*id,*dir;
+    assert(s==(void *)9 && callback==zoom_completion && !opaque && type && params);
+    assert(type->kind==1 && !strcmp(type->text,"changeMapZoomLevel"));
+    id=raw_lookup(params,"uuid");dir=raw_lookup(params,"zoomDirection");assert(id && dir);
+    snprintf(zoom_uuid_sent,sizeof(zoom_uuid_sent),"%s",id->text);zoom_direction_sent=dir->number;
+    zoom_commands++;return 0;
+}
+static void cluster_zoom_test(void)
+{
+    struct pcm4_command_ops ops;char buffer[PCM4_ZOOM_RECORD_MAX+1],dir[]="/tmp/pcm4-zoom-test.XXXXXX",path[96];
+    Status (*saved)(void *,CF,void (*)(Status,CF,void *),void *)=send_command;
+    unsigned before=live;int fd;size_t i;
+    /* Region refusal: only the reviewed CN and US receivers, and only with
+     * AirPlayReceiverSessionSendCommand bound. */
+    for(i=0;i<sizeof(airplay_profiles)/sizeof(airplay_profiles[0]);i++) {
+        int expected=!strncmp(airplay_profiles[i].firmware,"CN ",3) || !strncmp(airplay_profiles[i].firmware,"US ",3);
+        assert(zoom_supported(airplay_profiles[i].sha256,1)==expected);
+        assert(!zoom_supported(airplay_profiles[i].sha256,0));
+    }
+    assert(!zoom_supported(NULL,1) && !zoom_supported("0000",1));
+    memset(&ops,0,sizeof(ops));send_command=NULL;
+    zoom_configure(&ops,airplay_profiles[0].sha256,airplay_profiles[0].firmware);assert(!ops.zoom && !ops.zoom_read);
+    send_command=zoom_command_stub;
+    zoom_configure(&ops,airplay_profiles[1].sha256,airplay_profiles[1].firmware);assert(!ops.zoom && !ops.zoom_read);
+    zoom_configure(&ops,airplay_profiles[2].sha256,airplay_profiles[2].firmware);
+    assert(ops.zoom==dispatch_zoom && ops.zoom_read==zoom_read && !ops.zoom_invert);
+    /* The command: changeMapZoomLevel{uuid: cluster display, zoomDirection: 0|1}. */
+    assert(!dispatch_zoom((void *)9,1) && zoom_commands==1 && zoom_direction_sent==1 && !strcmp(zoom_uuid_sent,uuid));
+    assert(!dispatch_zoom((void *)9,0) && zoom_commands==2 && zoom_direction_sent==0);
+    assert(live==before);send_command=saved;
+    /* Reader: absent 0, a record its bytes, a directory or oversize -1. */
+    assert(!unsetenv("PCM4_TEST_ZOOM_PATH") && zoom_read(buffer,sizeof(buffer))==0);
+    assert(mkdtemp(dir));snprintf(path,sizeof(path),"%s/rec",dir);
+    assert(!setenv("PCM4_TEST_ZOOM_PATH",path,1) && zoom_read(buffer,sizeof(buffer))==0);
+    fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);
+    assert(write(fd,"PCM4ZOOM1\n1 1 1 1\nEND1\n",23)==23);close(fd);
+    assert(zoom_read(buffer,sizeof(buffer))==23 && !memcmp(buffer,"PCM4ZOOM1\n",10));
+    fd=open(path,O_WRONLY|O_APPEND);assert(fd>=0);
+    for(i=0;i<10;i++)assert(write(fd,"0123456789",10)==10);close(fd);
+    assert(zoom_read(buffer,sizeof(buffer))==-1);
+    assert(!setenv("PCM4_TEST_ZOOM_PATH",dir,1) && zoom_read(buffer,sizeof(buffer))==-1);
+    assert(!unlink(path) && !rmdir(dir) && !unsetenv("PCM4_TEST_ZOOM_PATH"));
+    puts("PASS: cluster zoom region refusal (CN/US only, SendCommand required), changeMapZoomLevel command and bounded record reader");
+}
+/* CN cores 0.6.2-0.6.5: dio_manager's tearDownTheSession and the HTTP
+ * connection close fully tore down one session at once. Stock reads
+ * session->clock, finalizes it (join + free) and clears the field only
+ * afterwards, so both freed one AirTunes clock. The probe models that window;
+ * without the per-session gate ASan reports the double free. */
+static pthread_mutex_t race_lock=PTHREAD_MUTEX_INITIALIZER;
+static void *race_session,*race_clock;
+static int race_inside,race_max,race_finished,race_reenter,race_partial_seen;
+static void race_probe(void *s,CF request)
+{
+    void *clock;
+    if(s!=race_session)return;
+    if(request && raw_lookup(request,"streams")){pthread_mutex_lock(&race_lock);race_partial_seen++;pthread_mutex_unlock(&race_lock);return;}
+    if(race_reenter){race_reenter=0;teardown_hook(s,NULL,0,NULL);} /* Finalizer on this thread. */
+    pthread_mutex_lock(&race_lock);clock=race_clock;
+    if(++race_inside>race_max)race_max=race_inside;pthread_mutex_unlock(&race_lock);
+    {struct timespec delay={0,60000000};nanosleep(&delay,NULL);} /* AirTunesClock_Finalize joins. */
+    free(clock);
+    pthread_mutex_lock(&race_lock);race_clock=NULL;race_inside--;race_finished++;pthread_mutex_unlock(&race_lock);
+}
+struct race_call{CF request;Boolean done;int finished_before_return;};
+static void *race_thread(void *opaque)
+{
+    struct race_call *call=opaque;
+    teardown_hook(race_session,call->request,0,&call->done);
+    pthread_mutex_lock(&race_lock);call->finished_before_return=race_finished;pthread_mutex_unlock(&race_lock);
+    return NULL;
+}
+static void concurrent_teardown_test(void)
+{
+    Mutable session=dict(),partial=dict(),streams=array(),stream=dict(),empty=dict();
+    struct race_call calls[3];pthread_t threads[3];unsigned before=teardown_calls;int i;
+    put_int(stream,"type",110);cf.append(streams,stream);put(partial,"streams",streams);
+    race_session=session;teardown_probe=race_probe;
+    /* 1: HTTP close and dio_manager both tear the session down fully (one with an
+     * empty request, which stock also treats as full). One stock pass runs; the
+     * other waits for it, then returns done without calling stock. */
+    race_clock=malloc(32);race_max=race_finished=0;
+    memset(calls,0,sizeof(calls));calls[1].request=empty;
+    for(i=0;i<2;i++){assert(!pthread_create(&threads[i],NULL,race_thread,&calls[i]));
+        if(!i){struct timespec d={0,10000000};nanosleep(&d,NULL);}}
+    for(i=0;i<2;i++)assert(!pthread_join(threads[i],NULL));
+    assert(race_max==1 && race_finished==1 && teardown_calls==before+1);
+    assert(calls[0].done && calls[1].done && calls[1].finished_before_return==1);
+    /* 2: a stream teardown arriving during a full one is covered by it. */
+    race_clock=malloc(32);race_finished=race_partial_seen=0;memset(calls,0,sizeof(calls));calls[1].request=partial;
+    for(i=0;i<2;i++){assert(!pthread_create(&threads[i],NULL,race_thread,&calls[i]));
+        if(!i){struct timespec d={0,10000000};nanosleep(&d,NULL);}}
+    for(i=0;i<2;i++)assert(!pthread_join(threads[i],NULL));
+    assert(race_finished==1 && !race_partial_seen && calls[1].finished_before_return==1 && !calls[1].done);
+    /* 3: a full teardown waits for a running stream teardown, then runs. */
+    race_clock=malloc(32);race_finished=0;
+    {Boolean done=0;teardown_hook(session,partial,0,&done);assert(race_partial_seen==1);}
+    teardown_hook(session,NULL,0,NULL);assert(race_finished==1);
+    /* 4: re-entry on the tearing thread (stock finalizer) passes through and the
+     * slot is released: a later teardown runs stock again. */
+    race_clock=malloc(32);race_finished=0;race_reenter=1;before=teardown_calls;
+    teardown_hook(session,NULL,0,NULL);
+    assert(race_finished==2 && teardown_calls==before+2);
+    teardown_hook(session,NULL,0,NULL);assert(race_finished==3 && teardown_calls==before+3);
+    for(i=0;i<PCM4_TEARDOWN_SLOTS;i++)assert(!teardown_slots[i].session);
+    teardown_probe=NULL;race_session=NULL;
+    cf.release(empty);cf.release(stream);cf.release(streams);cf.release(partial);cf.release(session);
+    puts("PASS: concurrent full teardowns of one session run stock once (no AirTunes clock double free); stream teardown covered or serialized; same-thread re-entry passes");
+}
 int main(void)
 {
     Mutable display,displays,result,feature_values,descriptor,request,requested;
     signal(SIGPIPE,SIG_IGN); /* Test phone sockets also exercise reset peers. */
-    CF response,selected;Status error=0;int okay;unsigned info_allocations,setup_allocations,allocation_cases=0,teardown_cases=0;
+    CF response,selected;Status error=0;int okay;unsigned info_allocations,setup_allocations,allocation_cases=0,teardown_cases=0,paired_calls;
     {
         uintptr_t image=0x78000000u,offset=0x23860u;void *expected=(void *)(image+offset);
         lookup_next=NULL;lookup_module=expected;lookup_global=(void *)(image+0x1234);
@@ -628,10 +874,14 @@ int main(void)
       teardown_hook(next,NULL,0,&done);
       assert(!worker_started && !key_session && !key_valid);cf.release(next);}
      cf.release(session);}
+    cluster_zoom_test();
+    concurrent_teardown_test();
+    paired_calls=paired_wireless_test(airplay_profile_test("PCM4_TEST_AIRPLAY_CN","CN K0816"));
+    paired_calls+=paired_wireless_test(airplay_profile_test("PCM4_TEST_AIRPLAY_US","US K5186_1"));
     cf.release(request);cf.release(requested);cf.release(descriptor);
     cf.release(cf.boolean_false);cf.release(feature_values);cf.release(displays);cf.release(display);cf.release(result);
     assert(!live);
-    assert(stock_calls==115+profile_info_cases+input_info_cases+allocation_cases+teardown_cases);
+    assert(stock_calls==115+paired_calls+profile_info_cases+input_info_cases+allocation_cases+teardown_cases);
     puts("PASS: auxiliary descriptor, stock features/ownership preserved, repeated info, missing-key and duplicate-stream delegation");
     puts("PASS: stock info/setup/security/start errors preserved; command reentry outside lifecycle lock; 100 auxiliary setup/teardown cycles with stable descriptors and CF objects");
     printf("PASS: %u individual CF string/dictionary/array creation failures across info/setup; stock result/ownership and cleanup retained\n",allocation_cases);

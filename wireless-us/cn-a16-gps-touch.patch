@@ -1,0 +1,141 @@
+--- a/wireless/receiver_bridge/si_location.c
++++ b/wireless/receiver_bridge/si_location.c
+@@ -72,6 +72,33 @@
+             fprintf(stderr, "[dio-timing] pid=%ld CN vehicle GPS sample queued\n", (long)getpid());
+     }
+ }
++/* dio_manager takes utf8()'s address, so its dynamic symbol carries a
++ * canonical PLT address and dlsym(RTLD_DEFAULT) returns that stub inside the
++ * executable, not libutil's code. Resolve through libutil's own handle and
++ * accept the entry only if the loader places it inside libutil.so. */
++static const char *cn_util_utf8(void) {
++    static const char *const names[] = {
++        "libutil.so", "/eso/lib/libutil.so", "/mnt/app/eso/lib/libutil.so",
++    };
++    const char *symbol = "_ZNK4util14UnicodeString84utf8Ev";
++    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
++        void *module = dlopen(names[i], RTLD_NOLOAD | RTLD_LAZY);
++        if (!module) continue;
++        const char *entry = dlsym(module, symbol);
++        Dl_info info;
++        const char *base = NULL;
++        if (entry && dladdr((void *)entry, &info) && info.dli_fname) {
++            base = strrchr(info.dli_fname, '/');
++            base = base ? base + 1 : info.dli_fname;
++        }
++        /* The module stays referenced for the process lifetime, like the
++         * vehicle job that hands us its strings. */
++        if (base && !strcmp(base, "libutil.so"))
++            return entry;
++        dlclose(module);
++    }
++    return NULL;
++}
+ static int cn_location_layout_matches(void) {
+     /* Exact MU0815 util code at utf8()+0x44 reads the storage discriminator,
+      * inline offset, and the two heap-pointer loads. Never execute utf8(). */
+@@ -79,7 +106,7 @@
+         0xe5d43006u, 0xe3130001u, 0x00847007u, 0x1594300cu,
+         0x0287700cu, 0x15933000u, 0x10837007u,
+     };
+-    const char *utf8 = dlsym(RTLD_DEFAULT, "_ZNK4util14UnicodeString84utf8Ev");
++    const char *utf8 = cn_util_utf8();
+     if (!utf8) {
+         fprintf(stderr, "[dio-timing] pid=%ld GPS layout guard: utf8 symbol unavailable\n", (long)getpid());
+         return 0;
+--- a/hook/touch_cursor/pinch.c
++++ b/hook/touch_cursor/pinch.c
+@@ -79,6 +79,7 @@
+     ref (*string)(ref,const char *,uint32_t);
+     ref (*data)(ref,const uint8_t *,long);
+     long (*data_len)(ref);
++    const uint8_t *(*data_ptr)(ref);
+     ref (*copy)(ref,ref,ref,int *);
+     int (*set)(ref,ref,ref,ref);
+     int (*post)(ref,const void *,size_t);
+@@ -158,15 +159,76 @@
+     return target;
+ }
+ 
++/* Logical Maximum of Generic Desktop X (0x30) and Y (0x31) in a HID report
++ * descriptor. The stock reports keep the stock coordinate scale, so the
++ * upgraded descriptor must declare the same ranges: Audi's 1023 x 479 made
++ * the phone stretch PCM4 touches sideways. 0 when absent or ambiguous. */
++static void stock_axis_ranges(const uint8_t *desc, long len, uint32_t *x_max, uint32_t *y_max) {
++    uint32_t usages[8], page = 0;
++    unsigned pending = 0;
++    *x_max = *y_max = 0;
++    for (long i = 0; i < len;) {
++        uint8_t prefix = desc[i];
++        if (prefix == 0xfe) return; /* long items never appear in touch descriptors */
++        unsigned size = prefix & 3u;
++        if (size == 3u) size = 4u;
++        if (i + 1 + (long)size > len) return;
++        uint32_t value = 0;
++        for (unsigned b = 0; b < size; ++b) value |= (uint32_t)desc[i + 1 + b] << (8 * b);
++        switch (prefix & 0xfcu) {
++        case 0x04: page = value; break;                       /* Usage Page */
++        case 0x08: if (pending < 8) usages[pending++] = size == 4 ? value : (page << 16) | value; break;
++        case 0x24:                                            /* Logical Maximum */
++            for (unsigned u = 0; u < pending; ++u) {
++                if (usages[u] == 0x00010030u) *x_max = value;
++                if (usages[u] == 0x00010031u) *y_max = value;
++            }
++            break;
++        case 0x80: case 0x90: case 0xb0: case 0xa0: case 0xc0: pending = 0; break; /* main items */
++        }
++        i += 1 + (long)size;
++    }
++}
++
++/* Patch the 16-bit Logical Maximum that follows Usage (X|Y), Logical Minimum (0). */
++static unsigned set_axis_max(uint8_t *desc, size_t len, uint8_t usage, uint32_t max) {
++    unsigned patched = 0;
++    for (size_t i = 0; i + 6 < len; ++i) {
++        if (desc[i] == 0x09 && desc[i + 1] == usage && desc[i + 2] == 0x15 && desc[i + 3] == 0x00 &&
++            desc[i + 4] == 0x26) {
++            desc[i + 5] = (uint8_t)max;
++            desc[i + 6] = (uint8_t)(max >> 8);
++            ++patched;
++        }
++    }
++    return patched;
++}
++
+ static bool upgrade_touchscreen_descriptor(ref d, long *old_len_out, size_t *new_len_out) {
+     long old_len = -1;
++    uint32_t x_max = 0, y_max = 0;
+     ref old_desc = property(d, "hidDescriptor");
+     if (old_desc) {
+         if (api.data_len) old_len = api.data_len(old_desc);
++        const uint8_t *bytes = api.data_ptr ? api.data_ptr(old_desc) : NULL;
++        if (bytes && old_len > 0 && old_len <= 1024) stock_axis_ranges(bytes, old_len, &x_max, &y_max);
+         api.release(old_desc);
+     }
+     if (old_len_out) *old_len_out = old_len;
+-    ref data = api.data(NULL, k_multitouch_descriptor, (long)sizeof(k_multitouch_descriptor));
++    /* Without the stock ranges keep the stock single-contact descriptor:
++     * correct touch matters more than two-finger pinch. */
++    if (!x_max || !y_max || x_max > 0x7fffu || y_max > 0x7fffu) {
++        LOG_WARN(LOG_MODULE, "Eso_TouchScreen ranges unreadable (x=%u y=%u, %ld B); keeping stock descriptor",
++                 (unsigned)x_max, (unsigned)y_max, old_len);
++        return false;
++    }
++    uint8_t descriptor[sizeof(k_multitouch_descriptor)];
++    memcpy(descriptor, k_multitouch_descriptor, sizeof(descriptor));
++    if (set_axis_max(descriptor, sizeof(descriptor), 0x30, x_max) != 2 ||
++        set_axis_max(descriptor, sizeof(descriptor), 0x31, y_max) != 2) return false;
++    LOG_INFO(LOG_MODULE, "Eso_TouchScreen stock ranges x=0..%u y=0..%u kept in multitouch descriptor",
++             (unsigned)x_max, (unsigned)y_max);
++    ref data = api.data(NULL, descriptor, (long)sizeof(descriptor));
+     if (!data) return false;
+     bool ok = set_property(d,"hidDescriptor",data);
+     api.release(data);
+@@ -318,6 +380,7 @@
+     if (!api.post) goto done;
+ #undef RESOLVE
+     api.data_len = dlsym(library, "CFDataGetLength");
++    api.data_ptr = dlsym(library, "CFDataGetBytePtr");
+     token = (uint32_t)now_ms() ^ ((uint32_t)getpid()<<16);
+     ready = true;
+ done:

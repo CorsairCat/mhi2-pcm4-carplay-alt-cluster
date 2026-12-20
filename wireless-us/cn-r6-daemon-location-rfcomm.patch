@@ -1,0 +1,191 @@
+--- a/daemon/src/control.rs
++++ b/daemon/src/control.rs
+@@ -70,6 +70,10 @@
+     /// A19: also offer VehicleGyroData (21) and VehicleAccelerometerData (22) in the
+     /// LocationInformationComponent. A21: on by default; CP_LOCATION_MOTION=0 turns it off.
+     pub location_motion: bool,
++    /// r6: also offer location on Bluetooth RFCOMM. Phones that never open the
++    /// Wi-Fi iAPChannel (A21r2) otherwise get no GPS at all. On by default;
++    /// CP_LOCATION_RFCOMM=0 restores the tunnel-only offer.
++    pub location_rfcomm: bool,
+     /// A21: file with the current car name (CP_CAR_NAME_FILE), re-read before
+     /// every Identification so a renamed car needs no restart.
+     pub car_name_file: Option<String>,
+@@ -220,6 +224,10 @@
+                 get("CP_LOCATION_MOTION").as_deref().map(str::trim),
+                 Some("0" | "false" | "no" | "off")
+             ),
++            location_rfcomm: !matches!(
++                get("CP_LOCATION_RFCOMM").as_deref().map(str::trim),
++                Some("0" | "false" | "no" | "off")
++            ),
+             car_name_file: env_path(get, "CP_CAR_NAME_FILE"),
+             eap_socket: env_path(get, "CP_EAP_SOCKET"),
+         };
+@@ -299,11 +307,13 @@
+ }
+ 
+ impl Link {
+-    /// iOS subscribes to location on one link only, and while CarPlay runs only
+-    /// the tunnel carries the receiver's GGA/RMC and PASCD; the bridge drops
+-    /// RFCOMM semantic traffic once the tunnel is up.
+-    pub fn offers_location(self) -> bool {
+-        self == Link::Tunnel
++    /// The tunnel always offers location. RFCOMM offers it too unless
++    /// CP_LOCATION_RFCOMM=0 (r6): a phone that opens the tunnel identifies
++    /// again there and subscribes on the tunnel, and once the tunnel is up the
++    /// bridge drops RFCOMM semantic traffic (a late RFCOMM stop cannot end the
++    /// tunnel's subscription); receiver GGA/RMC goes to the tunnel first.
++    pub fn offers_location(self, rfcomm: bool) -> bool {
++        self == Link::Tunnel || rfcomm
+     }
+ }
+ 
+@@ -536,7 +546,7 @@
+             // Not in this link's Identification: never let the receiver answer
+             // it with LocationInformation the phone was not offered here.
+             (_, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+-                if !self.link.offers_location() =>
++                if !self.link.offers_location(self.config.location_rfcomm) =>
+             {
+                 eprintln!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
+                 Ok(None)
+@@ -547,6 +557,10 @@
+                 | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
+                 | 0xad01 | 0xad04,
+             ) => {
++                if matches!(id, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION) {
++                    let what = if id == START_LOCATION_INFORMATION { "start" } else { "stop" };
++                    eprintln!("[iap2] location {what} link={} len={}", self.link, frame.len());
++                }
+                 if id == 0xad01 && frame.len() > 8187 {
+                     if let Some(chunks) = split_applinks_update(frame, 8187) {
+                         if self.semantic.len() + chunks.len() <= 128 {
+@@ -624,7 +638,7 @@
+                 Ok(None)
+             }
+             (Phase::AwaitIdentification, 0x1D00) => {
+-                let location = if self.link.offers_location() { "on" } else { "off" };
++                let location = if self.link.offers_location(self.config.location_rfcomm) { "on" } else { "off" };
+                 eprintln!("[iap2] identification location={location} link={}", self.link);
+                 self.refresh_car_name();
+                 Ok(Some(self.identification_frame()))
+@@ -756,7 +770,7 @@
+     fn identification(&self) -> IdentificationInformation {
+         let ids = |values: &[u16]| -> Vec<u8> {
+             values.iter()
+-                .filter(|&&id| self.link.offers_location() || !is_location_message(id))
++                .filter(|&&id| self.link.offers_location(self.config.location_rfcomm) || !is_location_message(id))
+                 .flat_map(|id| id.to_be_bytes())
+                 .collect()
+         };
+@@ -817,7 +831,7 @@
+             vehicle_status_component: Some(VehicleStatusComponent {
+                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
+             }),
+-            location_information_component: self.link.offers_location().then(|| LocationInformationComponent {
++            location_information_component: self.link.offers_location(self.config.location_rfcomm).then(|| LocationInformationComponent {
+                 id:0x0f22,name:"Location".into(),global_positioning_system_fix_data:true,
+                 recommended_minimum_specific_gps_transit_data:true,
+             }),
+@@ -1126,6 +1140,7 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            location_rfcomm: false,
+             car_name_file: None,
+             eap_socket: None,
+         }
+@@ -1401,6 +1416,44 @@
+     }
+ 
+     #[test]
++    fn bluetooth_identification_offers_location_when_configured() {
++        let mut cfg = config();
++        cfg.location_rfcomm = true;
++        cfg.location_motion = true;
++        let reply = ControlMachine::new(cfg.clone(), TestAuth)
++            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
++        let tunnel = ControlMachine::new_for_tunnel(cfg, TestAuth)
++            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
++        let identity = IdentificationInformation::decode(&reply).unwrap();
++        let tunnel_identity = IdentificationInformation::decode(&tunnel).unwrap();
++        assert!(identity.location_information_component.is_some());
++        assert_eq!(identity.location_information_component, tunnel_identity.location_information_component);
++        for id in [START_LOCATION_INFORMATION, STOP_LOCATION_INFORMATION] {
++            assert!(identity.messages_received_from_accessory.chunks_exact(2)
++                .any(|m| u16::from_be_bytes([m[0], m[1]]) == id));
++        }
++        assert!(identity.messages_sent_by_accessory.chunks_exact(2)
++            .any(|m| u16::from_be_bytes([m[0], m[1]]) == LOCATION_INFORMATION));
++        // The motion splice (gyro, accelerometer) rides on Bluetooth too.
++        assert!(reply.windows(12).any(|w| w == [0, 4, 0, 20, 0, 4, 0, 21, 0, 4, 0, 22]));
++    }
++
++    #[test]
++    fn location_requests_reach_the_receiver_on_bluetooth_when_configured() {
++        let start = [0x40, 0x40, 0, 6, 0xff, 0xfa];
++        let stop = [0x40, 0x40, 0, 6, 0xff, 0xfc];
++        let mut cfg = config();
++        cfg.location_rfcomm = true;
++        let mut machine = ControlMachine::new(cfg, TestAuth);
++        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
++        machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
++        assert_eq!(machine.handle(&start).unwrap(), None);
++        assert_eq!(machine.handle(&stop).unwrap(), None);
++        let queued: Vec<_> = std::iter::from_fn(|| machine.take_semantic()).collect();
++        assert_eq!(queued, vec![start.to_vec(), stop.to_vec()]);
++    }
++
++    #[test]
+     fn location_requests_reach_the_receiver_only_on_the_tunnel() {
+         let start = [0x40, 0x40, 0, 6, 0xff, 0xfa];
+         let stop = [0x40, 0x40, 0, 6, 0xff, 0xfc];
+@@ -1703,6 +1756,9 @@
+         assert_eq!(cfg_default.vehicle_display_name, "Test Manufacturer");
+         // A21: motion is offered unless CP_LOCATION_MOTION switches it off.
+         assert!(cfg_default.location_motion);
++        assert!(cfg_default.location_rfcomm);
++        assert!(!base(&[("CP_LOCATION_RFCOMM", "0")]).unwrap().location_rfcomm);
++        assert!(base(&[("CP_LOCATION_RFCOMM", "1")]).unwrap().location_rfcomm);
+         assert!(!base(&[("CP_LOCATION_MOTION", "0")]).unwrap().location_motion);
+         assert!(base(&[("CP_LOCATION_MOTION", "1")]).unwrap().location_motion);
+         assert!(cfg_default.eap_socket.is_none() && cfg_default.car_name_file.is_none());
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -3086,6 +3086,7 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            location_rfcomm: false,
+             car_name_file: None,
+             eap_socket: None,
+         };
+--- a/daemon/src/iap_tunnel.rs
++++ b/daemon/src/iap_tunnel.rs
+@@ -564,6 +564,7 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            location_rfcomm: false,
+             car_name_file: None,
+             eap_socket: None,
+         };
+@@ -730,6 +731,7 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Porsche".into(),
+             location_motion: true,
++            location_rfcomm: false,
+             car_name_file,
+             eap_socket,
+         }
+--- a/daemon/src/carplay_control.rs
++++ b/daemon/src/carplay_control.rs
+@@ -573,6 +573,7 @@
+             supported_languages: vec!["en".into()],
+             vehicle_display_name: "Audi".into(),
+             location_motion: false,
++            location_rfcomm: false,
+             car_name_file: None,
+             eap_socket: None,
+         }

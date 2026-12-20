@@ -11,7 +11,46 @@ The project adapts the auxiliary-display ("Alt Screen") approach from the Audi
 MHI2 projects to Porsche firmware, graphics routing and HMI logic. It requests
 an additional presentation from the phone; it does not mirror the center screen.
 
-## Download wired v0.4.2
+## Wireless CarPlay v0.6.15-alpha (test version)
+
+> [!WARNING]
+> **v0.6.15-alpha is a test pre-release. Use it with caution.**
+> - It changes system files on the PCM.
+> - Two of its four firmware profiles (CN P1502 / MU1502 and ER MU1394) have never been tested in a car.
+> - Before installing, make sure you can open the GEM and know how to restore stock.
+> - If you want the stable version, use wired v0.4.7 below.
+
+[Download v0.6.15-alpha][wireless-alpha]: one universal SD card for US MU1476, CN K0816 / MU0815, CN P1502 / MU1502 and ER MU1394. It ships with `INSTALL.html`, a log card and a restore card.
+
+**Features**
+- **Wireless CarPlay** over the PCM's own Wi‑Fi:
+  - pairing through the PCM's Bluetooth;
+  - the car dials known phones automatically;
+  - the iPhone's new-phone prompt.
+- **Alt Screen** cluster map over wireless, with the Standard and Cayenne 958 cluster layouts.
+- **CarPlay settings page** in the PCM, including the wireless options.
+- **Track info and Siri voice** over wireless.
+- **Fallbacks:**
+  - until wireless is confirmed working, every restart falls back to wired CarPlay;
+  - after a firmware update, wireless switches itself off;
+  - any firmware that doesn't match is refused and nothing is changed.
+- **Restore and logs:**
+  - Restore stock from the GEM, or with the restore card without the GEM;
+  - a log card for start-up problems;
+  - Collect logs in the GEM. The logs contain no phone or car identifiers.
+
+**Before installing**
+- Switch the car's Wi‑Fi on: **PHONE** page → **OPT** → **Set phone** → **Wi‑Fi settings**.
+- On the universal card, run **PCM4_CarPlay_Advanced → Check firmware profile** first.
+
+**Known issues**
+- **CN K0816 / MU0815:** in rare cases the start-up screen stays blank while the camera and CarPlay still work. 0.6.15 includes a fix that has not yet been tested in a car.
+- **Cluster:** switching the cluster back to map plus directions during a drive doesn't work yet.
+- **Not tested:** a wired phone and a wireless phone at the same time.
+
+See the [release notes][wireless-alpha] for full install and restore steps.
+
+## Download wired v0.4.7
 
 Choose the ZIP that matches the PCM firmware train and MU. These are
 experimental SD installers. Their region checks, backup, install and restore
@@ -24,7 +63,12 @@ checks.
 | EU | `MHI2_ER_POG11_K5126_1` / MU1394 | [EU wired Alt Screen ZIP][eu-wired] |
 | US | `MHI2_US_POG11_K5186_1` / MU1476 | [US wired Alt Screen ZIP][us-wired] |
 
-[Latest GitHub release][latest-release] · [v0.4.2 SHA-256 checksums][wired-checksums] · [Wired release verification](docs/research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
+New since v0.4.2:
+- **CarPlay settings page** (CAR > CarPlay settings): a cockpit picture and a preview of the cluster view. Labels in English, German, French, Italian, Spanish and Chinese.
+- **Cluster display choice:** Standard (448, the default) or Cayenne 958, for Cayenne 958.2 retrofits whose cluster shows the map in its top-left corner. Cayenne 958 is experimental.
+- **Upgrade:** earlier v0.4.x users can install v0.4.7 over their current version. Existing settings are kept.
+
+[Latest GitHub release][latest-release] · [v0.4.7 SHA-256 checksums][wired-checksums] · [Wired release verification](docs/research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
 
 ### Install from SD1
 
@@ -37,7 +81,7 @@ checks.
 The card installs application files on the matching firmware through GEM. It
 is not a firmware update; firmware flashing and M.I.B. setup use their own
 media and procedures. If an older installer left a lock, fully restart the PCM
-before using v0.4.2. [Full SD setup and recovery instructions](docs/INSTALL_WITH_MIB.md)
+before using v0.4.7. [Full SD setup and recovery instructions](docs/INSTALL_WITH_MIB.md)
 
 ### Firmware not listed? Export it for porting
 
@@ -71,19 +115,12 @@ age -r age16kygjjhks56jke6fu76x4vump3hzlfu28yvg5z4lqh78epfpyqts3vrg8c \
 The encrypted file is usually too large to attach to an issue. Upload it to a
 file-sharing service and post the link in the issue.
 
-### Wireless CarPlay (in testing)
-
-Wireless CarPlay over the PCM's own Wi-Fi hotspot, with the cluster view, is in
-vehicle testing and is not part of the public release. Each wireless card
-checks the car's firmware files against a known profile before it changes
-anything; on any mismatch the car keeps stock wired CarPlay.
-[CN trial notes](docs/CN_MU0815_RUNTIME_TRIAL.md) · [US trial notes](docs/US_MU1476_RUNTIME_TRIAL.md)
-
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[cn-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-cn-k0816-mu0815-wired-alt-screen-v0.4.2-sd.zip
-[eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.2-sd.zip
-[us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-us-mu1476-wired-alt-screen-v0.4.2-sd.zip
-[wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/SHA256SUMS.txt
+[cn-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-cn-k0816-mu0815-wired-alt-screen-v0.4.7-sd.zip
+[eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.7-sd.zip
+[us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-us-mu1476-wired-alt-screen-v0.4.7-sd.zip
+[wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/SHA256SUMS.txt
+[wireless-alpha]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.6.15-alpha
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
 
 ## Vehicle demos
@@ -98,13 +135,12 @@ Photos from development and test vehicles.
 
 *CarPlay settings entry in the stock CAR menu.*
 
-![CarPlay settings subpage in Simplified Chinese on a CN PCM4](docs/images/carplay-settings-page-zh-demo.jpg)
+The CarPlay settings page (CAR > CarPlay settings) follows the PCM language: English, German, French, Italian, Spanish, Simplified and Traditional Chinese. It controls:
+- cluster CarPlay on or off;
+- cluster mode: map, instructions or both;
+- speed limit and arrival time.
 
-*The full-width CarPlay settings subpage inside the stock CAR settings, following
-the PCM language (here Simplified Chinese): cluster CarPlay on/off, cluster mode
-(map, instructions or both), speed limit and arrival time. The v0.4.2 page has
-English, German, French, Italian, Spanish, Simplified Chinese and Traditional
-Chinese text.*
+It also shows a cockpit picture and a preview of the cluster view.
 
 ## Guides
 
@@ -121,8 +157,8 @@ Chinese text.*
 | --- | --- |
 | Vehicle | Porsche Macan, PCM4 / MHI2 |
 | Development reference | `MHI2_US_POG11_K5186_1` / MU1476 |
-| Release compatibility | CN MU0815, EU MU1394 and US MU1476 with matching component identities |
-| Connection | USB in v0.4.2; wireless in testing |
+| Release compatibility | Wired: CN MU0815, EU MU1394 and US MU1476. Wireless alpha: also CN P1502 / MU1502. Each requires matching component identities. |
+| Connection | USB in v0.4.7; wireless in the v0.6.15-alpha test pre-release |
 | Video profile | 448×448, up to 30 fps; default safe area 240×360 at (104,44); 110×110 mm advertised size |
 | Graphics and HMI route | NvSS output0, displayable 60, terminal 1, context 900 = [60] |
 

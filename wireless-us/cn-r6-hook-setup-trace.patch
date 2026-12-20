@@ -1,0 +1,117 @@
+--- a/hook/wireless/iap_channel.c
++++ b/hook/wireless/iap_channel.c
+@@ -44,6 +44,7 @@
+ #include <netinet/tcp.h>
+ #include <poll.h>
+ #include <pthread.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -257,6 +258,98 @@
+ {
+     pthread_once(&icf_once, resolve_icf);
+     return icf.ready;
++}
++
++/* r6 setup trace. A21r2: one iPhone never got the tunnel (no "iAPChannel" in
++ * what the hook read), so record what each SETUP request asks for: feature
++ * names, stream types, the first 8 characters of a stream's clientTypeUUID
++ * (an Apple protocol constant), iOS build, model and AirPlay version. Device
++ * IDs, names, MACs and keys are never read. Strings are read only after a
++ * CFStringGetTypeID check (resolved on its own; absent means no strings). */
++static uint32_t (*setup_str_type)(void);
++static pthread_once_t setup_str_once = PTHREAD_ONCE_INIT;
++static void resolve_setup_str_type(void)
++{
++    *(void **)(&setup_str_type) = dlsym(RTLD_DEFAULT, "CFStringGetTypeID");
++}
++
++static void setup_text(const void *value, char *out, size_t cap, size_t keep)
++{
++    size_t i;
++    if (!cap) return;
++    out[0] = 0;
++    if (!value || !setup_str_type || icf.type(value) != setup_str_type() ||
++        !icf.str_cstr(value, out, (long)cap, 0x08000100)) {
++        snprintf(out, cap, "-");
++        return;
++    }
++    for (i = 0; out[i]; ++i) {
++        char c = out[i];
++        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
++              c == '.' || c == '-' || c == '_' || c == ','))
++            out[i] = '_';
++    }
++    if (keep && i > keep) out[keep] = 0;
++}
++
++static const void *setup_get(const void *dict, const char *name)
++{
++    void *key;
++    const void *value;
++    if (!dict || icf.type(dict) != icf.dict_type()) return NULL;
++    key = icf.string(NULL, name, 0x08000100);
++    if (!key) return NULL;
++    value = icf.dict_get(dict, key);
++    icf.release(key);
++    return value;
++}
++
++static void setup_append(char *buf, size_t cap, const char *item)
++{
++    size_t used = strlen(buf);
++    if (used + 1 >= cap) return;
++    snprintf(buf + used, cap - used, "%s%s", used ? "," : "", item);
++}
++
++static void log_setup_request(const void *request)
++{
++    char feats[256] = "", streams[160] = "", item[64], build[24], model[24], source[24];
++    const void *array;
++    long n, i;
++    if (!request || icf.type(request) != icf.dict_type()) return;
++    pthread_once(&setup_str_once, resolve_setup_str_type);
++    array = setup_get(request, "features");
++    if (array && icf.type(array) == icf.array_type()) {
++        n = icf.arr_count(array);
++        for (i = 0; i < n && i < 16; ++i) {
++            setup_text(icf.arr_at(array, i), item, sizeof(item), 32);
++            setup_append(feats, sizeof(feats), item);
++        }
++    } else snprintf(feats, sizeof(feats), "%s", array ? "not-array" : "none");
++    array = setup_get(request, "streams");
++    if (array && icf.type(array) == icf.array_type()) {
++        n = icf.arr_count(array);
++        for (i = 0; i < n && i < 8; ++i) {
++            const void *stream = icf.arr_at(array, i);
++            const void *type = setup_get(stream, "type");
++            char uuid[40];
++            int64_t type_value = -1;
++            if (type) {
++                void *key = icf.string(NULL, "type", 0x08000100);
++                int err = 0;
++                if (key) { type_value = icf.dict_i64(stream, key, &err); icf.release(key); }
++                if (err) type_value = -1;
++            }
++            setup_text(setup_get(stream, "clientTypeUUID"), uuid, sizeof(uuid), 8);
++            snprintf(item, sizeof(item), "%lld/%s", (long long)type_value, uuid);
++            setup_append(streams, sizeof(streams), item);
++        }
++    } else snprintf(streams, sizeof(streams), "%s", array ? "not-array" : "none");
++    setup_text(setup_get(request, "osBuildVersion"), build, sizeof(build), 0);
++    setup_text(setup_get(request, "model"), model, sizeof(model), 0);
++    setup_text(setup_get(request, "sourceVersion"), source, sizeof(source), 0);
++    LOG_WARN(LOG_MODULE, "phone SETUP: features=[%s] streams=[%s] os=%s model=%s source=%s",
++             feats, streams, build, model, source);
+ }
+ 
+ static int array_contains_str(const void *arr, const char *needle)
+@@ -1024,6 +1117,7 @@
+ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
+ {
+     if (!setup || !setup->session || !cp_dio_owner_is_wireless() || !icf_init()) return;
++    log_setup_request(setup->request);
+     if (setup->result != 0 || !setup->response) {
+         cp_iap_channel_clear_staged(setup->session);
+         return;

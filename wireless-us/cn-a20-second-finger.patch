@@ -1,0 +1,349 @@
+--- a/hook/touch_cursor/pinch.c
++++ b/hook/touch_cursor/pinch.c
+@@ -97,6 +97,7 @@
+ static uint8_t last_report[10];
+ static uint32_t pinch_frames;
+ static bool ready, held;
++static uint32_t axis_x_max, axis_y_max; /* stock Eso_TouchScreen ranges, 0 until upgraded */
+ 
+ static uint64_t now_ms(void) {
+     struct timespec ts;
+@@ -226,12 +227,17 @@
+     memcpy(descriptor, k_multitouch_descriptor, sizeof(descriptor));
+     if (set_axis_max(descriptor, sizeof(descriptor), 0x30, x_max) != 2 ||
+         set_axis_max(descriptor, sizeof(descriptor), 0x31, y_max) != 2) return false;
+-    LOG_INFO(LOG_MODULE, "Eso_TouchScreen stock ranges x=0..%u y=0..%u kept in multitouch descriptor",
++    /* WARN: the car's evidence log hides INFO, and these lines prove the upgrade. */
++    LOG_WARN(LOG_MODULE, "Eso_TouchScreen stock ranges x=0..%u y=0..%u kept in multitouch descriptor",
+              (unsigned)x_max, (unsigned)y_max);
+     ref data = api.data(NULL, descriptor, (long)sizeof(descriptor));
+     if (!data) return false;
+     bool ok = set_property(d,"hidDescriptor",data);
+     api.release(data);
++    if (ok) {
++        __atomic_store_n(&axis_x_max, x_max, __ATOMIC_RELEASE);
++        __atomic_store_n(&axis_y_max, y_max, __ATOMIC_RELEASE);
++    }
+     if (ok && new_len_out) *new_len_out = sizeof(k_multitouch_descriptor);
+     return ok;
+ }
+@@ -258,7 +264,7 @@
+             __atomic_store_n(&g_upgraded_dev, device, __ATOMIC_RELEASE);
+             if (session) owner = session;
+             if (!++token) ++token;
+-            LOG_INFO(LOG_MODULE, "upgraded Eso_TouchScreen (%p) to 2-contact multitouch (%ld -> %zu B)",
++            LOG_WARN(LOG_MODULE, "upgraded Eso_TouchScreen (%p) to 2-contact multitouch (%ld -> %zu B)",
+                      device, old_len, new_len);
+             publish();
+         } else {
+@@ -271,6 +277,149 @@
+     pthread_mutex_unlock(&mutex);
+ }
+ 
++static void put_le16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v & 0xFFu); p[1] = (uint8_t)(v >> 8); }
++
++/* ---- Second finger from the PCM touchscreen (A20) ------------------------
++ * The HMI sends both fingers (DSICarplay.postTouchEvent with two TouchEvents),
++ * but stock dio_manager's sendTouchScreenHIDReport fills the single-contact
++ * report from element 0 only, so the upgraded descriptor's slot 1 stayed
++ * lifted and the phone never saw a two-finger gesture (A18).
++ *
++ * CN K0816 dio_manager (non-PIE, base 0x100000):
++ *   0x15b08c add r6,r4,#272            e2846e11
++ *   0x15b090 bl  HIDSingleTouchScreenFillReport (PLT 0x112adc)   ebfede91
++ *   0x15b094 return address
++ *   r8 = SharedPtr<CIPtrArray<TouchEvent>>*: [r8] storage, [r8+4] array;
++ *   array = {count, SharedPtr<TouchEvent> data[]}: element i at data+8i,
++ *   TouchEvent* at +4; TouchEvent x u16 at +0, y u16 at +4
++ *   (element 0 read at 0x15b0f4..0x15b108 and 0x15b0dc..0x15b0ec).
++ * The PLT has a canonical address (dynsym st_value 0x112adc), so a pointer to
++ * the real function would be dio's own stub and recurse into this one. The
++ * stock body is five byte stores (libairplay 0x60a4c) and is reproduced here.
++ * The trampoline passes r8 and the caller's return address. The second finger
++ * is used only when the return address and code words match and element 0
++ * equals the x/y the stock code passed; anything else keeps one finger. */
++#define DIO_FILL_RETURN 0x0015b094u
++#define SECOND_RING 8
++#define SECOND_MAX_AGE_MS 250u
++
++static pthread_mutex_t second_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct { uint8_t report[5]; uint16_t x, y; uint64_t ms; bool used; } second_ring[SECOND_RING];
++static unsigned second_head;
++static int dio_layout; /* 0 unchecked, 1 matches, -1 differs */
++static bool second_active;
++static uint32_t second_frames;
++
++
++#ifdef CURSOR_PINCH_TESTING
++/* The test maps dio's 32-bit addresses onto host memory. */
++static uint32_t testing_rd32(uint32_t addr);
++static uint16_t testing_rd16(uint32_t addr);
++#define rd32 testing_rd32
++#define rd16 testing_rd16
++#else
++static uint32_t rd32(uint32_t addr) { return *(const volatile uint32_t *)(uintptr_t)addr; }
++static uint16_t rd16(uint32_t addr) { return *(const volatile uint16_t *)(uintptr_t)addr; }
++#endif
++
++static bool plausible_ptr(uint32_t p) { return p >= 0x1000u && !(p & 3u); }
++
++static bool dio_code_matches(void) {
++    return rd32(DIO_FILL_RETURN - 8u) == 0xe2846e11u && rd32(DIO_FILL_RETURN - 4u) == 0xebfede91u &&
++           rd32(0x0015b0e8u) == 0xe5903004u && rd32(0x0015b0ecu) == 0xe1d330b4u &&
++           rd32(0x0015b100u) == 0xe5903004u && rd32(0x0015b108u) == 0xe1d320b0u;
++}
++
++/* Reads finger 2 of the event array at r8; false keeps one finger. */
++static bool second_finger(uint32_t shared, unsigned x, unsigned y, uint16_t *x2, uint16_t *y2) {
++    if (!plausible_ptr(shared) || !rd32(shared)) return false;
++    uint32_t array = rd32(shared + 4u);
++    if (!plausible_ptr(array)) return false;
++    uint32_t count = rd32(array), data = rd32(array + 4u);
++    if (count < 2u || count > 10u || !plausible_ptr(data)) return false;
++    uint32_t e0 = rd32(data + 4u), e1 = rd32(data + 12u);
++    if (!rd32(data) || !plausible_ptr(e0) || !rd32(data + 8u) || !plausible_ptr(e1)) return false;
++    uint32_t gap = e1 > e0 ? e1 - e0 : e0 - e1;
++    if (gap > 0x100000u || rd16(e0) != (uint16_t)x || rd16(e0 + 4u) != (uint16_t)y) return false;
++    uint32_t xm = __atomic_load_n(&axis_x_max, __ATOMIC_ACQUIRE), ym = __atomic_load_n(&axis_y_max, __ATOMIC_ACQUIRE);
++    uint16_t fx = rd16(e1), fy = rd16(e1 + 4u);
++    if (!xm || !ym || fx > xm || fy > ym) return false;
++    *x2 = fx;
++    *y2 = fy;
++    return true;
++}
++
++__attribute__((visibility("hidden"), used, noinline))
++void *pinch_fill_report(uint8_t *report, unsigned touching, unsigned x, unsigned y,
++                        uint32_t events, uint32_t caller) {
++    report[0] = (uint8_t)touching;
++    report[1] = (uint8_t)x; report[2] = (uint8_t)(x >> 8);
++    report[3] = (uint8_t)y; report[4] = (uint8_t)(y >> 8);
++    if (caller != DIO_FILL_RETURN || !touching || !__atomic_load_n(&g_upgraded_dev, __ATOMIC_ACQUIRE)) return report;
++    pthread_mutex_lock(&second_mutex);
++    if (!dio_layout) {
++        dio_layout = dio_code_matches() ? 1 : -1;
++        if (dio_layout > 0) LOG_WARN(LOG_MODULE, "two-finger touch: dio_manager touch report layout matches");
++        else LOG_WARN(LOG_MODULE, "two-finger touch: dio_manager code differs; one finger only");
++    }
++    uint16_t x2, y2;
++    if (dio_layout > 0 && second_finger(events, x, y, &x2, &y2)) {
++        unsigned i = second_head++ % SECOND_RING;
++        memcpy(second_ring[i].report, report, 5);
++        second_ring[i].x = x2;
++        second_ring[i].y = y2;
++        second_ring[i].ms = now_ms();
++        second_ring[i].used = false;
++    }
++    pthread_mutex_unlock(&second_mutex);
++    return report;
++}
++
++/* Fills slot 1 of a promoted report when the matching fill saw a second finger. */
++static void add_second_finger(const uint8_t *in, uint8_t *buf) {
++    bool found = false;
++    pthread_mutex_lock(&second_mutex);
++    uint64_t now = now_ms();
++    for (unsigned n = 0; in && n < SECOND_RING && !found; n++) {
++        unsigned i = (second_head - 1u - n) % SECOND_RING;
++        if (second_ring[i].used || now - second_ring[i].ms > SECOND_MAX_AGE_MS ||
++            memcmp(second_ring[i].report, in, 5) != 0) continue;
++        second_ring[i].used = true;
++        buf[5] = (uint8_t)(FINGER_FLAG_ACTIVE | 1u);
++        put_le16(buf + 6, second_ring[i].x);
++        put_le16(buf + 8, second_ring[i].y);
++        found = true;
++    }
++    if (found && !second_active) LOG_WARN(LOG_MODULE, "two-finger touch started");
++    if (!found && second_active) LOG_WARN(LOG_MODULE, "two-finger touch ended after %u reports", (unsigned)second_frames);
++    if (found) second_frames = second_active ? second_frames + 1u : 1u;
++    second_active = found;
++    pthread_mutex_unlock(&second_mutex);
++}
++
++#if !ENABLE_STATE_TRACE && !defined(CURSOR_PINCH_TESTING) && defined(__arm__)
++/* Exported over libairplay's HIDSingleTouchScreenFillReport(report, touching, x, y). */
++__asm__(
++    ".text\n"
++    ".align 2\n"
++    ".arm\n"
++    ".global HIDSingleTouchScreenFillReport\n"
++    ".type HIDSingleTouchScreenFillReport, %function\n"
++    "HIDSingleTouchScreenFillReport:\n"
++    "    push {r4, lr}\n"
++    "    sub sp, sp, #8\n"
++    "    str r8, [sp]\n"           /* arg 5: the event array */
++    "    str lr, [sp, #4]\n"       /* arg 6: the caller */
++    "    bl pinch_fill_report\n"
++    "    add sp, sp, #8\n"
++    "    pop {r4, pc}\n"
++    ".size HIDSingleTouchScreenFillReport, .-HIDSingleTouchScreenFillReport\n"
++#ifdef __thumb__
++    ".thumb\n"
++#endif
++);
++#endif
++
+ int cursor_pinch_intercept_post(void *hid_device, const void *report, size_t report_len,
+                                 cursor_pinch_hid_post_fn real_post) {
+     if (!real_post) return -1;
+@@ -291,6 +440,8 @@
+         memcpy(buf + 1u, in + 1u, 4u);
+         buf[5] = 0x01u;
+         memset(buf + 6u, 0, 4u);
++        if (in[0] & 1u) add_second_finger(in, buf);
++        else add_second_finger(NULL, NULL);
+         return real_post(hid_device, buf, sizeof(buf));
+     }
+     return real_post(hid_device, report, report_len);
+@@ -307,7 +458,6 @@
+ #endif
+ 
+ static unsigned le16(const uint8_t *p) { return p[0] + ((unsigned)p[1] << 8); }
+-static void put_le16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v & 0xFFu); p[1] = (uint8_t)(v >> 8); }
+ 
+ static void command(uint16_t type,uint8_t flags,const uint8_t *p,uint32_t len,void *ctx) {
+     (void)type; (void)ctx;
+--- a/tests/cursor_pinch_test.c
++++ b/tests/cursor_pinch_test.c
+@@ -8,6 +8,36 @@
+ /* Exercise in-place Eso_TouchScreen transducer-indexed 129-byte upgrade,
+  * 5->10 byte single-touch promotion, pass-through for non-touchscreen HIDs,
+  * and 2-contact pinch lifecycle (slot 0 = index 0, slot 1 = index 1). */
++/* Fake 32-bit dio address space for the second-finger reader. */
++#define SHARED 0x00200000u
++#define ARRAY  0x00200010u
++#define DATA   0x00200020u
++#define EV0    0x00200040u
++#define EV1    0x00200080u
++static uint8_t fake_mem[0x100];
++static uint32_t fake_code[6];
++static void mem_set32(uint32_t a, uint32_t v) { memcpy(fake_mem + (a - SHARED), &v, 4); }
++static void mem_set16(uint32_t a, uint16_t v) { memcpy(fake_mem + (a - SHARED), &v, 2); }
++static uint32_t testing_rd32(uint32_t a) {
++    static const uint32_t code_at[6] = { 0x15b08c, 0x15b090, 0x15b0e8, 0x15b0ec, 0x15b100, 0x15b108 };
++    for (int i = 0; i < 6; i++) if (a == code_at[i]) return fake_code[i];
++    assert(a >= SHARED && a + 4 <= SHARED + sizeof(fake_mem));
++    uint32_t v; memcpy(&v, fake_mem + (a - SHARED), 4); return v;
++}
++static uint16_t testing_rd16(uint32_t a) {
++    assert(a >= SHARED && a + 2 <= SHARED + sizeof(fake_mem));
++    uint16_t v; memcpy(&v, fake_mem + (a - SHARED), 2); return v;
++}
++static void set_dio_code(int stock) {
++    static const uint32_t words[6] = { 0xe2846e11, 0xebfede91, 0xe5903004, 0xe1d330b4, 0xe5903004, 0xe1d320b0 };
++    memcpy(fake_code, words, sizeof(words));
++    if (!stock) fake_code[1] = 0xebfede90;
++    mem_set32(SHARED, 1); mem_set32(SHARED + 4, ARRAY);
++    mem_set32(ARRAY, 2); mem_set32(ARRAY + 4, DATA);
++    mem_set32(DATA, 1); mem_set32(DATA + 4, EV0); mem_set32(DATA + 8, 1); mem_set32(DATA + 12, EV1);
++    mem_set16(EV0, 100); mem_set16(EV0 + 4, 17); mem_set16(EV1, 300); mem_set16(EV1 + 4, 200);
++}
++
+ static int posts, retained, released, desc_sets, ready_publishes;
+ static uint32_t last_ready_token;
+ static uint8_t observed[16];
+@@ -32,9 +62,19 @@
+     assert(len == 129);
+     assert(b[0] == 0x05 && b[1] == 0x0d && b[2] == 0x09 && b[3] == 0x04);
+     assert(b[12] == 0x09 && b[13] == 0x38); /* Transducer Index */
++    assert(b[44] == 0x26 && b[45] == 0x1f && b[46] == 0x03); /* X max 799 kept */
+     return &fake_new_desc;
+ }
+-static long mock_data_len(ref d) { return d == &fake_old_desc ? 61 : 129; }
++/* Stock single-contact Eso_TouchScreen: X 0..799, Y 0..479 (54 bytes). */
++static const uint8_t stock_desc[] = {
++    0x05,0x0d, 0x09,0x04, 0xa1,0x01, 0x05,0x0d, 0x09,0x22, 0xa1,0x02,
++    0x09,0x42, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
++    0x75,0x07, 0x95,0x01, 0x81,0x03,
++    0x05,0x01, 0x09,0x30, 0x15,0x00, 0x26,0x1f,0x03, 0x75,0x10, 0x95,0x01, 0x81,0x02,
++    0x09,0x31, 0x26,0xdf,0x01, 0x81,0x02, 0xc0, 0xc0
++};
++static long mock_data_len(ref d) { return d == &fake_old_desc ? (long)sizeof(stock_desc) : 129; }
++static const uint8_t *mock_data_ptr(ref d) { return d == &fake_old_desc ? stock_desc : NULL; }
+ static ref mock_copy(ref d, ref k, ref q, int *err) {
+     (void)q; if (err) *err = 0;
+     const char *ks = (const char *)k;
+@@ -84,6 +124,7 @@
+     api.string     = mock_string;
+     api.data       = mock_data;
+     api.data_len   = mock_data_len;
++    api.data_ptr   = mock_data_ptr;
+     api.copy       = mock_copy;
+     api.set        = mock_set;
+     api.post       = post;
+@@ -160,9 +201,51 @@
+     assert(cursor_pinch_intercept_post(&fake_touch_dev, single_down, 5, post) == 0);
+     assert(posts == 10 && observed_len == 10);
+ 
++    /* 4b. A20 second finger: the dio fill captures finger 2 from the event array,
++     *     the promoted 10-byte report carries it in slot 1. */
++    {
++        uint8_t rep[5];
++        int before = posts;
++        pinch_fill_report(rep, 1, 0x1234, 0x0567, 0, 0);
++        uint8_t enc[] = { 1, 0x34, 0x12, 0x67, 0x05 }; /* libairplay 0x60a4c: five byte stores */
++        assert(memcmp(rep, enc, 5) == 0);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++        set_dio_code(1);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN);
++        assert(memcmp(rep, single_down, 5) == 0 && dio_layout == 1);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0);
++        uint8_t expect_two[] = { 0xC0, 100, 0, 17, 0, 0xC1, 44, 1, 200, 0 };
++        assert(posts == before + 2 && observed_len == 10 && memcmp(observed, expect_two, 10) == 0);
++        /* The capture is used once: a repeated report without a fill lifts finger 2. */
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0);
++        assert(observed[5] == 0x01 && observed[6] == 0);
++        /* Wrong caller, element 0 mismatch, count 1, out-of-range finger, no array: one finger. */
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN + 4);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++        pinch_fill_report(rep, 1, 101, 17, SHARED, DIO_FILL_RETURN);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++        mem_set32(ARRAY, 1);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++        mem_set32(ARRAY, 2); mem_set16(EV1, 800);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++        mem_set16(EV1, 300);
++        pinch_fill_report(rep, 1, 100, 17, 0, DIO_FILL_RETURN);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++        /* Lift: touching=0 lifts both slots. */
++        pinch_fill_report(rep, 0, 100, 17, SHARED, DIO_FILL_RETURN);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[0] == 0 && observed[5] == 0x01);
++        /* Different dio code: checked once, then one finger only. */
++        dio_layout = 0; set_dio_code(0);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN);
++        assert(dio_layout == -1);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0 && observed[5] == 0x01);
++    }
++
+     /* 5. Module shutdown clears upgraded hook and releases retained ref. */
+     shutdown_module();
+     assert(!device && !g_upgraded_dev && retained == released && released == 2 && last_ready_token == 0);
+-    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch)");
++    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch, dio second finger)");
+     return 0;
+ }
+--- a/hook/carplay_hook.exports.map
++++ b/hook/carplay_hook.exports.map
+@@ -50,6 +50,7 @@
+         CinemoCreateIAP;
+         HIDDevicePostReport;
+         HIDRemotePlaybackFillReport;
++        HIDSingleTouchScreenFillReport;
+         _ZN12NmeTransport4RecvER8NmeArrayIhE;
+         _ZN12NmeTransport4SendEPKhjPj;
+         _ZN14NmeIAP2Message6DecodeEPKhi;
+--- a/scripts/build_hook_common.sh
++++ b/scripts/build_hook_common.sh
+@@ -236,7 +236,9 @@
+         }
+     " /src/hook/carplay_hook.exports.map | sort > /tmp/hook_exports_expected_all
+     if [ "$TRACE_ENABLED" = "1" ]; then
+-        cp /tmp/hook_exports_expected_all /tmp/hook_exports_expected
++        # pinch.c compiles the dio second-finger seam out of trace builds.
++        grep -v "^HIDSingleTouchScreenFillReport$" \
++            /tmp/hook_exports_expected_all > /tmp/hook_exports_expected
+     else
+         grep -v "^HIDRemotePlaybackFillReport$" \
+             /tmp/hook_exports_expected_all > /tmp/hook_exports_expected

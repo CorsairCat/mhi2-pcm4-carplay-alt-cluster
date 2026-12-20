@@ -15,6 +15,11 @@ public final class CnSmiProbe {
     private static final File ENABLED = new File("/mnt/app/root/pcm4-wireless/cn-hmi-callback");
     private static final File LOG = new File("/tmp/pcm4-smi-callback.log");
     private static final long LIMIT = 32768L;
+    /** 0.6.13: HMI startup finished (the same flag the wireless daemon waits for). */
+    static final File STARTUP = new File("/tmp/startupFinishedFlag");
+    /** After this long without the flag, one "still waiting" note (no start). */
+    static final long STARTUP_FALLBACK_MS = 120000L;
+    private static boolean timingLogged;
 
     static {
         // Unconditional, once per HMI start: tells "hooked classes never ran"
@@ -84,6 +89,120 @@ public final class CnSmiProbe {
         } catch (Throwable ignored) {
             // Evidence is optional.
         }
+    }
+
+    private static int npTracks, npPositions;
+
+    /** 0.6.12: CurrentPlayingTrackHandler.updateNowPlayingData (CarPlay page
+     *  track labels). Field lengths only, never the text. First and every 30th. */
+    public static void npTrack(de.audi.app.terminalmode.events.TrackDataChangedEvent event) {
+        try {
+            int n = ++npTracks;
+            if ((n == 1 || n % 30 == 0) && ENABLED.isFile()) {
+                if (event == null) {
+                    log("np page track n=" + n + " event=null");
+                } else {
+                    log("np page track n=" + n + " title=" + length(event.getTitle())
+                            + " artist=" + length(event.getArtist()) + " album=" + length(event.getAlbum())
+                            + " duration=" + (event.getDuration() > 0));
+                }
+            }
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** CurrentPlayingTrackHandler.updatePlayPosition. First and every 60th. */
+    public static void npPosition() {
+        try {
+            int n = ++npPositions;
+            if ((n == 1 || n % 60 == 0) && ENABLED.isFile()) log("np page position n=" + n);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** TerminalModeBapCombi$AudioStateListener.audioFocusChanged: the cluster
+     *  takes CarPlay track data only while this is true. */
+    public static void npFocus(boolean focus) {
+        try {
+            if (ENABLED.isFile()) log("np cluster audio-focus=" + focus);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /**
+     * 0.6.13: our own threads (vehicle data, Bluetooth subscription) call the HMI's
+     * service registry and DSI only after HMI startup, never next to the stock
+     * startup thread. Blocks the calling thread (never a stock one) until the
+     * startup flag exists. There is no fallback start: if the flag never appears
+     * (an HMI that never finished starting), our threads never touch the
+     * registry; one note is logged after STARTUP_FALLBACK_MS. Never throws.
+     */
+    public static boolean awaitStartup(String who) {
+        return awaitStartup(who, STARTUP, STARTUP_FALLBACK_MS, Long.MAX_VALUE);
+    }
+
+    /** Waits for flag; notes once after noteMs; gives up (false) only after giveUpMs (tests). */
+    static boolean awaitStartup(String who, File flag, long noteMs, long giveUpMs) {
+        long started = System.currentTimeMillis();
+        boolean seen = false;
+        try {
+            // Counted in steps, not by the wall clock: the unit's clock can be set while we wait.
+            for (long waited = 0; ; waited += 500) {
+                if (flag.exists()) {
+                    seen = true;
+                    break;
+                }
+                if (waited == noteMs) {
+                    try {
+                        if (ENABLED.isFile()) {
+                            log("boot " + who + " still waiting for the HMI startup flag after "
+                                    + (noteMs / 1000) + " s");
+                            bootTiming();
+                        }
+                    } catch (Throwable ignored) {
+                        // Evidence is optional.
+                    }
+                }
+                if (waited >= giveUpMs) break;
+                Thread.sleep(500);
+            }
+        } catch (Throwable stop) {
+            // Interrupted: never go on into a still-starting HMI.
+            return false;
+        }
+        try {
+            if (seen && ENABLED.isFile()) {
+                log("boot " + who + " starts after the HMI startup flag (waited "
+                        + (System.currentTimeMillis() - started) + " ms)");
+                bootTiming();
+            }
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+        return seen;
+    }
+
+    /** Once per HMI start: when the stock services and the startup flags appeared (file times, ms). */
+    static void bootTiming() {
+        synchronized (CnSmiProbe.class) {
+            if (timingLogged) return;
+            timingLogged = true;
+        }
+        String ram = "/ramdisk/var/run/pcm4-wireless/";
+        log("boot timing now=" + System.currentTimeMillis()
+                + " btstack=" + new File(ram + "started.btstack").lastModified()
+                + " si=" + new File(ram + "started.smartphone_integrator").lastModified()
+                + " si-startup-done=" + new File("/tmp/smFlagStartupDone").lastModified()
+                + " hmi-startup-finished=" + STARTUP.lastModified()
+                + " mmx-startup-finished=" + new File("/tmp/MMX-startup-finished").lastModified()
+                + " (0 = absent)");
+    }
+
+    static String length(String value) {
+        return value == null ? "null" : String.valueOf(value.length());
     }
 
     static String describe(Device[] devices, int valid) {

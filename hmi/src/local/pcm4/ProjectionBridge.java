@@ -38,6 +38,18 @@ public final class ProjectionBridge implements Runnable {
     private static long lastRecordStamp;
     private static String readinessSource = "none";
     private static String lastFailure = "none";
+    // 0.6.3: stay off the stock display-manager monitor until the main
+    // screen (terminal 0) has been switched once and settled, and while idle.
+    private static final long MAIN_SETTLE_MS = longProperty("pcm4.cluster.gate.settle",5000);
+    private static final long GATE_FALLBACK_MS = longProperty("pcm4.cluster.gate.fallback",60000);
+    private static long longProperty(String name,long fallback) {
+        try { long v=Long.parseLong(System.getProperty(name,""+fallback)); return v>=0 && v<=600000 ? v : fallback; }
+        catch (Throwable ignored) { return fallback; }
+    }
+    private static volatile long mainSeen;
+    private static volatile long workerStart;
+    private static volatile boolean owned;
+    private static String gate = "boot";
     private static void health(Request request, int current, String phase) {
         FileOutputStream stream = null;
         try {
@@ -49,7 +61,8 @@ public final class ProjectionBridge implements Runnable {
                 "\ncurrent="+current+"\nready="+ready+"\nstopped="+stopped+
                 "\nreadiness_source="+readinessSource+"\nrecord_stamp="+lastRecordStamp+
                 "\nprimary_stamp="+MARKER.lastModified()+"\nnext_stamp="+NEXT_MARKER.lastModified()+
-                "\ndisabled="+DISABLE.exists()+"\nlast_failure="+lastFailure+"\nEND1\n";
+                "\ndisabled="+DISABLE.exists()+"\nlast_failure="+lastFailure+
+                "\ngate="+gate+"\nmain_seen="+mainSeen+"\nowned="+owned+"\nEND1\n";
             stream = new FileOutputStream(file, false);
             stream.write(value.getBytes("US-ASCII"));
         } catch (Throwable ignored) { }
@@ -101,6 +114,13 @@ public final class ProjectionBridge implements Runnable {
         return result;
     }
     private static boolean navigation(int context) { return context >= 72 && context <= 77; }
+    /** Cluster map zoom (A21 r3): Alt Screen configured, marker fresh, no
+     * collision stop, cluster on a navigation page. Until 0.6.2 this was
+     * injected by PatchClusterZoom; 0.6.3 builds the bridge from this source. */
+    public static boolean pcm4ClusterOwned() {
+        Request request = latest;
+        return CONTEXT > 0 && !stopped && ready && request != null && navigation(request.mapped);
+    }
     private static synchronized void startWorker() {
         if (worker != null || CONTEXT < 0 || stopped) return;
         worker = new Thread(new ProjectionBridge(), "PCM4-projection-watchdog");
@@ -111,7 +131,11 @@ public final class ProjectionBridge implements Runnable {
     /** Called under the synchronized Porsche display-manager method. */
     public static int select(IDisplayManager dm, int raw, int mapped,
                              int terminal, IDisplayListener listener) {
-        if (terminal != TERMINAL || CONTEXT < 0) return mapped;
+        if (terminal != TERMINAL) {
+            if (mainSeen == 0 && terminal == 0) mainSeen = System.currentTimeMillis();
+            return mapped;
+        }
+        if (CONTEXT < 0) return mapped;
         Integer forced = (Integer) INTERNAL.get();
         if (forced != null) return forced.intValue() < 0 ? mapped : forced.intValue();
         // A stock request using our projection context signals an allocation
@@ -179,6 +203,10 @@ public final class ProjectionBridge implements Runnable {
         Request request = latest;
         long now = System.currentTimeMillis();
         boolean report = now < lastHealth || now-lastHealth >= 1000;
+        if (!gateOpen(now)) { if (report) { lastHealth=now; health(request,-1,"gate-"+gate); } return; }
+        // Idle (no CarPlay heartbeat, cluster not ours): nothing to do, so
+        // never touch the stock display-manager monitor.
+        if (!ready && !owned) { gate="idle"; if (report) { lastHealth=now; health(request,-1,"idle"); } return; }
         if (report) { lastHealth=now; health(request,-1,"waiting-manager-lock"); }
         if (request == null) return;
         // Same monitor as the stock synchronized switchContext method. Re-read
@@ -191,11 +219,12 @@ public final class ProjectionBridge implements Runnable {
             boolean take = ready && navigation(request.mapped);
             // Audi permits reacquisition from any eligible navigation page.
             // Preserve Porsche raw/KDK replay and the newest page's listener.
+            if (current == CONTEXT) owned = true;
             if (take && navigation(current)) {
                 INTERNAL.set(new Integer(CONTEXT));
             } else if (!take && current == CONTEXT) {
                 INTERNAL.set(new Integer(-1));
-            } else return;
+            } else { if (current != CONTEXT) owned = false; return; }
             try {
                 // Re-enter using RAW context: Porsche applies KDK exactly once.
                 trace("switch requested terminal="+TERMINAL+" raw="+request.raw+" mapped="+request.mapped+" ready="+ready);
@@ -203,13 +232,23 @@ public final class ProjectionBridge implements Runnable {
                 request.manager.switchContext(request.raw, TERMINAL, request.listener);
                 health(request,current,"reading-switch-result");
                 int observed = request.manager.getCurrentContextID(TERMINAL);
+                owned = observed == CONTEXT || take;
                 trace("switch readback="+observed);
                 health(request,observed,"switch-complete");
             } finally { INTERNAL.set(null); }
         }
     }
+    private static boolean gateOpen(long now) {
+        if (gate.equals("open") || gate.equals("idle")) { gate = "open"; return true; }
+        long seen = mainSeen;
+        if (seen > 0 && now >= seen && now-seen >= MAIN_SETTLE_MS) { gate="open"; trace("gate open main_seen="+seen); return true; }
+        if (now >= workerStart && now-workerStart >= GATE_FALLBACK_MS) { gate="open"; trace("gate open fallback"); return true; }
+        gate = seen > 0 ? "main-settling" : "waiting-main";
+        return false;
+    }
     public void run() {
         boolean previous = false;
+        workerStart = System.currentTimeMillis();
         trace("watchdog started context="+CONTEXT+" terminal="+TERMINAL);
         for (;;) {
             try {

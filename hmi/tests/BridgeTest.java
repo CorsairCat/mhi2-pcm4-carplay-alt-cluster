@@ -35,6 +35,7 @@ public final class BridgeTest {
         System.setProperty("pcm4.cluster.marker", ready.getAbsolutePath());
         System.setProperty("pcm4.cluster.disable", disable.getAbsolutePath());
         System.setProperty("pcm4.cluster.health", new File(directory,"health").getAbsolutePath());
+        System.setProperty("pcm4.cluster.gate.settle", "300");
         DisplayContext original=new DisplayContext(72,new int[]{33});
         DisplayContext[] declared=ProjectionBridge.contexts(new DisplayContext[]{original});
         require(ProjectionBridge.projectionDisplayables(900)[0]==60 &&
@@ -70,6 +71,17 @@ public final class BridgeTest {
             });
         manager[0].switchContext(5,1,listener);
         require(current == 72, "no takeover without heartbeat");
+        // 0.6.3 gate: a ready heartbeat must not reach the display manager
+        // before the main screen (terminal 0) has been switched and settled.
+        marker(ready,"PCM4READY2\n123\n"+System.currentTimeMillis()+"\nEND1\n");
+        Thread.sleep(1300);
+        require(current == 72, "no display-manager use before the main screen switched");
+        require(health(directory).indexOf("gate=waiting-main\n")>=0,"health reports waiting for the main screen");
+        require(ready.delete(),"withdraw early heartbeat");
+        manager[0].switchContext(40,0,listener);
+        require(current == 40, "main screen switch untouched");
+        current = 72;
+        System.out.println("PASS: watchdog waits for the main screen before using the display manager");
         java.lang.reflect.Method valid=ProjectionBridge.class.getDeclaredMethod("validMarker",new Class[]{File.class});
         valid.setAccessible(true);
         final File recordFile=ready;
@@ -150,6 +162,16 @@ public final class BridgeTest {
         System.out.println("PASS: blocked display-manager monitor/read remain distinguishable without competing takeover threads");
         require(ready.setLastModified(System.currentTimeMillis()-5000),"age heartbeat");
         await(72,"stale heartbeat restores");
+        // 0.6.3: idle (no heartbeat, cluster released) never takes the stock monitor.
+        Thread.sleep(500);
+        synchronized(manager[0]) {
+            java.lang.reflect.Field reportField=ProjectionBridge.class.getDeclaredField("lastHealth");
+            reportField.setAccessible(true);reportField.setLong(null,0);
+            Thread.sleep(1250);
+            String idle=health(directory);
+            require(idle.indexOf("phase=idle\n")>=0 && idle.indexOf("owned=false\n")>=0,"idle watchdog stays off the display-manager monitor: "+idle);
+        }
+        System.out.println("PASS: idle watchdog never waits on the display-manager monitor");
         require(ProjectionBridge.select(manager[0],33,33,0,listener) == 33,"other terminal untouched");
         File health=new File(directory,"health");
         byte[] healthBytes=new byte[(int)health.length()];

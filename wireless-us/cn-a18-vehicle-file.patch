@@ -1,0 +1,97 @@
+--- a/hook/vehicle/vehicle_hook.c	2026-12-16 15:51:15
++++ b/hook/vehicle/vehicle_hook.c	2026-12-16 15:51:48
+@@ -19,11 +19,13 @@
+  */
+ #include "vehicle_hook.h"
+ 
++#include <fcntl.h>
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <unistd.h>
+ 
+ DEFINE_LOG_MODULE(VEHICLE);
+ 
+@@ -480,7 +482,65 @@
+     pthread_mutex_unlock(&veh_lock);
+     if (sub_changed) publish_status_sub(0);
+ }
++
++/* ---------------- snapshot file (PCM4 CN A18) ----------------
++ *
++ * The CN HMI has no CarplayBus server, so CMD_VEHICLE never arrives over the bus. The CN
++ * add-on (local.pcm4.CnVehicleData) writes the same 14-byte payload, prefixed "PVD1", to
++ * /tmp/pcm4-vehicle.bin five times a second; the wired helper pcm4-iap2-vehicle reads the
++ * same file for the stock iAP2 driver. CP_VEHICLE_FILE overrides the path, "off" disables. */
++
++#define VEH_FILE_DEFAULT "/tmp/pcm4-vehicle.bin"
++#define VEH_FILE_LEN (4 + VEH_CMD_LEN)
++
++static pthread_t veh_file_thread;
++static volatile int veh_file_run;
++static char veh_file_path[128];
+ 
++static void* veh_file_loop(void* arg) {
++    uint8_t last[VEH_CMD_LEN];
++    bool have = false;
++    unsigned fed = 0;
++    (void)arg;
++    while (veh_file_run) {
++        uint8_t b[VEH_FILE_LEN + 1];
++        ssize_t n = -1;
++        int fd = open(veh_file_path, O_RDONLY);
++        if (fd >= 0) {
++            n = read(fd, b, sizeof(b));
++            close(fd);
++        }
++        if (n == (ssize_t)VEH_FILE_LEN && memcmp(b, "PVD1", 4) == 0 &&
++            (!have || memcmp(last, b + 4, VEH_CMD_LEN) != 0)) {
++            memcpy(last, b + 4, VEH_CMD_LEN);
++            have = true;
++            veh_on_cmd(CMD_VEHICLE, 0, b + 4, VEH_CMD_LEN, NULL);
++            if (++fed == 1) LOG_WARN(LOG_MODULE, "vehicle snapshot file feeding: %s valid=0x%02x",
++                                     veh_file_path, b[5]);
++        }
++        {
++            struct timespec pause = { 0, 200000000L };
++            nanosleep(&pause, NULL);
++        }
++    }
++    return NULL;
++}
++
++static void veh_file_start(void) {
++    const char* path = getenv("CP_VEHICLE_FILE");
++    if (!path || !*path) path = VEH_FILE_DEFAULT;
++    if (!strcmp(path, "off") || strlen(path) >= sizeof(veh_file_path)) {
++        LOG_WARN(LOG_MODULE, "vehicle snapshot file disabled");
++        return;
++    }
++    strcpy(veh_file_path, path);
++    veh_file_run = 1;
++    if (pthread_create(&veh_file_thread, NULL, veh_file_loop, NULL) != 0) {
++        veh_file_run = 0;
++        LOG_WARN(LOG_MODULE, "vehicle snapshot file reader not started");
++    }
++}
++
+ static void veh_init(void) {
+     veh_status_on = veh_env_on("IAP2_VEHICLE_STATUS", false);
+     veh_speed_on = veh_env_on("IAP2_VEHICLE_SPEED", false);
+@@ -490,9 +550,14 @@
+     bus_on(CMD_VEHICLE, veh_on_cmd, NULL);
+     LOG_WARN(LOG_MODULE, "vehicle data: status=%d engine=%u speed=%d",
+              veh_status_on, (unsigned)veh_engine, veh_speed_on);
++    if (veh_status_on || veh_speed_on) veh_file_start();
+ }
+ 
+ static void veh_shutdown(void) {
++    if (veh_file_run) {
++        veh_file_run = 0;
++        pthread_join(veh_file_thread, NULL);
++    }
+     bus_off(CMD_VEHICLE);
+ }
+ 

@@ -1,0 +1,795 @@
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/control.rs pcm4-v0612/daemon/src/control.rs
+--- pcm4-r6/dbuild/daemon/src/control.rs	2026-12-17 12:23:00.380121507 -0800
++++ pcm4-v0612/daemon/src/control.rs	2026-12-19 16:03:38.246698473 -0800
+@@ -426,13 +426,18 @@
+         self.identification_published=true; Some(self.identification_frame())
+     }
+     pub fn metadata_subscription() -> Vec<u8> {
+-        // Stock requests these groups as empty attribute TLVs. Include persistent_id
+-        // (attr 0) for coverart_hook and app_bundle_id (attr 16) for media_nav_hook so
+-        // wireless tracks items and active audio apps identically to wired CarPlay.
++        // Stock requests these groups as empty attribute TLVs. 0.6.12: the exact
++        // stock wired list (NmeIAP2_StartNowPlayingUpdates, libNmeVfs.so, the same
++        // list the hook sends when the tunnel Identify replaces the RFCOMM one), so
++        // a later request from either side never narrows the other's: media items
++        // 0,1,4,6-10,12,16,18,21-24,26,27 and playback 0..16 (5 shuffle, 6 repeat).
+         let mut frame = vec![0x40, 0x40, 0, 0, 0x50, 0];
+         for (group, attributes) in [
+-            (0u16, &[0u16, 1, 4, 6, 12, 16, 18, 26][..]),
+-            (1, &[0u16, 1, 2, 3, 7, 16][..]),
++            (
++                0u16,
++                &[0u16, 1, 4, 6, 7, 8, 9, 10, 12, 16, 18, 21, 22, 23, 24, 26, 27][..],
++            ),
++            (1, &[0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16][..]),
+         ] {
+             frame.extend_from_slice(&((4 + attributes.len() * 4) as u16).to_be_bytes());
+             frame.extend_from_slice(&group.to_be_bytes());
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/iap_tunnel.rs pcm4-v0612/daemon/src/iap_tunnel.rs
+--- pcm4-r6/dbuild/daemon/src/iap_tunnel.rs	2026-12-17 12:23:49.517093000 -0800
++++ pcm4-v0612/daemon/src/iap_tunnel.rs	2026-12-19 16:03:38.246698473 -0800
+@@ -48,6 +48,8 @@
+     tx_buf: VecDeque<u8>,
+     authenticated: bool,
+     subscribed: bool,
++    now_playing: crate::np_keepalive::NowPlayingKeepalive,
++    np_errors: u32,
+     location_tx_count: u64,
+     ea: Vec<EaRelay>,
+ }
+@@ -78,6 +80,8 @@
+             tx_buf,
+             authenticated: false,
+             subscribed: false,
++            now_playing: Default::default(),
++            np_errors: 0,
+             location_tx_count: 0,
+             ea: Vec::new(),
+         }
+@@ -331,6 +335,21 @@
+             ] {
+                 self.engine.send(CONTROL_SESSION_ID, sub, now_ms);
+             }
++            self.now_playing.subscribed(now_ms);
++        }
++        if self.subscribed {
++            if let Some(why) = self.now_playing.due(now_ms, receiver.is_media_active()) {
++                eprintln!(
++                    "[iap-tunnel] NowPlaying subscription sent again gen={:#x} ({why}; updates so far {})",
++                    self.generation,
++                    self.now_playing.frames()
++                );
++                self.engine.send(
++                    CONTROL_SESSION_ID,
++                    ControlMachine::<crate::control::UnavailableAuth>::metadata_subscription(),
++                    now_ms,
++                );
++            }
+         }
+         while let Some(frame) = self.machine.take_semantic() {
+             if let Err(err) = receiver.semantic(self.generation, 1, frame) {
+@@ -341,7 +360,24 @@
+             }
+         }
+         while let Some(frame) = self.machine.take_metadata() {
+-            let _ = receiver.now_playing(self.generation, frame);
++            let count = self.now_playing.frame();
++            if crate::np_keepalive::worth_logging(count) {
++                eprintln!(
++                    "[iap-tunnel] rx NowPlaying n={count} len={} groups={:#x} gen={:#x}",
++                    frame.len(),
++                    crate::np_keepalive::groups(&frame),
++                    self.generation
++                );
++            }
++            if let Err(err) = receiver.now_playing(self.generation, frame) {
++                self.np_errors = self.np_errors.saturating_add(1);
++                if crate::np_keepalive::worth_logging(self.np_errors) {
++                    eprintln!(
++                        "[iap-tunnel] NowPlaying handoff failed gen={:#x} (n={}): {err}",
++                        self.generation, self.np_errors
++                    );
++                }
++            }
+         }
+         if let Some(name) = self.machine.take_peer_name() {
+             let _ = receiver.update_peer_name(name);
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/lib.rs pcm4-v0612/daemon/src/lib.rs
+--- pcm4-r6/dbuild/daemon/src/lib.rs	2026-12-17 12:23:07.296258459 -0800
++++ pcm4-v0612/daemon/src/lib.rs	2026-12-19 16:03:38.246698473 -0800
+@@ -2,6 +2,10 @@
+ //! This crate is an offline prototype; authentication and CarPlay control follow.
+ 
+ mod bt_reconnect;
++mod phone_dial;
++mod np_keepalive;
++/// 0.6.12: NowPlaying frames seen on the RFCOMM link (log rate only).
++static NP_RFCOMM_RX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+ pub mod carplay_control;
+ pub mod control;
+ mod device_name;
+@@ -594,9 +598,20 @@
+         // Metadata stays off the link timer thread. The receiver worker
+         // rechecks native SI identity before forwarding the raw CSM frame.
+         while let Some(frame) = control.take_metadata() {
++            let np_rfcomm_rx = NP_RFCOMM_RX.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
++            if np_keepalive::worth_logging(np_rfcomm_rx) {
++                eprintln!(
++                    "[bridge] rx NowPlaying on RFCOMM n={np_rfcomm_rx} len={} groups={:#x} forwarded={}",
++                    frame.len(),
++                    np_keepalive::groups(&frame),
++                    semantic_allowed && generation.is_some()
++                );
++            }
+             if semantic_allowed {
+                 if let Some(generation) = generation {
+-                    let _ = receiver.now_playing(generation, frame);
++                    if let Err(err) = receiver.now_playing(generation, frame) {
++                        eprintln!("[bridge] NowPlaying handoff failed gen={generation}: {err}");
++                    }
+                 }
+             }
+         }
+@@ -1717,6 +1732,11 @@
+     let mut bt_forget = uap_watch::BtForgetWatcher::new("/tmp/carplay_bt_forget".into());
+     let mut pending_new_probe = PendingNewProbe::default();
+     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
++    // 0.6.12: phone-dialled RFCOMM is closed and dialled by the car (phone_dial.rs).
++    let mut phone_dial = phone_dial::PhoneDial::default();
++    // 0.6.12: phones deleted from the PCM list this trip. SI blocks them until
++    // reboot; one that is paired again is a new phone and gets that lifted.
++    let mut deleted_this_trip: Vec<[u8; 6]> = Vec::new();
+     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+     let mut hmi_gate = HmiStartupGate::new(
+         std::path::PathBuf::from("/tmp/startupFinishedFlag"),
+@@ -1799,6 +1819,15 @@
+                     }
+                     link.handle(frame, time_ms());
+                     if link.generation() != old_generation {
++                        let car_busy = lost_link.is_busy() || lost_link.has_manual_priority();
++                        let new_peer = peer
++                            .as_ref()
++                            .and_then(|p| bt_reconnect::sdk_address(&p.key));
++                        if let Some(generation) = link.generation() {
++                            if phone_dial.connected(generation, new_peer, time_ms(), car_busy) {
++                                eprintln!("[wireless-bt] RFCOMM gen={generation} was dialled by the phone");
++                            }
++                        }
+                         handle_rfcomm_generation_change(
+                             stream,
+                             time_ms(),
+@@ -1893,6 +1922,12 @@
+             recovery::remove_peer_name(&policy_path, &key);
+             lost_link.forget_peer(&key);
+             pending_new_probe.forget_peer(&key);
++            if let Some(addr) = bt_reconnect::sdk_address(&key) {
++                phone_dial.forget_peer(addr);
++                if !deleted_this_trip.contains(&addr) && deleted_this_trip.len() < 32 {
++                    deleted_this_trip.push(addr);
++                }
++            }
+             if let Some(cancel) = bt_reconnect.forget_peer(&key, now_ms) {
+                 stream.write_all(&cancel.encode()?)?;
+             }
+@@ -1946,6 +1981,26 @@
+         let wired_active = receiver.is_wired_active();
+         let media_active = receiver.is_media_active();
+         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
++        let dial_started = recovery.is_session_active()
++            || !pending_starts.is_empty()
++            || media_active
++            || tunnel.generation().is_some();
++        if let phone_dial::Action::Close { generation, peer, why } =
++            phone_dial.step(link.generation(), now_ms, waiting_for_hmi, available, dial_started)
++            && rfcomm_disconnect_due(rfcomm_disconnect_sent, generation, now_ms)
++        {
++            eprintln!(
++                "[wireless-bt] closing phone-dialled RFCOMM gen={generation} peer={} ({why}); the car dials it",
++                receiver_control::PeerIdentity::from_sdk_address(peer).key
++            );
++            let frame = BridgeFrame {
++                kind: TYPE_DISCONNECTED,
++                generation,
++                data: Vec::new(),
++            };
++            stream.write_all(&frame.encode()?)?;
++            rfcomm_disconnect_sent = Some((generation, now_ms));
++        }
+         let standby_now = receiver.is_standby();
+         let waiting_for_bss = match bss_gate.poll(bss_ready, standby_now) {
+             BssEdge::Ready => false,
+@@ -2634,6 +2689,15 @@
+             }
+             if let Some(peer) = new_probe.and_then(|w| w.peer) {
+                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
++                // Deleted earlier this trip and back in the bonded list: paired again.
++                if let Some(i) = deleted_this_trip.iter().position(|p| *p == peer) {
++                    deleted_this_trip.remove(i);
++                    eprintln!(
++                        "[wireless-bt] {} paired again after deletion; SI treats it as a new phone",
++                        peer_id.key
++                    );
++                    receiver.policy_sender().clear_refusal(peer_id.key.clone());
++                }
+                 eprintln!(
+                     "[wireless-bt] new-peer BT probe received for {} (occupied={occupied} bss_wait={waiting_for_bss} elapsed_ms={now_ms})",
+                     peer_id.key
+@@ -2673,15 +2737,28 @@
+                 }
+             }
+         }
++        if bt_reconnect.is_supported()
++            && let Some(peer) = phone_dial.due_redial(now_ms, waiting_for_hmi || waiting_for_bss, occupied)
++        {
++            let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
++            if recovery::is_wireless_enabled_and_not_denied(&policy_path, peer) {
++                eprintln!("[wireless-bt] car dialling {key} after closing its phone-dialled RFCOMM");
++                if let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path) {
++                    stream.write_all(&cancel.encode()?)?;
++                }
++            } else {
++                eprintln!("[wireless-bt] not dialling {key}: wireless off or phone refused");
++            }
++        }
+         bt_reconnect.audit_ready(now_ms, !waiting_for_hmi && !waiting_for_bss, &policy_path);
+         if !waiting_for_hmi
+             && !waiting_for_bss
+             && let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path)
+         {
+             if frame.kind == TYPE_CONNECT_REQUEST {
+-                let peer = receiver_control::PeerIdentity::from_sdk_address(
+-                    frame.data.as_slice().try_into().unwrap(),
+-                );
++                let addr: [u8; 6] = frame.data.as_slice().try_into().unwrap();
++                phone_dial.requested(addr, now_ms);
++                let peer = receiver_control::PeerIdentity::from_sdk_address(addr);
+                 eprintln!("[wireless-bt] requesting outbound iAP2 for {} elapsed_ms={now_ms}", peer.key);
+             }
+             stream.write_all(&frame.encode()?)?;
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/np_keepalive.rs pcm4-v0612/daemon/src/np_keepalive.rs
+--- pcm4-r6/dbuild/daemon/src/np_keepalive.rs	1969-12-31 16:00:00.000000000 -0800
++++ pcm4-v0612/daemon/src/np_keepalive.rs	2026-12-19 16:03:38.234698182 -0800
+@@ -0,0 +1,143 @@
++//! 0.6.12: keep the phone's Now Playing feed alive on the Wi-Fi iAP2 tunnel.
++//!
++//! The tunnel asked once for StartNowPlayingUpdates (0x5000) when it
++//! authenticated. iOS can leave that publisher stale (documented in the donor
++//! hook: re-sending 0x5000 after media starts is the known recovery), and the
++//! wired-to-wireless handover happens about one second after the request.
++//! This asks again while no NowPlayingUpdate (0x5001) has arrived, and once
++//! each time media starts. An identical 0x5000 replaces the subscription.
++
++/// Retries after the first request, while no 0x5001 has arrived (ms).
++const RETRY_AFTER_MS: [u64; 6] = [2_000, 5_000, 15_000, 30_000, 60_000, 120_000];
++/// Media start: ask again this long after streaming begins.
++const MEDIA_DELAY_MS: u64 = 1_000;
++/// At most this many media-start requests per tunnel.
++const MEDIA_MAX: u8 = 8;
++
++#[derive(Default)]
++pub(crate) struct NowPlayingKeepalive {
++    subscribed_at: Option<u64>,
++    retries: usize,
++    frames: u32,
++    media_was_active: bool,
++    media_due: Option<u64>,
++    media_sent: u8,
++}
++
++impl NowPlayingKeepalive {
++    pub fn subscribed(&mut self, now_ms: u64) {
++        self.subscribed_at = Some(now_ms);
++    }
++
++    /// Counts a received 0x5001; returns the running count.
++    pub fn frame(&mut self) -> u32 {
++        self.frames = self.frames.saturating_add(1);
++        self.frames
++    }
++
++    pub fn frames(&self) -> u32 {
++        self.frames
++    }
++
++    /// Whether 0x5000 should be sent now, and why.
++    pub fn due(&mut self, now_ms: u64, media_active: bool) -> Option<&'static str> {
++        let start = self.subscribed_at?;
++        if media_active && !self.media_was_active && self.media_sent < MEDIA_MAX {
++            self.media_due = Some(now_ms + MEDIA_DELAY_MS);
++        }
++        self.media_was_active = media_active;
++        if let Some(at) = self.media_due {
++            if now_ms >= at {
++                self.media_due = None;
++                self.media_sent += 1;
++                return Some("media started");
++            }
++        }
++        if self.frames == 0 && self.retries < RETRY_AFTER_MS.len() && now_ms >= start + RETRY_AFTER_MS[self.retries]
++        {
++            // Skip retries that a long stall left behind: one request now.
++            while self.retries < RETRY_AFTER_MS.len() && now_ms >= start + RETRY_AFTER_MS[self.retries] {
++                self.retries += 1;
++            }
++            return Some("no NowPlaying update yet");
++        }
++        None
++    }
++}
++
++/// Bit per parameter group present in a 0x5001 frame (0 media item,
++/// 1 playback); no field contents.
++pub(crate) fn groups(frame: &[u8]) -> u32 {
++    let mut mask = 0u32;
++    let mut pos = 6usize;
++    while pos + 4 <= frame.len() {
++        let len = u16::from_be_bytes([frame[pos], frame[pos + 1]]) as usize;
++        let id = u16::from_be_bytes([frame[pos + 2], frame[pos + 3]]);
++        if len < 4 {
++            break;
++        }
++        if id < 16 {
++            mask |= 1 << id;
++        }
++        pos += len;
++    }
++    mask
++}
++
++/// First, then every 30th: enough to see the feed without flooding the log.
++pub(crate) fn worth_logging(count: u32) -> bool {
++    count == 1 || count % 30 == 0
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn retries_until_the_first_update_then_stops() {
++        let mut k = NowPlayingKeepalive::default();
++        assert_eq!(k.due(0, false), None, "nothing before the first request");
++        k.subscribed(1_000);
++        assert_eq!(k.due(2_000, false), None);
++        assert_eq!(k.due(3_000, false), Some("no NowPlaying update yet"));
++        assert_eq!(k.due(3_100, false), None);
++        assert_eq!(k.due(6_000, false), Some("no NowPlaying update yet"));
++        k.frame();
++        assert_eq!(k.due(16_000, false), None);
++        assert_eq!(k.due(200_000, false), None);
++    }
++
++    #[test]
++    fn a_long_stall_sends_one_request_and_retries_end() {
++        let mut k = NowPlayingKeepalive::default();
++        k.subscribed(0);
++        assert_eq!(k.due(40_000, false), Some("no NowPlaying update yet"));
++        assert_eq!(k.due(40_001, false), None);
++        assert_eq!(k.due(60_000, false), Some("no NowPlaying update yet"));
++        assert_eq!(k.due(120_000, false), Some("no NowPlaying update yet"));
++        assert_eq!(k.due(500_000, false), None);
++    }
++
++    #[test]
++    fn each_media_start_asks_again_once_capped() {
++        let mut k = NowPlayingKeepalive::default();
++        k.subscribed(0);
++        k.frame();
++        for round in 0..10u64 {
++            let t = 1_000_000 * (round + 1);
++            assert_eq!(k.due(t, true), None);
++            let expect = if round < 8 { Some("media started") } else { None };
++            assert_eq!(k.due(t + 1_000, true), expect, "round {round}");
++            assert_eq!(k.due(t + 2_000, true), None);
++            assert_eq!(k.due(t + 3_000, false), None);
++        }
++    }
++
++    #[test]
++    fn group_mask_and_log_rate() {
++        let frame = [0x40, 0x40, 0, 19, 0x50, 1, 0, 4, 0, 0, 0, 9, 0, 1, 0, 5, 0, 0, 1];
++        assert_eq!(groups(&frame), 0b11);
++        assert_eq!(groups(&frame[..6]), 0);
++        assert!(worth_logging(1) && !worth_logging(2) && worth_logging(30) && worth_logging(60));
++    }
++}
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/phone_dial.rs pcm4-v0612/daemon/src/phone_dial.rs
+--- pcm4-r6/dbuild/daemon/src/phone_dial.rs	1969-12-31 16:00:00.000000000 -0800
++++ pcm4-v0612/daemon/src/phone_dial.rs	2026-12-19 15:29:47.033088814 -0800
+@@ -0,0 +1,218 @@
++//! 0.6.12: the car dials the CarPlay iAP2 RFCOMM link itself.
++//!
++//! US 0.6.11 logs: every wireless session that reached 0x4300 CarPlayAvailability
++//! was car-dialled (graft `outbound RF_OPEN`). A phone-dialled link at 33 s, with
++//! the HMI ready at 48.7 s, got identification, the Wi-Fi credentials (0x5703) and
++//! 0x4E0D Available, but iOS never sent 0x4300, so there was no START and no
++//! popup. Nothing dialled the phone again; the user had to reconnect Bluetooth
++//! by hand until the car happened to dial first.
++//!
++//!  - A phone-dialled link that opens while the HMI gate is closed is closed,
++//!    and the car dials the phone once the gate opens.
++//!  - A phone-dialled link whose phone reports Available but sends no 0x4300
++//!    within `SILENT_MS` is closed and dialled by the car, once per phone per
++//!    boot, so a phone that keeps failing is never cycled.
++//!
++//! The dial is a bounded new-peer probe (`BtReconnect::trigger_new_peer_probe`):
++//! a `denied=` phone or `wireless=0` is never dialled, and a phone deleted from
++//! the PCM device list is dropped through `forget_peer`.
++
++/// A connect within this long of our own dial request for that phone is car-dialled.
++pub(crate) const RECENT_REQUEST_MS: u64 = 30_000;
++/// 0x4300 follows 0x4E0D Available within about 1 s in every working log.
++pub(crate) const SILENT_MS: u64 = 8_000;
++/// A redial not dispatched by then (gates never opened, car kept busy) is dropped.
++pub(crate) const REDIAL_EXPIRE_MS: u64 = 120_000;
++const MAX_RETRIED: usize = 16;
++
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) enum Action {
++    None,
++    /// Close this phone-dialled RFCOMM generation; the car dials `peer` afterwards.
++    Close {
++        generation: u32,
++        peer: [u8; 6],
++        why: &'static str,
++    },
++}
++
++struct Inbound {
++    generation: u32,
++    peer: [u8; 6],
++    available_since: Option<u64>,
++    closing: bool,
++}
++
++#[derive(Default)]
++pub(crate) struct PhoneDial {
++    last_request: Option<([u8; 6], u64)>,
++    inbound: Option<Inbound>,
++    redial: Option<([u8; 6], u64)>,
++    retried: Vec<[u8; 6]>,
++}
++
++impl PhoneDial {
++    /// The car asked the graft to dial `peer`.
++    pub fn requested(&mut self, peer: [u8; 6], now: u64) {
++        self.last_request = Some((peer, now));
++    }
++
++    /// A new RFCOMM generation is up. `car_busy`: a lost-link or manual probe of
++    /// the car may own it. Returns true when the phone dialled it.
++    pub fn connected(&mut self, generation: u32, peer: Option<[u8; 6]>, now: u64, car_busy: bool) -> bool {
++        self.inbound = None;
++        let Some(peer) = peer else { return false };
++        let ours = matches!(self.last_request,
++            Some((p, at)) if p == peer && now.saturating_sub(at) <= RECENT_REQUEST_MS);
++        if ours || car_busy {
++            return false;
++        }
++        self.inbound = Some(Inbound { generation, peer, available_since: None, closing: false });
++        true
++    }
++
++    /// Once per loop. `started`: 0x4300 led to a session (START queued, receiver,
++    /// Wi-Fi tunnel); the link is then left alone for good.
++    pub fn step(
++        &mut self,
++        generation: Option<u32>,
++        now: u64,
++        hmi_waiting: bool,
++        available: bool,
++        started: bool,
++    ) -> Action {
++        let Some(link) = self.inbound.as_mut() else { return Action::None };
++        if generation != Some(link.generation) || started {
++            self.inbound = None;
++            return Action::None;
++        }
++        if link.closing {
++            return Action::None;
++        }
++        let why = if hmi_waiting {
++            "opened before the HMI was ready"
++        } else if available {
++            let since = *link.available_since.get_or_insert(now);
++            if now.saturating_sub(since) < SILENT_MS || self.retried.contains(&link.peer) {
++                return Action::None;
++            }
++            if self.retried.len() < MAX_RETRIED {
++                self.retried.push(link.peer);
++            }
++            "Available but no 0x4300"
++        } else {
++            link.available_since = None;
++            return Action::None;
++        };
++        link.closing = true;
++        self.redial = Some((link.peer, now.saturating_add(REDIAL_EXPIRE_MS)));
++        Action::Close { generation: link.generation, peer: link.peer, why }
++    }
++
++    /// The phone to dial now, once the gates are open and the bridge is free.
++    pub fn due_redial(&mut self, now: u64, gates_waiting: bool, occupied: bool) -> Option<[u8; 6]> {
++        let (peer, expires) = self.redial?;
++        if now > expires {
++            self.redial = None;
++            return None;
++        }
++        if gates_waiting || occupied {
++            return None;
++        }
++        self.redial = None;
++        Some(peer)
++    }
++
++    /// A phone deleted from the PCM device list is never dialled.
++    pub fn forget_peer(&mut self, peer: [u8; 6]) {
++        if self.redial.is_some_and(|(p, _)| p == peer) {
++            self.redial = None;
++        }
++        self.retried.retain(|p| *p != peer);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const A: [u8; 6] = [0x10, 1, 2, 3, 4, 5];
++    const B: [u8; 6] = [0x20, 1, 2, 3, 4, 5];
++
++    #[test]
++    fn car_dialled_links_are_left_alone() {
++        let mut d = PhoneDial::default();
++        d.requested(A, 80_000);
++        assert!(!d.connected(1, Some(A), 81_000, false));
++        assert_eq!(d.step(Some(1), 81_000, true, false, false), Action::None);
++        assert_eq!(d.step(Some(1), 99_000, false, true, false), Action::None);
++        // A lost-link or manual probe may own a link to another phone.
++        assert!(!d.connected(2, Some(B), 82_000, true));
++        // An old request does not make a later phone-dialled link ours.
++        assert!(d.connected(3, Some(A), 200_000, false));
++        assert!(!d.connected(4, None, 200_000, false));
++    }
++
++    #[test]
++    fn phone_dialled_before_hmi_ready_is_closed_and_redialled_after() {
++        let mut d = PhoneDial::default();
++        assert!(d.connected(1, Some(A), 33_400, false));
++        assert_eq!(
++            d.step(Some(1), 33_400, true, false, false),
++            Action::Close { generation: 1, peer: A, why: "opened before the HMI was ready" }
++        );
++        assert_eq!(d.step(Some(1), 33_500, true, true, false), Action::None, "closed once");
++        assert_eq!(d.due_redial(40_000, true, false), None, "HMI still starting");
++        assert_eq!(d.due_redial(48_800, false, true), None, "link still closing");
++        assert_eq!(d.step(None, 48_800, false, false, false), Action::None);
++        assert_eq!(d.due_redial(48_900, false, false), Some(A));
++        assert_eq!(d.due_redial(49_000, false, false), None, "dialled once");
++    }
++
++    #[test]
++    fn silent_phone_is_closed_once_per_boot() {
++        let mut d = PhoneDial::default();
++        assert!(d.connected(1, Some(A), 100_000, false));
++        assert_eq!(d.step(Some(1), 100_000, false, false, false), Action::None);
++        assert_eq!(d.step(Some(1), 103_000, false, true, false), Action::None);
++        assert_eq!(d.step(Some(1), 110_000, false, true, false), Action::None, "7 s silent");
++        assert_eq!(
++            d.step(Some(1), 111_000, false, true, false),
++            Action::Close { generation: 1, peer: A, why: "Available but no 0x4300" }
++        );
++        assert_eq!(d.due_redial(112_000, false, false), Some(A));
++        // The phone dials in again and stays silent: left alone this time.
++        assert!(d.connected(2, Some(A), 130_000, false));
++        assert_eq!(d.step(Some(2), 130_000, false, true, false), Action::None);
++        assert_eq!(d.step(Some(2), 150_000, false, true, false), Action::None);
++        assert_eq!(d.due_redial(151_000, false, false), None);
++    }
++
++    #[test]
++    fn started_or_unavailable_phones_are_never_closed() {
++        let mut d = PhoneDial::default();
++        assert!(d.connected(1, Some(A), 100_000, false));
++        assert_eq!(d.step(Some(1), 100_000, false, true, false), Action::None);
++        assert_eq!(d.step(Some(1), 101_000, false, true, true), Action::None, "0x4300 started a session");
++        assert_eq!(d.step(Some(1), 120_000, false, true, false), Action::None, "no longer watched");
++        // A phone that reports Unavailable (or refused in 0x4300) is never cycled.
++        assert!(d.connected(2, Some(B), 200_000, false));
++        assert_eq!(d.step(Some(2), 200_000, false, false, false), Action::None);
++        assert_eq!(d.step(Some(2), 260_000, false, false, false), Action::None);
++        // Available only after a pause: the 8 s count starts at Available.
++        assert_eq!(d.step(Some(2), 261_000, false, true, false), Action::None);
++        assert_eq!(d.step(Some(2), 268_000, false, true, false), Action::None);
++        assert!(matches!(d.step(Some(2), 269_100, false, true, false), Action::Close { .. }));
++    }
++
++    #[test]
++    fn deleted_phone_and_stale_redial_are_dropped() {
++        let mut d = PhoneDial::default();
++        assert!(d.connected(1, Some(A), 30_000, false));
++        assert!(matches!(d.step(Some(1), 30_000, true, false, false), Action::Close { .. }));
++        d.forget_peer(A);
++        assert_eq!(d.due_redial(50_000, false, false), None, "deleted from the PCM list");
++        assert!(d.connected(2, Some(B), 30_000, false));
++        assert!(matches!(d.step(Some(2), 30_000, true, false, false), Action::Close { .. }));
++        assert_eq!(d.due_redial(30_000 + REDIAL_EXPIRE_MS + 1, false, false), None, "expired");
++    }
++}
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/receiver_control.rs pcm4-v0612/daemon/src/receiver_control.rs
+--- pcm4-r6/dbuild/daemon/src/receiver_control.rs	2026-12-16 19:50:27.103878039 -0800
++++ pcm4-v0612/daemon/src/receiver_control.rs	2026-12-19 16:03:38.250698570 -0800
+@@ -67,6 +67,9 @@
+     fn forget_peer(&mut self, _key: &str) -> io::Result<()> {
+         Ok(())
+     }
++    fn clear_refusal(&mut self, _key: &str) -> io::Result<()> {
++        Ok(())
++    }
+     fn set_peer(&mut self, _peer: Option<PeerIdentity>) -> io::Result<()> {
+         Ok(())
+     }
+@@ -728,6 +731,7 @@
+     Identification(u32,Vec<u8>),
+     SetPolicy(u8),
+     ForgetPeer(String),
++    ClearRefusal(String),
+     Wake,
+ }
+ 
+@@ -752,6 +756,11 @@
+         let _ = self.commands.send(Command::ForgetPeer(key));
+     }
+ 
++    /// A phone paired again after it was deleted: SI treats it as new this trip.
++    pub fn clear_refusal(&self, key: String) {
++        let _ = self.commands.send(Command::ClearRefusal(key));
++    }
++
+     pub fn wake(&self) {
+         let _ = self.commands.send(Command::Wake);
+     }
+@@ -831,6 +840,8 @@
+             let mut applied_policy: Option<u8> = None;
+             let mut policy_retry = std::time::Instant::now();
+             let mut pending_forgets: VecDeque<String> = VecDeque::new();
++            let mut np_delivered: u32 = 0;
++            let mut np_skipped: u32 = 0;
+             let mut forget_retry = std::time::Instant::now();
+             let mut next_command: Option<Command> = None;
+             'worker: loop {
+@@ -1100,6 +1111,11 @@
+                                 pending_forgets.push_back(key);
+                             }
+                         }
++                        Command::ClearRefusal(key) => {
++                            if let Err(error) = lease.control.clear_refusal(&key) {
++                                eprintln!("[receiver-control] refusal clear failed for {key}: {error}");
++                            }
++                        }
+                         Command::Wake => {
+                             let _ = wake_tx.try_send(());
+                         }
+@@ -1178,8 +1194,22 @@
+                         let Ok((generation, frame)) = metadata_rx.try_recv() else { break; };
+                         did_work = true;
+                         if identification.as_ref().is_some_and(|(g,_)|*g==generation) {
+-                            if let Err(error) = lease.control.now_playing(generation, &frame) {
+-                                eprintln!("[receiver-control] metadata rejected: {error}");
++                            match lease.control.now_playing(generation, &frame) {
++                                Err(error) => eprintln!("[receiver-control] metadata rejected: {error}"),
++                                Ok(()) => {
++                                    np_delivered = np_delivered.saturating_add(1);
++                                    if crate::np_keepalive::worth_logging(np_delivered) {
++                                        eprintln!("[receiver-control] metadata delivered gen={generation:#x} n={np_delivered}");
++                                    }
++                                }
++                            }
++                        } else {
++                            np_skipped = np_skipped.saturating_add(1);
++                            if crate::np_keepalive::worth_logging(np_skipped) {
++                                eprintln!(
++                                    "[receiver-control] metadata skipped gen={generation:#x}: identification is for {:?} (n={np_skipped})",
++                                    identification.as_ref().map(|(g,_)|*g)
++                                );
+                             }
+                         }
+                     }
+diff -ruN -x target pcm4-r6/dbuild/daemon/src/si_control.rs pcm4-v0612/daemon/src/si_control.rs
+--- pcm4-r6/dbuild/daemon/src/si_control.rs	2026-12-15 22:03:26.401562010 -0800
++++ pcm4-v0612/daemon/src/si_control.rs	2026-12-19 15:39:48.539744877 -0800
+@@ -17,6 +17,7 @@
+ const CANCEL: u8 = 5;
+ const REMOVE: u8 = 6;
+ const SET_POLICY: u8 = 9;
++const CLEAR_REFUSAL: u8 = 11;
+ const FORGET_PEER: u8 = 12;
+ 
+ #[derive(Debug, Clone, Copy)]
+@@ -909,6 +910,22 @@
+             }
+         }
+     }
++    /// 0.6.12: SI_CLEAR_REFUSAL (op 11) lifts the trip block a forget leaves,
++    /// for a phone paired again after it was deleted from the PCM list.
++    fn clear_refusal(&mut self, key: &str) -> io::Result<()> {
++        let peer = PeerIdentity {
++            key: key.to_string(),
++            name: "iPhone".into(),
++        };
++        let epoch = self.control_epoch(&watch_identity())?;
++        let res = self
++            .client
++            .call_within(CLEAR_REFUSAL, epoch, 0, 0, &peer, WATCH_DEADLINE);
++        if res.is_err() {
++            self.watch_epoch = None;
++        }
++        res.map(|_| ())
++    }
+     fn set_peer(&mut self, peer: Option<PeerIdentity>) -> io::Result<()> {
+         self.peer = peer.clone();
+         if let (Some(identity), Some(binding)) = (&peer, &self.binding) {
+@@ -1414,6 +1431,12 @@
+             Self::Si(c) => c.forget_peer(key),
+         }
+     }
++    fn clear_refusal(&mut self, key: &str) -> io::Result<()> {
++        match self {
++            Self::Standalone(_) => Ok(()),
++            Self::Si(c) => c.clear_refusal(key),
++        }
++    }
+     fn set_peer(&mut self, p: Option<PeerIdentity>) -> io::Result<()> {
+         match self {
+             Self::Standalone(c) => c.set_peer(p),
+@@ -2758,4 +2781,51 @@
+         si.join().unwrap();
+         std::fs::remove_file(path).unwrap();
+     }
++
++    #[test]
++    fn clear_refusal_sends_op11_for_the_phone() {
++        use std::os::unix::net::UnixListener;
++        let path = std::env::temp_dir().join(format!(
++            "si-clear-refusal-{}.sock",
++            std::process::id()
++        ));
++        let _ = std::fs::remove_file(&path);
++        let unix = UnixListener::bind(&path).unwrap();
++        let si = std::thread::spawn(move || {
++            let (mut stream, _) = unix.accept().unwrap();
++            let mut req = [0; SIZE];
++            stream.read_exact(&mut req).unwrap();
++            assert_eq!(req[5], CLEAR_REFUSAL);
++            assert_eq!(&req[32..53], b"bt:06:05:04:03:02:01\0");
++            let mut rep = [0; SIZE];
++            rep[..4].copy_from_slice(b"SIR2");
++            rep[4] = 2;
++            rep[5] = CLEAR_REFUSAL;
++            put(&mut rep, 8, SIZE as u32);
++            put(&mut rep, 12, word(&req, 12));
++            rep[16..24].copy_from_slice(&42u64.to_le_bytes());
++            for (o, v) in [(36, 0), (40, 0), (44, 0), (48, 0), (52, 0), (56, 0)] {
++                put(&mut rep, o, v);
++            }
++            rep[44..48].copy_from_slice(&(-1i32).to_le_bytes());
++            stream.write_all(&rep).unwrap();
++        });
++        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
++        // As in the forget test: a live binding supplies the SI epoch (no HELLO).
++        c.binding = Some(Binding {
++            peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
++            epoch: 42,
++            link: 8,
++            caller_link: 1,
++            session: 19,
++            device: 101,
++            child: 0,
++            draining: false,
++            awaiting_restart_start: false,
++            ready_at: Instant::now(),
++        });
++        c.clear_refusal("bt:06:05:04:03:02:01").unwrap();
++        si.join().unwrap();
++        std::fs::remove_file(path).unwrap();
++    }
+ }

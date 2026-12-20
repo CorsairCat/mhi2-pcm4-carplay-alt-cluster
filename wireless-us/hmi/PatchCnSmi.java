@@ -27,11 +27,19 @@ import org.objectweb.asm.tree.analysis.BasicVerifier;
  * routed through CnWirelessFix.autoDeactivate. Each stock class is pinned by
  * SHA-256; nothing else in the class changes.
  *
+ * terminalmode's BTDSIController (a DSIBluetooth listener that subscribes
+ * only to BTSTATE) is also subscribed to the trusted-device list, and its
+ * empty updateTrustedDevices feeds CnBluetoothProbe, which asks the wireless
+ * daemon to probe a newly bonded phone for CarPlay. The updated probe helper
+ * replaces the one already in the input add-on.
+ *
  * Usage: PatchCnSmi stock.jar input-addon.jar probe-classes-dir output.jar
  */
 public final class PatchCnSmi implements Opcodes {
     private static final String HELPER = "local/pcm4/CnSmiProbe";
     private static final String FIX = "local/pcm4/CnWirelessFix";
+    private static final String BTPROBE = "local/pcm4/CnBluetoothProbe";
+    private static final String[] BTPROBE_CLASSES = { BTPROBE, BTPROBE + "$Event", BTPROBE + "$Later" };  // 0.6.13 Later
     private static final String CONTROL_TYPE = "de/audi/app/terminalmode/device/TMDeviceControl";
     private static final String CONTROL = "L" + CONTROL_TYPE + ";";
     private static final String DEVICE = "Lde/audi/app/terminalmode/device/TMDevice;";
@@ -104,7 +112,12 @@ public final class PatchCnSmi implements Opcodes {
             new Hook("activate", "()V", "ReadyForConnect.activate"),
             new Hook("activate", "()V", "fix-ready-activate"),
             new Hook("connectionStateConnected", "()V", "ReadyForConnect.connectionStateConnected"),
+            new Hook("connectionStateConnected", "()V", "fix-ready-connected"),
             new Hook("connectionStateDisconnected", "()V", "ReadyForConnect.connectionStateDisconnected"));
+        target(STATE + "DiscoveredState$Busy",
+            "e9fc822258d2ad5e9d10bad861ffb79a7b71c0dc3d67322aa5e966456c8e024f",
+            new Hook("deviceNotDiscovered", "()V", "Busy.deviceNotDiscovered"),
+            new Hook("deviceNotDiscovered", "()V", "fix-stale-gone"));
         target(STATE + "DiscoveredState$Busy$SubsystemActive$ActivatingSubsystem",
             "9d35beeae2d80cf4f93418bf1e87849a22f4f50a9abdd57a006f9d5348fe057f",
             new Hook("enter", MESSAGE, "ActivatingSubsystem.enter"),
@@ -130,6 +143,22 @@ public final class PatchCnSmi implements Opcodes {
         target(TM + "SmartphoneManager",
             "736cf50b2886968a757c6a6008d3312bd8797d88ae083f8f4eb9d80b5af960cb",
             new Hook("updateDSIState", "(Z)V", "fix-update-dsi"));
+        // 0.6.12: Now Playing evidence. The CarPlay page is fed only by these
+        // two handlers; the cluster listens only while audio focus is held.
+        target(TM + "hmi/CurrentPlayingTrackHandler",
+            "ab85c70ca4a231ea395c2d7a232b2eac94b41a67a7cdcf8d5adc3b306b41c42e",
+            new Hook("updateNowPlayingData", "(L" + TM + "events/TrackDataChangedEvent;)V", "np-track"),
+            new Hook("updatePlayPosition", "(L" + TM + "events/TrackPlayPositionEvent;)V", "np-position"));
+        target(TM + "combi/TerminalModeBapCombi$AudioStateListener",
+            "3465dccfaadaf2b5e079808dcc6bb98f1fbb0cd3759702e7ef23eff86cbd9337",
+            new Hook("audioFocusChanged", "(Z)V", "np-focus"));
+        target(TM + "bt/dsi/BTDSIController",
+            "686bc1d87e7af224d2a85f0644a9630251bc73b89af318c6c78f31e6eaa9605a",
+            new Hook("addDSIService", "(Lorg/dsi/ifc/base/DSIBase;)V", "bt-subscribe"),
+            new Hook("updateTrustedDevices", "([Lorg/dsi/ifc/bluetooth/TrustedDevice;I)V", "bt-trusted"),
+            new Hook("updateUserFriendlyName", "(Ljava/lang/String;I)V", "bt-name"),
+            new Hook("updateReconnectIndicator", "(Lorg/dsi/ifc/bluetooth/ReconnectInfo;I)V", "bt-reconnect"),
+            new Hook("updateBTState", "(II)V", "bt-state"));
     }
 
     private static byte[] read(JarFile jar, JarEntry entry) throws Exception {
@@ -186,6 +215,29 @@ public final class PatchCnSmi implements Opcodes {
             code.add(new JumpInsnNode(IFEQ, stock));
             code.add(new InsnNode(RETURN));
             code.add(stock);
+        } else if (hook.kind.equals("fix-ready-connected")) {
+            LabelNode stock = new LabelNode();
+            code.add(readyControl());
+            code.add(new MethodInsnNode(INVOKESTATIC, FIX, "holdConnected", "(" + CONTROL + ")Z", false));
+            code.add(new JumpInsnNode(IFEQ, stock));
+            code.add(new InsnNode(RETURN));
+            code.add(stock);
+        } else if (hook.kind.equals("fix-stale-gone")) {
+            LabelNode stock = new LabelNode();
+            code.add(busyControl());
+            code.add(new MethodInsnNode(INVOKESTATIC, FIX, "staleGone", "(" + CONTROL + ")Z", false));
+            code.add(new JumpInsnNode(IFEQ, stock));
+            code.add(new InsnNode(RETURN));
+            code.add(stock);
+        } else if (hook.kind.equals("bt-state")) {
+            code.add(new VarInsnNode(ILOAD, 1));
+            code.add(new VarInsnNode(ILOAD, 2));
+            code.add(new MethodInsnNode(INVOKESTATIC, BTPROBE, "btState", "(II)V", false));
+        } else if (hook.kind.equals("bt-reconnect")) {
+            code.add(new VarInsnNode(ALOAD, 1));
+            code.add(new VarInsnNode(ILOAD, 2));
+            code.add(new MethodInsnNode(INVOKESTATIC, BTPROBE, "reconnectIndicator",
+                "(Lorg/dsi/ifc/bluetooth/ReconnectInfo;I)V", false));
         } else if (hook.kind.equals("fix-popup")) {
             LabelNode stock = new LabelNode();
             code.add(new VarInsnNode(ALOAD, 1));
@@ -201,9 +253,33 @@ public final class PatchCnSmi implements Opcodes {
             code.add(new VarInsnNode(ALOAD, 0));
             code.add(new VarInsnNode(ILOAD, 1));
             code.add(new MethodInsnNode(INVOKESTATIC, FIX, "updateDsiState", "(Ljava/lang/Object;Z)V", false));
+        } else if (hook.kind.equals("bt-subscribe")) {
+            code.add(new VarInsnNode(ALOAD, 1));
+            code.add(new VarInsnNode(ALOAD, 0));
+            code.add(new MethodInsnNode(INVOKESTATIC, BTPROBE, "subscribe",
+                "(Lorg/dsi/ifc/base/DSIBase;Lorg/dsi/ifc/base/DSIListener;)V", false));
+        } else if (hook.kind.equals("bt-trusted")) {
+            code.add(new VarInsnNode(ALOAD, 1));
+            code.add(new VarInsnNode(ILOAD, 2));
+            code.add(new MethodInsnNode(INVOKESTATIC, BTPROBE, "trustedDevices",
+                "([Lorg/dsi/ifc/bluetooth/TrustedDevice;I)V", false));
+        } else if (hook.kind.equals("bt-name")) {
+            code.add(new VarInsnNode(ALOAD, 1));
+            code.add(new VarInsnNode(ILOAD, 2));
+            code.add(new MethodInsnNode(INVOKESTATIC, BTPROBE, "userFriendlyName",
+                "(Ljava/lang/String;I)V", false));
         } else if (hook.kind.equals("connection")) {
             for (int slot = 1; slot <= 4; slot++) code.add(new VarInsnNode(ILOAD, slot));
             code.add(new MethodInsnNode(INVOKESTATIC, HELPER, "connection", "(IIII)V", false));
+        } else if (hook.kind.equals("np-track")) {
+            code.add(new VarInsnNode(ALOAD, 1));
+            code.add(new MethodInsnNode(INVOKESTATIC, HELPER, "npTrack",
+                "(L" + TM + "events/TrackDataChangedEvent;)V", false));
+        } else if (hook.kind.equals("np-position")) {
+            code.add(new MethodInsnNode(INVOKESTATIC, HELPER, "npPosition", "()V", false));
+        } else if (hook.kind.equals("np-focus")) {
+            code.add(new VarInsnNode(ILOAD, 1));
+            code.add(new MethodInsnNode(INVOKESTATIC, HELPER, "npFocus", "(Z)V", false));
         } else if (hook.kind.equals("dsiState")) {
             code.add(new VarInsnNode(ILOAD, 1));
             code.add(new MethodInsnNode(INVOKESTATIC, HELPER, "dsiState", "(I)V", false));
@@ -219,6 +295,18 @@ public final class PatchCnSmi implements Opcodes {
         InsnList code = new InsnList();
         code.add(new VarInsnNode(ALOAD, 0));
         code.add(new FieldInsnNode(GETFIELD, READY, "this$3", "L" + DISCOVERED + ";"));
+        for (String[] link : CHAIN) {
+            code.add(new MethodInsnNode(INVOKESTATIC, link[0], link[1],
+                "(L" + link[0] + ";)L" + link[2] + ";", false));
+        }
+        return code;
+    }
+
+    /** Busy.this$3 -> DiscoveredState -> BaseState -> SM -> TMDeviceControl. */
+    private static InsnList busyControl() {
+        InsnList code = new InsnList();
+        code.add(new VarInsnNode(ALOAD, 0));
+        code.add(new FieldInsnNode(GETFIELD, BUSY, "this$3", "L" + DISCOVERED + ";"));
         for (String[] link : CHAIN) {
             code.add(new MethodInsnNode(INVOKESTATIC, link[0], link[1],
                 "(L" + link[0] + ";)L" + link[2] + ";", false));
@@ -307,7 +395,8 @@ public final class PatchCnSmi implements Opcodes {
         }
         ClassNode node = new ClassNode();
         new ClassReader(input).accept(node, 0);
-        if (node.version != 49) throw new IllegalArgumentException("Unexpected class version in " + name);
+        // 49 for most hooked classes; CurrentPlayingTrackHandler is 46 (Java 1.2).
+        if (node.version < 46 || node.version > 49) throw new IllegalArgumentException("Unexpected class version in " + name);
         Map<MethodNode, InsnList> entry = new LinkedHashMap<>();
         for (Hook hook : HOOKS.get(name)) {
             MethodNode target = null;
@@ -366,13 +455,24 @@ public final class PatchCnSmi implements Opcodes {
         try (JarFile addon = new JarFile(args[1]);
                 JarOutputStream result = new JarOutputStream(
                     Files.newOutputStream(output, StandardOpenOption.CREATE_NEW))) {
+            int btprobes = 0;
             for (Enumeration<JarEntry> entries = addon.entries(); entries.hasMoreElements();) {
                 JarEntry entry = entries.nextElement();
                 String name = entry.getName();
                 if (name.startsWith(HELPER) || name.startsWith(FIX) || name.startsWith(TM)) {
                     throw new IllegalArgumentException("SMI hooks already installed in input add-on: " + name);
                 }
+                if (name.startsWith(BTPROBE)) {
+                    btprobes++;
+                    continue; // replaced below by the build's helper
+                }
                 write(result, name, read(addon, entry));
+            }
+            if (btprobes != BTPROBE_CLASSES.length) {
+                throw new IllegalArgumentException("Input add-on lacks the CN Bluetooth probe helper");
+            }
+            for (String name : BTPROBE_CLASSES) {
+                write(result, name + ".class", Files.readAllBytes(Paths.get(args[2], name + ".class")));
             }
             for (Map.Entry<String, byte[]> entry : patched.entrySet()) {
                 write(result, entry.getKey() + ".class", entry.getValue());

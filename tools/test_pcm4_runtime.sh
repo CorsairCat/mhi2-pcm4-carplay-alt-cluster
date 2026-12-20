@@ -14,6 +14,8 @@ $cc $common native/audi_alt111/alt111_control.c native/audi_alt111/alt111_resync
 $cc $common tests/test_pcm4_arm_hook.c -o "$run_dir/arm-hook-test"
 "$run_dir/arm-hook-test"
 $cc $common native/pcm4_command.c native/audi_alt111/alt111_control.c tests/test_pcm4_command.c $runtime_libs -o "$run_dir/command-test"
+$cc $common tests/test_pcm4_zoom.c -o "$run_dir/zoom-test"
+"$run_dir/zoom-test"
 "$run_dir/command-test"
 $cc $common tests/test_pcm4_autostart.c -o "$run_dir/autostart-test"
 "$run_dir/autostart-test"

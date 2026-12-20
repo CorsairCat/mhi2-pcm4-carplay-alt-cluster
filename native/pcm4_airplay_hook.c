@@ -11,6 +11,7 @@
 #include "pcm4_arm_hook.h"
 #include "pcm4_autostart.h"
 #include "pcm4_command.h"
+#include "pcm4_zoom.h"
 #include "pcm4_video_output.h"
 #include "pcm4_trace.h"
 #include "pcm4_health.h"
@@ -69,6 +70,13 @@ static pthread_mutex_t life=PTHREAD_MUTEX_INITIALIZER, lock=PTHREAD_MUTEX_INITIA
 static pthread_t worker;
 static int worker_started, worker_live, stopping, listener=-1, client=-1, enabled, key_valid, session_started;
 static void *key_session;
+/* Wireless (HomeKit-paired) owner: libcarplay_hook.so lends the stream-111
+ * ChaCha20-Poly1305 key through an opaque context; no legacy AES master. */
+static int paired_mode;
+static void *paired_ctx;
+static int (*bridge_claim)(void *,uint64_t,void **);
+static int (*bridge_open)(void *,const unsigned char *,unsigned char *,uint32_t *);
+static void (*bridge_release)(void *);
 static unsigned char master[16];
 static uint64_t generation;
 static const char *uuid="5a924e64-639d-4ac3-bf30-50434d340060";
@@ -374,7 +382,28 @@ struct source_watch {
     struct alt111_resync *resync;
     struct alt111_resync_snapshot *snapshot;
     uint64_t *last_video;
+    uint64_t stall_last;
+    unsigned stall_arms,stall_done;
 };
+/* A streaming cluster never arms the idle watchdog; a stalled one arms it
+ * about every 1.8 s and sends frames only when forced. After PCM4_STALL_ARMS
+ * arms with no gap over PCM4_STALL_GAP_MS, ask the command worker to nudge
+ * the phone (bounded there per session); busy asks again at the next arm. */
+#define PCM4_STALL_ARMS 3u
+#define PCM4_STALL_GAP_MS 4000u
+static void stall_note(struct source_watch *watch,uint64_t now)
+{
+    int result;
+    if(watch->stall_done)return;
+    if(watch->stall_arms && now-watch->stall_last>PCM4_STALL_GAP_MS)watch->stall_arms=0;
+    watch->stall_last=now;
+    if(++watch->stall_arms<PCM4_STALL_ARMS)return;
+    result=pcm4_command_nudge();
+    if(result==1){watch->stall_arms=PCM4_STALL_ARMS-1;return;}
+    pcm4_trace("cluster-nudge",result,watch->snapshot->source_aus);
+    watch->stall_arms=0;
+    if(result<0)watch->stall_done=1;
+}
 /* Service the existing bounded Audi resync policy even while a phone packet
  * is fragmented. Never discard a partial packet or advance AES before it ends. */
 static void source_tick(void *opaque)
@@ -385,7 +414,7 @@ static void source_tick(void *opaque)
     if(snap->config_valid && snap->consumer_primed && *watch->last_video &&
        now>=*watch->last_video && now-*watch->last_video>=PCM4_CFG_TIMEOUT)
         if(alt111_resync_arm(watch->resync,now,ALT111_RESYNC_REASON_WATCHDOG,snap)==ALT111_OK)
-            pcm4_trace("source-idle-keyframe",now-*watch->last_video,snap->source_aus);
+            {pcm4_trace("source-idle-keyframe",now-*watch->last_video,snap->source_aus);stall_note(watch,now);}
     if(alt111_resync_tick(watch->resync,now,snap)==ALT111_RESYNC_REQUEST_KEYFRAME)pcm4_command_keyframe();
 }
 static int transfer_progress(int fd,void *data,size_t count,int sending,
@@ -421,7 +450,7 @@ static void *receive_worker(void *unused)
     unsigned char header[128],*body=malloc(PCM4_SCREEN_BODY_LIMIT);
     int fd=-1,listen_fd,reason=0,error=0;uint64_t last_video=0;
     struct alt111_resync resync;struct alt111_resync_snapshot snap;
-    struct source_watch watch={&resync,&snap,&last_video};
+    struct source_watch watch={&resync,&snap,&last_video,0,0,0};
     sigset_t blocked;(void)unused;memset(&snap,0,sizeof(snap));
     alt111_resync_init(&resync);alt111_resync_set_enabled(&resync,1);
     health_reason=health_error=0;health_bytes=health_packet=health_video=health_last=0;health_phase="await-phone";source_health(0,1);
@@ -459,7 +488,11 @@ static void *receive_worker(void *unused)
         health_phase="read-body";errno=0;if(transfer_progress(fd,body,size,0,source_tick,&watch)){reason=8;error=errno;break;}
         health_packet=now_ms();
         if(header[4]==0) {
-            if(pcm4_crypto_decrypt(&cipher,body,size)){reason=10;pcm4_trace("decrypt-failed",0,0);break;}
+            if(paired_ctx) {
+                uint32_t plain=(uint32_t)size;int rc=bridge_open(paired_ctx,header,body,&plain);
+                if(rc){reason=10;pcm4_trace("decrypt-failed",1,rc);break;}
+                size=plain;
+            }else if(pcm4_crypto_decrypt(&cipher,body,size)){reason=10;pcm4_trace("decrypt-failed",0,0);break;}
             (void)pcm4_video_submit(body,size);last_video=now_ms();health_video=last_video;
             pcm4_video_snapshot(&snap);
             if(snap.source_aus==1 || (snap.source_aus && snap.source_aus%100==0))pcm4_trace("source-video",snap.source_aus,snap.source_idrs);
@@ -494,6 +527,7 @@ static void stop_receiver(void)
     if(listener>=0){close(listener);listener=-1;}
     pthread_mutex_unlock(&lock);
     pcm4_video_end();pcm4_crypto_end(&cipher);
+    if(paired_ctx){bridge_release(paired_ctx);paired_ctx=NULL;}
 }
 #include "pcm4_ports.h"
 /* Try only saved-policy candidates. Preserve the successful socket until SETUP
@@ -517,11 +551,13 @@ static int phone_listener(int *port)
     }
     errno=error;return -1;
 }
-static int start_receiver(uint64_t id)
+static int start_receiver(uint64_t id,void *paired)
 {
     int port,fd;
-    stop_receiver();if(!key_valid || generation==INT64_MAX)return -1;
-    if(pcm4_crypto_begin(&cipher,&crypto_api,master,id))return -1;
+    stop_receiver();
+    if(generation==INT64_MAX || (!paired && !key_valid)){if(paired)bridge_release(paired);return -1;}
+    if(paired)paired_ctx=paired;
+    else if(pcm4_crypto_begin(&cipher,&crypto_api,master,id))return -1;
     fd=phone_listener(&port);
     if(fd<0){pcm4_trace("phone-listener-failed",errno,0);goto failed;}
     if(pcm4_video_begin(generation+1,pcm4_command_keyframe)){close(fd);goto failed;}
@@ -529,21 +565,25 @@ static int start_receiver(uint64_t id)
     if(pthread_create(&worker,NULL,receive_worker,NULL)){
         pthread_mutex_lock(&lock);close(fd);listener=-1;worker_live=0;pthread_mutex_unlock(&lock);goto failed;}
     worker_started=1;return port;
-failed:pcm4_video_end();pcm4_crypto_end(&cipher);return -1;
+failed:pcm4_video_end();pcm4_crypto_end(&cipher);
+    if(paired_ctx){bridge_release(paired_ctx);paired_ctx=NULL;}return -1;
 }
 static Status security_hook(void *session,const unsigned char *key,const unsigned char *iv)
 {
-    Status result=stock_security(session,key,iv);
+    Status result=stock_security(session,key,iv);void *retired=NULL;
     pcm4_trace("security-result",result,key!=NULL);
-    if(!enabled)return result;
+    if(!enabled || paired_mode)return result;
     pthread_mutex_lock(&life);
     if(key_session)pcm4_command_cancel(key_session);
     stop_receiver();
     wipe(master,sizeof(master));key_valid=0;
     if(key_session!=session)session_started=0;
-    if(key_session){cf.release(key_session);key_session=NULL;}
+    retired=key_session;key_session=NULL;
     if(!result && key){key_session=(void *)cf.retain(session);memcpy(master,key,16);key_valid=1;}
-    pthread_mutex_unlock(&life);return result;
+    pthread_mutex_unlock(&life);
+    /* Session references are never dropped under life: a last release runs
+     * stock's finalizer, which re-enters TearDown (and so teardown_hook). */
+    if(retired)cf.release(retired);return result;
 }
 static void command_completion(Status status,CF response,void *opaque)
 {(void)response;pcm4_command_complete((uintptr_t)opaque,status);}
@@ -563,6 +603,63 @@ static int dispatch_projection(void *session,uintptr_t token,unsigned type,unsig
     return result;
 }
 
+/* Cluster map zoom: one changeMapZoomLevel for our cluster UUID. Like the
+ * other uuid commands it goes only to the owner session the command worker
+ * retained; its completion is only traced. */
+static void zoom_completion(Status status,CF response,void *opaque)
+{(void)response;(void)opaque;if(status)pcm4_trace("zoom-completion",status,0);}
+static int dispatch_zoom(void *session,int direction)
+{
+    Mutable command=dict(),params=dict();Status result=-1;
+    if(command && params && !put_text(command,"type","changeMapZoomLevel") &&
+       !put_text(params,"uuid",uuid) && !put_int(params,"zoomDirection",direction?1:0) &&
+       !put(command,"params",params))
+        result=send_command(session,command,zoom_completion,NULL);
+    if(command)cf.release(command);if(params)cf.release(params);
+    return result;
+}
+/* The HMI record (pcm4_zoom.h): bytes read, 0 when absent, -1 otherwise. */
+static int zoom_read(char *buffer,size_t size)
+{
+    int fd;ssize_t n;struct stat st;
+#ifdef PCM4_HOST_TEST
+    const char *path=getenv("PCM4_TEST_ZOOM_PATH");
+    if(!path)return 0;
+#else
+    const char *path=PCM4_ZOOM_PATH;
+#endif
+    fd=open(path,O_RDONLY|O_NONBLOCK);
+    if(fd<0)return errno==ENOENT?0:-1;
+    if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size>(off_t)PCM4_ZOOM_RECORD_MAX){close(fd);return -1;}
+    n=read(fd,buffer,size);close(fd);
+    return n<0 || (size_t)n>=size?-1:(int)n;
+}
+/* Receivers reviewed for changeMapZoomLevel (AirPlayReceiverSessionSendCommand
+ * exported, uuid commands already in use): CN K0816 / MU0815 and US K5186_1 /
+ * MU1476. Every other row keeps the feature off. */
+static const char *const zoom_firmware[]={
+    "193a4fd9101ec2aa05e7159cfa307b96500810d379ca74a194f172adc13a46b5",
+    "bd0fff7f7345d58493611d637bd6bce6362ca01d3b44c5be1e320c4f5c9c3c9c",
+};
+static int zoom_supported(const char *sha256,int has_send)
+{
+    size_t i;
+    if(!sha256 || !has_send)return 0;
+    for(i=0;i<sizeof(zoom_firmware)/sizeof(zoom_firmware[0]);i++)if(!strcmp(sha256,zoom_firmware[i]))return 1;
+    return 0;
+}
+static void zoom_configure(struct pcm4_command_ops *commands,const char *sha256,const char *firmware)
+{
+    if(zoom_supported(sha256,send_command!=NULL)) {
+        commands->zoom_read=zoom_read;commands->zoom=dispatch_zoom;
+        commands->zoom_invert=configured_value("cluster-zoom-invert")==1;
+        pcm4_trace("cluster-zoom-on",commands->zoom_invert,0);
+    } else {
+        commands->zoom_read=NULL;commands->zoom=NULL;commands->zoom_invert=0;
+        pcm4_trace("cluster-zoom-off",sha256!=NULL,send_command!=NULL);
+        fprintf(stderr,"PCM4: cluster map zoom off for %s (receiver not reviewed for changeMapZoomLevel).\n",firmware?firmware:"unknown receiver");
+    }
+}
 static void request_projection(void *session)
 {
     int result=0;
@@ -597,10 +694,22 @@ static Status control_hook(void *session,uint32_t flags,CF command,CF qualifier,
 static Status setup_hook(void *session,CF request,CF *out)
 {
     CF base=NULL,descriptor=NULL,old;Mutable result=NULL,a=NULL,desc=NULL;Status error;
-    int count,okay,port=-1,show=0;uint64_t id;
+    int count,okay,port=-1,show=0;uint64_t id;void *paired=NULL,*retired=NULL;
     error=stock_setup(session,request,&base);
     pcm4_trace("setup-stock-result",error,base!=NULL);
     if(error || !enabled || projection_disabled() || !cluster_session_enabled(session))goto done;
+    if(paired_mode) {
+        /* A paired session never calls SetSecurityInfo with a key: adopt it on
+         * its first successful SETUP so START can mark it and request showUI. */
+        pthread_mutex_lock(&life);
+        if(key_session!=session) {
+            if(key_session){pcm4_command_cancel(key_session);stop_receiver();retired=key_session;}
+            key_session=(void *)cf.retain(session);session_started=0;
+            pcm4_trace("paired-session-adopted",0,0);
+        }
+        pthread_mutex_unlock(&life);
+        if(retired){cf.release(retired);retired=NULL;}
+    }
     /* Audi ordering: advertise root capabilities on the initial successful
      * SETUP too, before waiting for the phone to select auxiliary stream111.
      * Clone so allocation failures leave the OEM response untouched. */
@@ -610,16 +719,23 @@ static Status setup_hook(void *session,CF request,CF *out)
     count=find_stream(request,111,&descriptor);pcm4_trace("setup-stream111-count",count,0);if(count!=1)goto done;
     id=(uint64_t)integer(descriptor,"streamConnectionID",&okay);if(!okay || !id)goto done;
     pthread_mutex_lock(&life);
-    if(!key_valid || key_session!=session){pcm4_trace("setup-key-session-unavailable",key_valid,key_session==session);goto unlock;}
+    if(paired_mode) {
+        int rc;
+        if(key_session!=session){pcm4_trace("setup-key-session-unavailable",2,0);goto unlock;}
+        rc=bridge_claim(session,id,&paired);
+        pcm4_trace("setup-paired-claim",rc,paired!=NULL);
+        if(rc || !paired){paired=NULL;goto unlock;}
+    }else if(!key_valid || key_session!=session){pcm4_trace("setup-key-session-unavailable",key_valid,key_session==session);goto unlock;}
     result=clone_dictionary(base);desc=clone_dictionary(descriptor);
     if(!result || !desc || get_checked(result,"streams",&old) ||
        (old && !is_type(old,cf.array_type)))goto unlock;
     a=copy_array(old);if(!a)goto unlock;
-    port=start_receiver(id);if(port<0)goto unlock;
+    port=start_receiver(id,paired);paired=NULL;if(port<0)goto unlock;
     if(put_int(desc,"dataPort",port)||put_int(desc,"streamID",111)){stop_receiver();port=-1;goto unlock;}
     cf.append(a,desc);if(put(result,"streams",a)){stop_receiver();port=-1;goto unlock;}
     show=session_started;if(show)cf.retain(session);
 unlock:
+    if(paired){bridge_release(paired);paired=NULL;}
     pthread_mutex_unlock(&life);
     if(port>0){cf.release(base);base=result;result=NULL;pcm4_trace("setup-stream111-ready",port,session_started);}
     if(show){request_projection(session);cf.release(session);}
@@ -638,10 +754,99 @@ static Status start_hook(void *session,void *info)
     pthread_mutex_unlock(&life);
     if(active){request_projection(session);cf.release(session);}return rc;
 }
+/* Stock TearDown takes no lock, and a full one clears session->clock (+0x13d0)
+ * only after AirTunesClock_Finalize (stop flag, pthread_join, free) returns.
+ * dio_manager's tearDownTheSession (CDIOManager thread) and the HTTP
+ * connection close (stock queue) can fully tear down one session at once:
+ * both finalize the same clock. One frees it twice (abort in free) or frees it
+ * while the other still joins the clock thread, which then locks a freed mutex
+ * (SIGSEGV in the clock thread). CN cores 0.6.2-0.6.5 show both.
+ * So only one thread tears a session down at a time; re-entry on the owning
+ * thread passes through. A teardown that meets another thread's teardown of the
+ * same session waits for it (bounded), so its caller cannot drop a reference
+ * mid-teardown. If that one was full, it ended every stream: the waiter
+ * returns without calling stock, also when the wait times out. */
+#define PCM4_TEARDOWN_SLOTS 8
+#define PCM4_TEARDOWN_WAIT_MS 3000u
+static pthread_mutex_t teardown_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct {void *session;pthread_t owner;unsigned depth;int full;} teardown_slots[PCM4_TEARDOWN_SLOTS];
+enum {TEARDOWN_UNTRACKED=-1,TEARDOWN_SKIP=-2};
+static int teardown_enter(void *session,int full)
+{
+    uint64_t until=now_ms()+PCM4_TEARDOWN_WAIT_MS;int i,busy,waited=0,covered=0;
+    pthread_t self=pthread_self();
+    if(!session)return TEARDOWN_UNTRACKED;
+    pthread_mutex_lock(&teardown_lock);
+    for(;;) {
+        int free_slot=-1;busy=-1;
+        for(i=0;i<PCM4_TEARDOWN_SLOTS;i++) {
+            if(!teardown_slots[i].session){if(free_slot<0)free_slot=i;continue;}
+            if(teardown_slots[i].session==session){busy=i;break;}
+        }
+        if(busy>=0 && pthread_equal(teardown_slots[busy].owner,self)) {
+            teardown_slots[busy].depth++;teardown_slots[busy].full|=full;
+            pthread_mutex_unlock(&teardown_lock);return busy;
+        }
+        if(busy>=0 && teardown_slots[busy].full)covered=1;
+        if(busy<0 && covered) {
+            pthread_mutex_unlock(&teardown_lock);
+            pcm4_trace("teardown-concurrent-skip",full,waited);return TEARDOWN_SKIP;
+        }
+        if(busy<0) {
+            if(free_slot<0){pthread_mutex_unlock(&teardown_lock);pcm4_trace("teardown-untracked",full,0);return TEARDOWN_UNTRACKED;}
+            teardown_slots[free_slot].session=session;teardown_slots[free_slot].owner=self;
+            teardown_slots[free_slot].depth=1;teardown_slots[free_slot].full=full;
+            pthread_mutex_unlock(&teardown_lock);
+            if(waited)pcm4_trace("teardown-serialized",full,waited);
+            return free_slot;
+        }
+        if(now_ms()>=until) {
+            pthread_mutex_unlock(&teardown_lock);
+            pcm4_trace("teardown-wait-timeout",full,covered);
+            return covered?TEARDOWN_SKIP:TEARDOWN_UNTRACKED;
+        }
+        pthread_mutex_unlock(&teardown_lock);
+        {struct timespec delay={0,5000000};nanosleep(&delay,NULL);}waited++;
+        pthread_mutex_lock(&teardown_lock);
+    }
+}
+static void teardown_exit(int slot)
+{
+    if(slot<0)return;
+    pthread_mutex_lock(&teardown_lock);
+    if(teardown_slots[slot].depth && !--teardown_slots[slot].depth)
+        memset(&teardown_slots[slot],0,sizeof(teardown_slots[slot]));
+    pthread_mutex_unlock(&teardown_lock);
+}
+static void *teardown_session(void *session,CF request,Status reason,Boolean *done);
+/* Stock ends every stream when the request is NULL or names no streams. A
+ * failed lookup counts as selective: that waits instead of skipping. */
+static int teardown_is_full(CF request)
+{
+    CF requested=NULL;
+    if(!request)return 1;
+    if(get_checked(request,"streams",&requested))return 0;
+    return !requested || (is_type(requested,cf.array_type) && cf.array_count(requested)==0);
+}
 static void teardown_hook(void *session,CF request,Status reason,Boolean *done)
 {
+    int full=teardown_is_full(request),slot=teardown_enter(session,full);
+    void *retired;
+    if(slot==TEARDOWN_SKIP){if(done)*done=(Boolean)full;return;}
+    retired=teardown_session(session,request,reason,done);
+    teardown_exit(slot);
+    /* Our reference may be the last one (the server can drop its own first).
+     * Releasing it before stock returned would finalize the session inside
+     * this teardown: stock's finalizer frees the AirTunes clock, then stock's
+     * own teardown frees it a second time. Released after the slot is free, so
+     * a session reallocated at this address is never mistaken for this one. */
+    if(retired)cf.release(retired);
+}
+/* Returns the hook's retired key_session reference for the caller to drop. */
+static void *teardown_session(void *session,CF request,Status reason,Boolean *done)
+{
     CF requested_streams=NULL,type_key=NULL;Index i,n=0;int full,aux=0,main_stream=0;
-    int64_t types[32];
+    int64_t types[32];void *retired=NULL;
     /* Read once: an allocation failure must not turn an array into NULL at a
      * later count(), or turn a missing lookup into a false full-session end. */
     if(!enabled)goto stock;
@@ -664,21 +869,22 @@ static void teardown_hook(void *session,CF request,Status reason,Boolean *done)
     if(enabled){pthread_mutex_lock(&life);
         if(session==key_session && (full || aux!=0)){
             pcm4_command_release(session);
-            stop_receiver();if(full){wipe(master,16);key_valid=0;session_started=0;cf.release(key_session);key_session=NULL;}
+            stop_receiver();if(full){wipe(master,16);key_valid=0;session_started=0;retired=key_session;key_session=NULL;}
         }pthread_mutex_unlock(&life);}
     if(main_stream && !full && !aux)pcm4_trace("teardown-main-preserve-111",0,0);
     if(enabled && aux>0) {
         Mutable filtered,kept;
-        if(n==aux){if(done)*done=0;return;}
+        if(n==aux){if(done)*done=0;return retired;}
         filtered=clone_dictionary(request);kept=array();
         if(filtered && kept) {
             for(i=0;i<n;i++)if(types[i]!=111)cf.append(kept,cf.at(requested_streams,i));
-            if(!put(filtered,"streams",kept)) {stock_teardown(session,filtered,reason,done);cf.release(filtered);cf.release(kept);return;}
+            if(!put(filtered,"streams",kept)) {stock_teardown(session,filtered,reason,done);cf.release(filtered);cf.release(kept);return retired;}
         }
         if(filtered)cf.release(filtered);if(kept)cf.release(kept);
     }
 stock:
     stock_teardown(session,request,reason,done);
+    return retired;
 }
 /* Audi tries RTLD_NEXT before the global namespace. A dependency-scoped
  * candidate additionally keeps same-name wrappers outside libairplay from
@@ -716,7 +922,11 @@ static int bind_api(void *module)
     *(void **)(&cf.data)=dlsym(module,"CFDataCreate");
     return 0;
 }
-#ifndef PCM4_HOOK_TEST
+/* One library serves every listed firmware: the receiver is identified by the
+ * sha256 of its libairplay.so, and only that row's offsets are used. Each
+ * entry is also checked word by word (words[] below) before it is patched;
+ * no match installs no hooks. Rows are verified offline against each
+ * firmware by tools/validate_pcm4_hooks.py. */
 struct airplay_profile {
     const char *firmware;
     const char *sha256;
@@ -745,6 +955,7 @@ static const struct airplay_profile *find_airplay_profile(const char *path)
         if (!strcmp(digest,airplay_profiles[i].sha256)) return &airplay_profiles[i];
     return NULL;
 }
+#ifndef PCM4_HOOK_TEST
 
 __attribute__((constructor)) static void initialize(void)
 {
@@ -765,6 +976,19 @@ __attribute__((constructor)) static void initialize(void)
         errno=0;n=strtoul(w,&end,10);if(errno || *end || !n || n>1000)return;physical_w=(unsigned)n;
         errno=0;n=strtoul(h,&end,10);if(errno || *end || !n || n>1000)return;physical_h=(unsigned)n;}}
 
+    {const char *mode=getenv("CARPLAY_DIO_OWNER_MODE");
+     if(mode && !strcmp(mode,"wireless")) {
+        *(void **)(&bridge_claim)=dlsym(RTLD_DEFAULT,"cp_pcm4_alt_claim");
+        *(void **)(&bridge_open)=dlsym(RTLD_DEFAULT,"cp_pcm4_alt_open");
+        *(void **)(&bridge_release)=dlsym(RTLD_DEFAULT,"cp_pcm4_alt_release");
+        /* Without the bridge the wireless hook would also refuse our patched
+         * entries: leave libairplay untouched so wireless CarPlay still runs. */
+        if(!bridge_claim || !bridge_open || !bridge_release) {
+            pcm4_trace("wireless-bridge-missing",0,0);
+            fprintf(stderr,"PCM4: wireless owner without paired 111 bridge; no hooks installed.\n");return;
+        }
+        paired_mode=1;pcm4_trace("wireless-paired-mode",0,0);
+     }}
     if(!airplay)airplay="/eso/lib/libairplay.so";
     profile=find_airplay_profile(airplay);
     if(!profile) {
@@ -806,12 +1030,14 @@ __attribute__((constructor)) static void initialize(void)
     if(installed!=7){while(installed){installed--;if(pcm4_arm_restore(&hooks[installed]))_exit(126);}
         for(i=0;i<7;i++)pcm4_arm_discard(&hooks[i]);return;}
     {struct pcm4_command_ops commands;
+     memset(&commands,0,sizeof(commands));
      commands.retain=command_retain;commands.release=command_release;
      commands.layout=configured_layout;
      commands.dispatch=dispatch_projection;
+     zoom_configure(&commands,profile->sha256,profile->firmware);
      if(pcm4_command_start(&commands,1500))fprintf(stderr,"PCM4: command worker unavailable; no inline fallback.\n");}
     enabled=1;pcm4_trace("hooks-initialized",7,0);
-    fprintf(stderr,"PCM4: %s auxiliary hook initialized (output0/displayable60/context900).\n",profile->firmware);
+    fprintf(stderr,"PCM4: %s auxiliary hook initialized (output0/displayable60/context900)%s.\n",profile->firmware,paired_mode?" for paired wireless":"");
     if(!access("/mnt/app/root/pcm4-projection/autostart",F_OK)) {
         int rc=pcm4_autostart_request();
         pcm4_trace("autostart-request",rc,0);

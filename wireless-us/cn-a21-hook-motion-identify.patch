@@ -1,0 +1,684 @@
+--- pcm4-cn-a20r5/hook/hook/framework/hook_framework.h	2026-12-12 16:39:23.160695598 -0800
++++ pcm4-cn-a21/hook/hook/framework/hook_framework.h	2026-12-16 19:53:34.627447979 -0800
+@@ -106,6 +106,14 @@
+ #define HOOK_EVENT_IDENTIFY_END     7
+ #define HOOK_EVENT_AUTH_DONE        8
+ #define HOOK_EVENT_RESYNC           9
++/* A21 (wireless): the daemon sent a later Identification for the same session (the
++ * Wi-Fi tunnel after RFCOMM). on_identify ran only on the first one; data points to a
++ * hook_identify_view_t of the new frame (read-only, valid during the callback). */
++#define HOOK_EVENT_IDENTIFY_REPLACED 10
++typedef struct {
++    const uint8_t* data;
++    size_t len;
++} hook_identify_view_t;
+ 
+ /* Hook Module Definition.
+  *
+--- pcm4-cn-a20r5/hook/hook/framework/hook_framework.c	2026-12-12 16:39:23.160695598 -0800
++++ pcm4-cn-a21/hook/hook/framework/hook_framework.c	2026-12-16 19:53:34.643448282 -0800
+@@ -1330,6 +1330,8 @@
+         int already=semantic_active;
+         pthread_mutex_unlock(&semantic_tx);
+         if(already){
++            hook_identify_view_t view={data,size};
++            notify_state(HOOK_EVENT_IDENTIFY_REPLACED,&view);
+             notify_transport_recv_reset();
+             pthread_mutex_lock(&semantic_tx);semantic_head=semantic_count=0;pthread_mutex_unlock(&semantic_tx);
+             notify_state(HOOK_EVENT_RESYNC,NULL);
+--- pcm4-cn-a20r5/hook/hook/vehicle/vehicle_hook.h	2026-12-16 14:11:51.530847813 -0800
++++ pcm4-cn-a21/hook/hook/vehicle/vehicle_hook.h	2026-12-16 19:53:34.099437990 -0800
+@@ -63,14 +63,36 @@
+ /* StartLocationInformation 0xFFFA asks for VehicleSpeedData (param 4). */
+ bool veh_location_wants_speed(const uint8_t* payload, size_t len);
+ 
+-/* A19: StartLocationInformation asks for VehicleGyroData (param 5) / VehicleAccelerometerData
+- * (param 6). $PAGCD / $PAACD come from the PVD2 snapshot (/tmp/pcm4-vdata.bin, CP_VDATA_FILE)
+- * when IAP2_VEHICLE_MOTION=1; axis signs and units: CP_MOTION_SIGNS (+++ = long,lat,yaw),
+- * CP_MOTION_YAW_UNIT (deg|rad), CP_MOTION_ACC_UNIT (ms2|g). Off by default. */
++/* StartLocationInformation asks for VehicleGyroData (param 5) / VehicleAccelerometerData
++ * (param 6). A21: $PAGCD / $PAACD come from the HMI's calibrated motion batches
++ * (/tmp/pcm4-motion.bin, CP_MOTION_FILE) when IAP2_VEHICLE_MOTION=1, at most one of each
++ * per second. CP_MOTION_SIGNS (+++ = long,lat,yaw) can still flip an axis; units come
++ * from the HMI calibration (m/s^2, deg/s). */
+ #define VEH_WANT_GYRO           0x01
+ #define VEH_WANT_ACCEL          0x02
+ uint8_t veh_location_wants_motion(const uint8_t* payload, size_t len);
+ 
++/* PVM1, written by CnVehicleData about once a second, little endian:
++ *   "PVM1" u8 ver=1, u8 n (0..10), u16 flags (bit 0 = calibrated), u32 seq,
++ *   n x { i32 age_ms, f32 long m/s^2, f32 lat m/s^2, f32 yaw deg/s }, oldest first;
++ * each sample is the mean over one 200 ms window ending age_ms before the write.
++ * Uncalibrated files carry n = 0. */
++#define VEH_MOTION_MAX          10
++#define VEH_MOTION_FILE_MAX     (12 + 16 * VEH_MOTION_MAX)
++#define VEH_MOTION_MIN_INTERVAL_MS 1000u
++typedef struct {
++    uint32_t seq;
++    bool calibrated;
++    size_t n;
++    int32_t age_ms[VEH_MOTION_MAX];
++    float along[VEH_MOTION_MAX], alat[VEH_MOTION_MAX], yaw[VEH_MOTION_MAX];
++} veh_motion_batch_t;
++bool veh_parse_motion(const uint8_t* b, size_t len, veh_motion_batch_t* out);
++
++/* What a (daemon) Identify says about location: 0 no LocationInformationComponent,
++ * 1 component without VehicleSpeedData, 2 with it; | 4 also gyro, | 8 also accelerometer. */
++int veh_identify_location(const uint8_t* buf, size_t len);
++
+ /* Identify additions: VehicleInformationComponent (when add_info) + VehicleStatusComponent. */
+ size_t veh_build_identify_components(uint8_t* out, size_t out_max, bool add_info, uint8_t engine);
+ 
+--- pcm4-cn-a20r5/hook/hook/vehicle/vehicle_hook.c	2026-12-16 14:12:06.047147278 -0800
++++ pcm4-cn-a21/hook/hook/vehicle/vehicle_hook.c	2026-12-16 19:53:41.491577802 -0800
+@@ -38,6 +38,8 @@
+ #define IDENT_VEHICLE_STATUS        21
+ #define IDENT_LOCATION_INFORMATION  22
+ #define LOCATION_VEHICLE_SPEED      20  /* inside component 22 */
++#define LOCATION_VEHICLE_GYRO       21
++#define LOCATION_VEHICLE_ACCEL      22
+ #define START_LOCATION_SPEED        4   /* in 0xFFFA */
+ #define START_LOCATION_GYRO         5
+ #define START_LOCATION_ACCEL        6
+@@ -141,6 +143,34 @@
+     return want;
+ }
+ 
++static uint32_t le32(const uint8_t* p) {
++    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
++}
++
++static float lef(const uint8_t* p) {
++    union { uint32_t u; float f; } v;
++    v.u = le32(p);
++    return v.f;
++}
++
++bool veh_parse_motion(const uint8_t* b, size_t len, veh_motion_batch_t* out) {
++    size_t i;
++    if (!b || !out || len < 12 || memcmp(b, "PVM1", 4) || b[4] != 1 || b[5] > VEH_MOTION_MAX) return false;
++    memset(out, 0, sizeof(*out));
++    out->n = b[5];
++    if (len != 12 + 16 * out->n) return false;
++    out->calibrated = (b[6] & 1) != 0;
++    out->seq = le32(b + 8);
++    for (i = 0; i < out->n; i++) {
++        const uint8_t* s = b + 12 + 16 * i;
++        out->age_ms[i] = (int32_t)le32(s);
++        out->along[i] = lef(s + 4);
++        out->alat[i] = lef(s + 8);
++        out->yaw[i] = lef(s + 12);
++    }
++    return true;
++}
++
+ size_t veh_build_identify_components(uint8_t* out, size_t out_max, bool add_info, uint8_t engine) {
+     static const uint8_t status_params[] = { 3, 4, 6 };   /* Range, OutsideTemperature, RangeWarning */
+     uint8_t g[96];
+@@ -205,12 +235,14 @@
+ static bool veh_have_state, veh_sent_any;
+ static uint64_t veh_status_last_ms;
+ static bool veh_pascd_active, veh_stock_pascd;
+-/* A19 motion ($PAGCD/$PAACD). */
++/* Motion ($PAGCD/$PAACD): A21 calibrated HMI batches, one sentence of each per second. */
+ static bool veh_motion_on;
+ static pvd_motion_map_t veh_motion_map = { 1, 1, 1, 1.0, 1.0 };
+ static uint8_t veh_motion_want;
+ static pvd_motion_sample_t veh_acc_buf[PVD_MOTION_MAX_SAMPLES], veh_gyro_buf[PVD_MOTION_MAX_SAMPLES];
+-static size_t veh_motion_n;
++static size_t veh_motion_n;                 /* samples waiting for the next send */
++static uint64_t veh_motion_pending_at, veh_motion_last_sent;
++static bool veh_motion_sent_any, veh_motion_logged_uncal;
+ static uint32_t veh_motion_seq;
+ static bool veh_motion_have_seq;
+ static unsigned veh_pagcd_sent, veh_paacd_sent;
+@@ -243,7 +275,8 @@
+     veh_motion_on = on;
+     if (map) veh_motion_map = *map;
+ }
+-void veh_on_snapshot(const pvd_snapshot_t* snap);
++void veh_on_motion_batch(const veh_motion_batch_t* b);
++void veh_motion_tick(void);
+ #endif
+ 
+ static bool veh_env_on(const char* name, bool def) {
+@@ -350,38 +383,96 @@
+     else if (*counter % 120 == 0) LOG_WARN(LOG_MODULE, "%s #%u: %s", what, *counter, s);
+ }
+ 
+-/* One PVD2 snapshot (10 Hz from the HMI): a motion sample while the phone wants one; every
+- * PASCD_BATCH_SPAN_MS the batch goes out as $PAGCD and/or $PAACD. A snapshot without valid,
+- * plausible motion or a gap drops the batch rather than sending it late. */
++static void motion_reset_locked(void) {
++    veh_motion_n = 0;
++    veh_motion_have_seq = false;
++}
++
++/* The pending batch goes out when the last one is at least VEH_MOTION_MIN_INTERVAL_MS old;
++ * samples older than PASCD_GAP_MS are dropped rather than sent late. */
++static void motion_due_locked(uint64_t now, char* gyro, size_t* gn, char* acc, size_t* an) {
++    *gn = *an = 0;
++    if (!veh_motion_n) return;
++    if (now < veh_motion_pending_at || now - veh_acc_buf[0].t_ms > PASCD_GAP_MS) {
++        veh_motion_n = 0;
++        return;
++    }
++    if (veh_motion_sent_any && now >= veh_motion_last_sent &&
++        now - veh_motion_last_sent < VEH_MOTION_MIN_INTERVAL_MS) return;
++    if (veh_motion_want & VEH_WANT_GYRO)
++        *gn = pvd_format_pagcd(gyro, PVD_MOTION_SENTENCE_MAX, veh_gyro_buf, veh_motion_n);
++    if (veh_motion_want & VEH_WANT_ACCEL)
++        *an = pvd_format_paacd(acc, PVD_MOTION_SENTENCE_MAX, veh_acc_buf, veh_motion_n);
++    veh_motion_n = 0;
++    veh_motion_last_sent = now;
++    veh_motion_sent_any = true;
++}
++
++/* One HMI batch: calibrated SI window means (m/s^2, deg/s). Implausible or out-of-order
++ * samples drop the whole batch; an uncalibrated batch sends nothing. */
+ #ifndef VEHICLE_HOOK_TESTING
+ static
+ #endif
+-void veh_on_snapshot(const pvd_snapshot_t* snap) {
++void veh_on_motion_batch(const veh_motion_batch_t* b) {
+     char gyro[PVD_MOTION_SENTENCE_MAX], acc[PVD_MOTION_SENTENCE_MAX];
+-    size_t gn = 0, an = 0;
++    size_t gn = 0, an = 0, i;
++    bool uncal = false;
+     uint64_t now = veh_now_ms();
+     pthread_mutex_lock(&veh_lock);
+     if (!veh_motion_on || !veh_motion_want) {
+         veh_motion_n = 0;
+-    } else if (!veh_motion_have_seq || snap->seq != veh_motion_seq) {
+-        pvd_motion_sample_t a, g;
+-        veh_motion_seq = snap->seq;
++    } else if (!veh_motion_have_seq || b->seq != veh_motion_seq) {
++        veh_motion_seq = b->seq;
+         veh_motion_have_seq = true;
+-        if (!pvd_motion_from_snapshot(snap, &veh_motion_map, now, &a, &g)) {
+-            veh_motion_n = 0;
+-        } else {
+-            if (veh_motion_n && (now < veh_acc_buf[veh_motion_n - 1].t_ms || now - veh_acc_buf[0].t_ms > PASCD_GAP_MS))
+-                veh_motion_n = 0;
+-            veh_acc_buf[veh_motion_n] = a;
+-            veh_gyro_buf[veh_motion_n] = g;
+-            veh_motion_n++;
+-            if (veh_motion_n >= PVD_MOTION_MAX_SAMPLES || now - veh_acc_buf[0].t_ms >= PASCD_BATCH_SPAN_MS) {
+-                if (veh_motion_want & VEH_WANT_GYRO) gn = pvd_format_pagcd(gyro, sizeof(gyro), veh_gyro_buf, veh_motion_n);
+-                if (veh_motion_want & VEH_WANT_ACCEL) an = pvd_format_paacd(acc, sizeof(acc), veh_acc_buf, veh_motion_n);
+-                veh_motion_n = 0;
++        if (!b->calibrated) {
++            uncal = !veh_motion_logged_uncal;
++            veh_motion_logged_uncal = true;
++        } else if (b->n) {
++            pvd_motion_sample_t a[VEH_MOTION_MAX], g[VEH_MOTION_MAX];
++            bool ok = b->n <= VEH_MOTION_MAX;
++            for (i = 0; ok && i < b->n; i++) {
++                double along = veh_motion_map.sign_long * (double)b->along[i] / PVD_STANDARD_GRAVITY;
++                double alat = veh_motion_map.sign_lat * (double)b->alat[i] / PVD_STANDARD_GRAVITY;
++                double yaw = veh_motion_map.sign_yaw * (double)b->yaw[i];
++                /* A road car stays well inside 3 g and 180 deg/s; NaN fails every test. */
++                if (!(along >= -3.0 && along <= 3.0 && alat >= -3.0 && alat <= 3.0 &&
++                      yaw >= -180.0 && yaw <= 180.0) ||
++                    b->age_ms[i] < 0 || b->age_ms[i] > 3000 || (uint64_t)b->age_ms[i] > now ||
++                    (i && b->age_ms[i] >= b->age_ms[i - 1])) {
++                    ok = false;
++                    break;
++                }
++                a[i].t_ms = g[i].t_ms = now - (uint64_t)b->age_ms[i];
++                a[i].x = (float)along; a[i].y = (float)alat; a[i].z = 1.0f;
++                g[i].x = 0.0f; g[i].y = 0.0f; g[i].z = (float)yaw;
++            }
++            if (ok) {
++                /* Append to a batch still waiting for its slot, else start a new one. */
++                if (veh_motion_n && (veh_motion_n + b->n > PVD_MOTION_MAX_SAMPLES ||
++                                     a[0].t_ms <= veh_acc_buf[veh_motion_n - 1].t_ms))
++                    veh_motion_n = 0;
++                if (!veh_motion_n) veh_motion_pending_at = now;
++                memcpy(veh_acc_buf + veh_motion_n, a, b->n * sizeof(a[0]));
++                memcpy(veh_gyro_buf + veh_motion_n, g, b->n * sizeof(g[0]));
++                veh_motion_n += b->n;
+             }
+         }
+     }
++    motion_due_locked(now, gyro, &gn, acc, &an);
++    pthread_mutex_unlock(&veh_lock);
++    if (uncal) LOG_WARN(LOG_MODULE, "motion requested, but the HMI has not calibrated the sensors yet: no PAGCD/PAACD");
++    send_location_sentence(gyro, gn, &veh_pagcd_sent, "PAGCD");
++    send_location_sentence(acc, an, &veh_paacd_sent, "PAACD");
++}
++
++#ifndef VEHICLE_HOOK_TESTING
++static
++#endif
++void veh_motion_tick(void) {
++    char gyro[PVD_MOTION_SENTENCE_MAX], acc[PVD_MOTION_SENTENCE_MAX];
++    size_t gn, an;
++    pthread_mutex_lock(&veh_lock);
++    motion_due_locked(veh_now_ms(), gyro, &gn, acc, &an);
+     pthread_mutex_unlock(&veh_lock);
+     send_location_sentence(gyro, gn, &veh_pagcd_sent, "PAGCD");
+     send_location_sentence(acc, an, &veh_paacd_sent, "PAACD");
+@@ -456,7 +547,7 @@
+                 veh_pascd_active = veh_location_wants_speed(f->payload, f->payload_len);
+                 veh_buf_n = 0;
+                 veh_motion_want = veh_location_wants_motion(f->payload, f->payload_len);
+-                veh_motion_n = 0;
++                motion_reset_locked();
+                 if (veh_motion_want || veh_motion_on)
+                     LOG_WARN(LOG_MODULE, "StartLocationInformation: gyro %s, accelerometer %s%s",
+                              (veh_motion_want & VEH_WANT_GYRO) ? "requested" : "not requested",
+@@ -470,7 +561,7 @@
+                 veh_pascd_active = false;
+                 veh_buf_n = 0;
+                 veh_motion_want = 0;
+-                veh_motion_n = 0;
++                motion_reset_locked();
+                 break;
+             default:
+                 break;
+@@ -489,13 +580,40 @@
+     return false;                                   /* stock keeps every message */
+ }
+ 
+-/* LocationInformationComponent advertises VehicleSpeedData (dio_manager.json nmea bit 0x08). */
+-static bool identify_has_speed(const uint8_t* buf, size_t len) {
++/* LocationInformationComponent and its VehicleSpeedData (wired: dio_manager.json nmea bit
++ * 0x08; wireless: the daemon's tunnel Identify), gyro and accelerometer. */
++int veh_identify_location(const uint8_t* buf, size_t len) {
+     uint16_t clen = 0;
+     iap2_tlv_t t;
+-    size_t off = iap2_find_tlv_offset(buf + 6, len - 6, IDENT_LOCATION_INFORMATION, &clen);
+-    if (clen < 4) return false;
+-    return iap2_find_tlv(buf + 6 + off + 4, (size_t)clen - 4, LOCATION_VEHICLE_SPEED, &t);
++    size_t off;
++    int r;
++    if (!buf || len < 6) return 0;
++    off = iap2_find_tlv_offset(buf + 6, len - 6, IDENT_LOCATION_INFORMATION, &clen);
++    if (clen < 4 || off + clen > len - 6) return 0;
++    r = iap2_find_tlv(buf + 6 + off + 4, (size_t)clen - 4, LOCATION_VEHICLE_SPEED, &t) ? 2 : 1;
++    if (iap2_find_tlv(buf + 6 + off + 4, (size_t)clen - 4, LOCATION_VEHICLE_GYRO, &t)) r |= 4;
++    if (iap2_find_tlv(buf + 6 + off + 4, (size_t)clen - 4, LOCATION_VEHICLE_ACCEL, &t)) r |= 8;
++    return r;
++}
++
++/* Says what the Identify the phone actually got offers. A wireless session identifies
++ * twice: RFCOMM (no location at all) and then the Wi-Fi tunnel, which carries it. */
++static void veh_check_identify(const uint8_t* buf, size_t len, const char* which) {
++    int loc;
++    (void)which;                                    /* LOG_* compile out without logging */
++    if (!veh_speed_on && !veh_motion_on) return;
++    loc = veh_identify_location(buf, len);
++    if (!(loc & 3)) {
++        LOG_INFO(LOG_MODULE, "%s Identify has no location component (Bluetooth link): checked on the CarPlay link", which);
++    } else if (!(loc & 2)) {
++        if (veh_speed_on)
++            LOG_WARN(LOG_MODULE, "%s Identify has no VehicleSpeedData: set dio_manager.json \"nmea\" bit 0x08 (installer) for PASCD", which);
++    } else {
++        LOG_WARN(LOG_MODULE, "%s Identify offers VehicleSpeedData%s%s", which,
++                 (loc & 4) ? " +VehicleGyroData" : "", (loc & 8) ? " +VehicleAccelerometerData" : "");
++    }
++    if (veh_motion_on && (loc & 2) && (loc & 12) != 12)
++        LOG_WARN(LOG_MODULE, "%s Identify does not offer gyro and accelerometer: the phone will not ask for motion", which);
+ }
+ 
+ /* The Identify's message list `list` (6 = sent by us, 7 = received from the phone) holds `id`. */
+@@ -513,8 +631,7 @@
+     uint16_t info_len = 0, status_len = 0;
+     size_t n, new_len;
+     if (!buf || len < 6) return len;
+-    if (veh_speed_on && !identify_has_speed(buf, len))
+-        LOG_WARN(LOG_MODULE, "Identify has no VehicleSpeedData: set dio_manager.json \"nmea\" bit 0x08 (installer) for PASCD");
++    veh_check_identify(buf, len, "first");
+     if (!veh_status_on) return len;
+     (void)iap2_find_tlv_offset(buf + 6, len - 6, IDENT_VEHICLE_INFORMATION, &info_len);
+     (void)iap2_find_tlv_offset(buf + 6, len - 6, IDENT_VEHICLE_STATUS, &status_len);
+@@ -552,7 +669,12 @@
+ 
+ static void veh_on_state(hook_context_t* ctx, int event, void* data) {
+     bool sub_changed = false;
+-    (void)ctx; (void)data;
++    (void)ctx;
++    if (event == HOOK_EVENT_IDENTIFY_REPLACED) {
++        const hook_identify_view_t* v = (const hook_identify_view_t*)data;
++        if (v && v->data) veh_check_identify(v->data, v->len, "later");
++        return;
++    }
+     if(event==HOOK_EVENT_RESYNC) {
+         uint8_t status[32];size_t size;
+         pthread_mutex_lock(&veh_lock);veh_sent_any=false;
+@@ -568,7 +690,8 @@
+     veh_stock_pascd = false;
+     veh_buf_n = 0;
+     veh_motion_want = 0;
+-    veh_motion_n = 0;
++    motion_reset_locked();
++    veh_motion_logged_uncal = false;
+     memset(veh_sent_ring, 0, sizeof(veh_sent_ring));
+     pthread_mutex_unlock(&veh_lock);
+     if (sub_changed) publish_status_sub(0);
+@@ -587,19 +710,22 @@
+ static pthread_t veh_file_thread;
+ static volatile int veh_file_run;
+ static char veh_file_path[128];
+-static char veh_vdata_path[128];           /* A19 PVD2 snapshot, "" = not read */
++#define VEH_MOTION_FILE_DEFAULT "/tmp/pcm4-motion.bin"
++static char veh_motion_path[128];          /* A21 PVM1 batches, "" = not read */
+ 
+-static void veh_read_vdata(void) {
+-    uint8_t b[PVD2_HEADER + 4u * PVD_MAX_SIGNALS + 1];
+-    pvd_snapshot_t snap;
++static void veh_read_motion(void) {
++    uint8_t b[VEH_MOTION_FILE_MAX + 1];
++    veh_motion_batch_t batch;
+     ssize_t n;
+     int fd;
+-    if (!veh_vdata_path[0] || !veh_motion_want) return;
+-    fd = open(veh_vdata_path, O_RDONLY);
+-    if (fd < 0) return;
+-    n = read(fd, b, sizeof(b));
+-    close(fd);
+-    if (n > 0 && pvd_parse_snapshot(b, (size_t)n, &snap)) veh_on_snapshot(&snap);
++    if (!veh_motion_path[0] || !veh_motion_want) return;
++    fd = open(veh_motion_path, O_RDONLY);
++    if (fd >= 0) {
++        n = read(fd, b, sizeof(b));
++        close(fd);
++        if (n > 0 && veh_parse_motion(b, (size_t)n, &batch)) veh_on_motion_batch(&batch);
++    }
++    veh_motion_tick();
+ }
+ 
+ static void* veh_file_loop(void* arg) {
+@@ -623,10 +749,10 @@
+             if (++fed == 1) LOG_WARN(LOG_MODULE, "vehicle snapshot file feeding: %s valid=0x%02x",
+                                      veh_file_path, b[5]);
+         }
+-        veh_read_vdata();
++        veh_read_motion();
+         {
+-            /* 10 Hz while motion runs (the HMI writes PVD2 at 10 Hz), else 5 Hz. */
+-            struct timespec pause = { 0, veh_vdata_path[0] ? 100000000L : 200000000L };
++            /* 10 Hz while motion runs (the HMI writes a batch about once a second), else 5 Hz. */
++            struct timespec pause = { 0, veh_motion_path[0] ? 100000000L : 200000000L };
+             nanosleep(&pause, NULL);
+         }
+     }
+@@ -635,17 +761,17 @@
+ 
+ static void veh_file_start(void) {
+     const char* path = getenv("CP_VEHICLE_FILE");
+-    const char* vpath = getenv("CP_VDATA_FILE");
++    const char* vpath = getenv("CP_MOTION_FILE");
+     if (!path || !*path) path = VEH_FILE_DEFAULT;
+-    if (!vpath || !*vpath) vpath = PVD2_DEFAULT_FILE;
++    if (!vpath || !*vpath) vpath = VEH_MOTION_FILE_DEFAULT;
+     if (!strcmp(path, "off") || strlen(path) >= sizeof(veh_file_path)) {
+         LOG_WARN(LOG_MODULE, "vehicle snapshot file disabled");
+         veh_file_path[0] = 0;
+     } else {
+         strcpy(veh_file_path, path);
+     }
+-    if (veh_motion_on && strcmp(vpath, "off") && strlen(vpath) < sizeof(veh_vdata_path)) strcpy(veh_vdata_path, vpath);
+-    if (!veh_file_path[0] && !veh_vdata_path[0]) return;
++    if (veh_motion_on && strcmp(vpath, "off") && strlen(vpath) < sizeof(veh_motion_path)) strcpy(veh_motion_path, vpath);
++    if (!veh_file_path[0] && !veh_motion_path[0]) return;
+     veh_file_run = 1;
+     if (pthread_create(&veh_file_thread, NULL, veh_file_loop, NULL) != 0) {
+         veh_file_run = 0;
+@@ -658,9 +784,9 @@
+     veh_speed_on = veh_env_on("IAP2_VEHICLE_SPEED", false);
+     veh_engine = veh_env_engine();
+     veh_motion_on = veh_env_on("IAP2_VEHICLE_MOTION", false);
+-    if (veh_motion_on && !pvd_motion_map_parse(getenv("CP_MOTION_SIGNS"), getenv("CP_MOTION_YAW_UNIT"),
+-                                               getenv("CP_MOTION_ACC_UNIT"), &veh_motion_map)) {
+-        LOG_WARN(LOG_MODULE, "CP_MOTION_SIGNS/CP_MOTION_YAW_UNIT/CP_MOTION_ACC_UNIT invalid: motion off");
++    /* A21: units come from the HMI calibration; only the signs can be overridden. */
++    if (veh_motion_on && !pvd_motion_map_parse(getenv("CP_MOTION_SIGNS"), NULL, NULL, &veh_motion_map)) {
++        LOG_WARN(LOG_MODULE, "CP_MOTION_SIGNS invalid: motion off");
+         veh_motion_on = false;
+     }
+     bus_set_sticky(EVT_VEHICLE_STATUS_SUB, true);
+--- pcm4-cn-a20r5/hook/tests/vehicle_hook_test.c	2026-12-16 14:11:51.798853347 -0800
++++ pcm4-cn-a21/hook/tests/vehicle_hook_test.c	2026-12-16 19:53:34.363442985 -0800
+@@ -13,7 +13,8 @@
+ void veh_test_set_config(bool status_on, bool speed_on, uint8_t engine);
+ uint8_t veh_env_engine(void);
+ void veh_test_set_motion(bool on, const pvd_motion_map_t* map);
+-void veh_on_snapshot(const pvd_snapshot_t* snap);
++void veh_on_motion_batch(const veh_motion_batch_t* b);
++void veh_motion_tick(void);
+ 
+ /* ---- framework stubs ---- */
+ static bus_handler_t cmd_handler;
+@@ -38,7 +39,23 @@
+ static uint8_t sent_payload[16][512];
+ static size_t sent_len[16];
+ static int sent_count;
++static uint64_t now_ms = 5000;
++/* A21 rate check: every $PAGCD / $PAACD is at least 1000 ms after the previous one. */
++static unsigned pagcd_total, paacd_total;
++static uint64_t pagcd_last, paacd_last;
++static bool pagcd_any, paacd_any;
++static void motion_rate(const uint8_t* p, size_t n) {
++    if (n < 10) return;
++    if (!memcmp(p + 4, "$PAGCD", 6)) {
++        assert(!pagcd_any || now_ms - pagcd_last >= 1000);
++        pagcd_any = true; pagcd_last = now_ms; pagcd_total++;
++    } else if (!memcmp(p + 4, "$PAACD", 6)) {
++        assert(!paacd_any || now_ms - paacd_last >= 1000);
++        paacd_any = true; paacd_last = now_ms; paacd_total++;
++    }
++}
+ hook_result_t hook_inject_message(uint16_t m, const uint8_t* p, size_t n) {
++    if (m == 0xFFFB) motion_rate(p, n);
+     assert(sent_count < 16 && n <= 512);
+     sent_msg[sent_count] = m; sent_len[sent_count] = n; memcpy(sent_payload[sent_count], p, n);
+     sent_count++;
+@@ -55,7 +72,6 @@
+     *cap = sizeof(big);
+     return big;
+ }
+-static uint64_t now_ms = 5000;
+ static uint64_t clock_stub(void) { return now_ms; }
+ 
+ static void cmd(uint16_t speed_cms, uint8_t gear, uint16_t range, int16_t temp_dc, bool warn, uint8_t valid) {
+@@ -65,6 +81,33 @@
+     cmd_handler(CMD_VEHICLE, BUS_FLAG_BINARY, p, sizeof(p), NULL);
+ }
+ 
++static void put32(uint8_t* p, uint32_t v) {
++    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
++}
++static void putf(uint8_t* p, float f) {
++    union { float f; uint32_t u; } v;
++    v.f = f;
++    put32(p, v.u);
++}
++/* A PVM1 file of n window means, 200 ms apart, the newest written now. */
++static size_t pvm1(uint8_t* b, uint32_t seq, bool cal, size_t n, float along, float alat, float yaw) {
++    size_t i;
++    memcpy(b, "PVM1", 4); b[4] = 1; b[5] = (uint8_t)n; b[6] = cal ? 1 : 0; b[7] = 0;
++    put32(b + 8, seq);
++    for (i = 0; i < n; i++) {
++        put32(b + 12 + 16 * i, (uint32_t)(200 * (n - 1 - i)));
++        putf(b + 16 + 16 * i, along); putf(b + 20 + 16 * i, alat); putf(b + 24 + 16 * i, yaw);
++    }
++    return 12 + 16 * n;
++}
++static void batch(uint32_t seq, bool cal, size_t n, float along, float alat, float yaw) {
++    uint8_t b[VEH_MOTION_FILE_MAX];
++    veh_motion_batch_t m;
++    size_t len = pvm1(b, seq, cal, n, along, alat, yaw);
++    assert(veh_parse_motion(b, len, &m) && m.seq == seq && m.n == n && m.calibrated == cal);
++    veh_on_motion_batch(&m);
++}
++
+ static void deliver(hook_context_t* ctx, msg_direction_t dir, uint16_t id, const uint8_t* p, size_t n) {
+     iap2_frame_t f;
+     memset(&f, 0, sizeof(f));
+@@ -237,73 +280,117 @@
+     for (i = 0; i < 10; i++) { now_ms += 200; cmd(500, VEH_GEAR_DRIVE, 300, 203, false, 0x1F); }
+     assert(sent_count == 2);
+ 
+-    /* A19 motion: $PAGCD/$PAACD only when enabled and requested (0xFFFA params 5/6). */
++    /* A21 motion: calibrated HMI window means -> $PAGCD/$PAACD, only when enabled and
++     * requested (0xFFFA params 5/6), at most one of each per second. */
+     {
+         static const uint8_t loc_motion[] = { 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x05, 0x00, 0x04, 0x00, 0x06 };
+         static const uint8_t loc_gyro[] = { 0x00, 0x04, 0x00, 0x05 };
+-        pvd_snapshot_t snap;
+         iap2_tlv_t t;
+         uint32_t seq = 100;
++        unsigned before;
+         assert(veh_location_wants_motion(loc_motion, sizeof(loc_motion)) == (VEH_WANT_GYRO | VEH_WANT_ACCEL));
+         assert(veh_location_wants_motion(loc_gyro, sizeof(loc_gyro)) == VEH_WANT_GYRO);
+-        memset(&snap, 0, sizeof(snap));
+-        snap.count = 51;
+-        snap.valid = 0xF;
+-        snap.value[0] = 60.0f;
+-        snap.value[1] = 0.980665f;     /* 0.1 g forward */
+-        snap.value[2] = 1.96133f;      /* 0.2 g left */
+-        snap.value[3] = -4.0f;         /* deg/s */
+         deliver(&ctx, MSG_DIR_INCOMING, 0xFFFA, loc_motion, sizeof(loc_motion));
+-        /* off by default: nothing */
++        /* switched off (iap2-motion.disabled): nothing */
+         sent_count = 0;
+-        for (i = 0; i < 12; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
++        for (i = 0; i < 5; i++) { now_ms += 1000; batch(++seq, true, 5, 0.980665f, 1.96133f, -4.0f); veh_motion_tick(); }
+         assert(sent_count == 0);
+         veh_test_set_motion(true, NULL);
++        /* requested, but not calibrated yet: nothing */
+         deliver(&ctx, MSG_DIR_INCOMING, 0xFFFA, loc_motion, sizeof(loc_motion));
+-        for (i = 0; i < 9; i++) {
+-            now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap);
+-            veh_on_snapshot(&snap);                           /* same seq: no extra sample */
+-        }
++        for (i = 0; i < 5; i++) { now_ms += 1000; batch(++seq, false, 0, 0, 0, 0); veh_motion_tick(); }
++        assert(sent_count == 0);
++        /* calibrated: the first batch goes out at once, five 200 ms means */
++        now_ms += 1000;
++        batch(++seq, true, 5, 0.980665f, 1.96133f, -4.0f);
++        batch(seq, true, 5, 0.980665f, 1.96133f, -4.0f);          /* same seq: nothing new */
+         assert(sent_count == 2 && sent_msg[0] == 0xFFFB && sent_msg[1] == 0xFFFB);
+         assert(iap2_find_tlv(sent_payload[0], sent_len[0], 0, &t) && t.value[t.value_len - 1] == 0);
+-        assert(!strncmp((const char*)t.value, "$PAGCD,", 7) && strstr((const char*)t.value, ",9,0.00,0.000,0.000,-4.000,0.10,"));
++        assert(!strncmp((const char*)t.value, "$PAGCD,", 7) && strstr((const char*)t.value, ",5,0.00,0.000,0.000,-4.000,0.20,"));
+         assert(strstr((const char*)t.value, ",0.80,0.000,0.000,-4.000*"));
+         assert(iap2_find_tlv(sent_payload[1], sent_len[1], 0, &t));
+-        assert(!strncmp((const char*)t.value, "$PAACD,", 7) && strstr((const char*)t.value, ",9.80665,9,0.00,0.1000,0.2000,1.0000,"));
++        assert(!strncmp((const char*)t.value, "$PAACD,", 7) && strstr((const char*)t.value, ",9.80665,5,0.00,0.1000,0.2000,1.0000,"));
+         /* our motion sentences are not stock PASCD */
+         deliver(&ctx, MSG_DIR_OUTGOING, 0xFFFB, sent_payload[0], sent_len[0]);
+-        /* invalid motion drops the batch; a stop silences it */
++        /* rate limit: a batch 500 ms later waits for its slot, then goes out */
+         sent_count = 0;
+-        for (i = 0; i < 5; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
+-        snap.valid = 0x7;
+-        now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap);
+-        snap.valid = 0xF;
+-        for (i = 0; i < 5; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
++        now_ms += 500; batch(++seq, true, 5, 0.5f, 0.5f, 1.0f);
+         assert(sent_count == 0);
++        for (i = 0; i < 4; i++) { now_ms += 100; veh_motion_tick(); }
++        assert(sent_count == 0);
++        now_ms += 100; veh_motion_tick();
++        assert(sent_count == 2);
++        /* 30 s of batches every 400 ms (jittery HMI) with 100 ms polling: never above 1/s */
++        before = pagcd_total;
++        for (i = 0; i < 300; i++) {
++            now_ms += 100;
++            if (i % 4 == 0) batch(++seq, true, 2, 0.1f, 0.1f, 0.5f);
++            veh_motion_tick();
++            if (sent_count > 12) sent_count = 0;
++        }
++        assert(pagcd_total - before >= 25 && pagcd_total - before <= 31);
++        /* implausible (yaw 500 deg/s) or out-of-order samples drop the batch; stale ones expire */
++        for (i = 0; i < 30; i++) { now_ms += 100; veh_motion_tick(); }
++        sent_count = 0;
++        now_ms += 1000; batch(++seq, true, 5, 0.1f, 0.1f, 500.0f); veh_motion_tick();
++        assert(sent_count == 0);
++        {
++            uint8_t b[VEH_MOTION_FILE_MAX];
++            veh_motion_batch_t m;
++            size_t len = pvm1(b, ++seq, true, 3, 0.1f, 0.1f, 1.0f);
++            put32(b + 12 + 16, 900);                                  /* older than the first */
++            assert(veh_parse_motion(b, len, &m));
++            veh_on_motion_batch(&m);
++            assert(sent_count == 0);
++            assert(!veh_parse_motion(b, len - 1, &m));                /* size must match n */
++            b[4] = 2; assert(!veh_parse_motion(b, len, &m));
++        }
++        /* a stop silences it */
+         deliver(&ctx, MSG_DIR_INCOMING, 0xFFFC, NULL, 0);
+-        for (i = 0; i < 20; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
++        for (i = 0; i < 5; i++) { now_ms += 1000; batch(++seq, true, 5, 0.1f, 0.1f, 1.0f); veh_motion_tick(); }
+         assert(sent_count == 0);
+         /* gyro only */
+         deliver(&ctx, MSG_DIR_INCOMING, 0xFFFA, loc_gyro, sizeof(loc_gyro));
+-        for (i = 0; i < 9; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
++        now_ms += 1000; batch(++seq, true, 5, 0.1f, 0.1f, 1.0f);
+         assert(sent_count == 1 && iap2_find_tlv(sent_payload[0], sent_len[0], 0, &t) && !strncmp((const char*)t.value, "$PAGCD,", 7));
+-        /* signs/units from the map */
++        /* CP_MOTION_SIGNS still flips axes; units are the HMI's (deg/s stays deg/s) */
+         {
+             pvd_motion_map_t m;
+-            assert(pvd_motion_map_parse("--+", "rad", NULL, &m));
++            assert(pvd_motion_map_parse("--+", NULL, NULL, &m));
+             veh_test_set_motion(true, &m);
++            deliver(&ctx, MSG_DIR_INCOMING, 0xFFFA, loc_motion, sizeof(loc_motion));
+             sent_count = 0;
+-            snap.value[3] = 0.1f;
+-            for (i = 0; i < 9; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
+-            assert(sent_count == 1 && iap2_find_tlv(sent_payload[0], sent_len[0], 0, &t) && strstr((const char*)t.value, ",0.00,0.000,0.000,5.730,"));
++            now_ms += 1000; batch(++seq, true, 1, 0.980665f, 1.96133f, 5.73f);
++            assert(sent_count == 2 && iap2_find_tlv(sent_payload[0], sent_len[0], 0, &t) && strstr((const char*)t.value, ",1,0.00,0.000,0.000,5.730*"));
++            assert(iap2_find_tlv(sent_payload[1], sent_len[1], 0, &t) && strstr((const char*)t.value, ",1,0.00,-0.1000,-0.2000,1.0000*"));
+         }
+         vehicle_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
+         sent_count = 0;
+-        for (i = 0; i < 20; i++) { now_ms += 100; snap.seq = ++seq; veh_on_snapshot(&snap); }
++        for (i = 0; i < 5; i++) { now_ms += 1000; batch(++seq, true, 5, 0.1f, 0.1f, 1.0f); veh_motion_tick(); }
+         assert(sent_count == 0);
+         veh_test_set_motion(false, NULL);
+     }
+ 
++    /* A21: what the daemon's Identify offers (RFCOMM: no location; tunnel: speed + motion). */
++    {
++        static const uint8_t rfcomm[] = { 0x40, 0x40, 0x00, 0x0C, 0x1D, 0x01, 0x00, 0x06, 0x00, 0x06, 0xA1, 0x01 };
++        static const uint8_t speed[] = { 0x40, 0x40, 0x00, 0x0E, 0x1D, 0x01,
++                                         0x00, 0x08, 0x00, 0x16, 0x00, 0x04, 0x00, 0x14 };
++        static const uint8_t nospeed[] = { 0x40, 0x40, 0x00, 0x0E, 0x1D, 0x01,
++                                           0x00, 0x08, 0x00, 0x16, 0x00, 0x04, 0x00, 0x01 };
++        static const uint8_t motion[] = { 0x40, 0x40, 0x00, 0x16, 0x1D, 0x01,
++                                          0x00, 0x10, 0x00, 0x16, 0x00, 0x04, 0x00, 0x14,
++                                          0x00, 0x04, 0x00, 0x15, 0x00, 0x04, 0x00, 0x16 };
++        hook_identify_view_t v = { motion, sizeof(motion) };
++        assert(veh_identify_location(rfcomm, sizeof(rfcomm)) == 0);
++        assert(veh_identify_location(speed, sizeof(speed)) == 2);
++        assert(veh_identify_location(nospeed, sizeof(nospeed)) == 1);
++        assert(veh_identify_location(motion, sizeof(motion)) == (2 | 4 | 8));
++        assert(veh_identify_location(motion, 5) == 0);
++        vehicle_module_def.on_state(&ctx, HOOK_EVENT_IDENTIFY_REPLACED, &v);
++        vehicle_module_def.on_state(&ctx, HOOK_EVENT_IDENTIFY_REPLACED, NULL);
++    }
++
+     /* Malformed input never crashes or overruns. */
+     srand(11);
+     for (i = 0; i < 100000; i++) {
+@@ -314,8 +401,14 @@
+         (void)veh_parse_start_status(buf, len);
+         (void)veh_location_wants_speed(buf, len);
+         (void)veh_location_wants_motion(buf, len);
++        (void)veh_identify_location(buf, len);
++        {
++            veh_motion_batch_t m;
++            if (len >= 4) memcpy(buf, "PVM1", 4);
++            if (veh_parse_motion(buf, len, &m)) assert(m.n <= VEH_MOTION_MAX && len == 12 + 16 * m.n);
++        }
+         if (veh_parse_cmd(buf, len, &c)) assert(veh_build_status_update(out, sizeof(out), 7, &c) <= sizeof(out));
+     }
+-    puts("vehicle_hook_test: R32 PASCD examples byte-exact, R29 VehicleStatus/Identify layouts, start/stop, 1 Hz limit, batching, gap, stock-PASCD fallback, undeclared messages, PAGCD/PAACD gating, 100000 malformed inputs PASS");
++    puts("vehicle_hook_test: R32 PASCD examples byte-exact, R29 VehicleStatus/Identify layouts, start/stop, 1 Hz limit, batching, gap, stock-PASCD fallback, undeclared messages, PAGCD/PAACD calibrated batches + 1/s limit, Identify location check, 100000 malformed inputs PASS");
+     return 0;
+ }

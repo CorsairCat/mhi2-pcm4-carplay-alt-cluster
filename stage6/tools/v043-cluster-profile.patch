@@ -1,0 +1,520 @@
+diff -ruN orig/native/pcm4_airplay_hook.c src/native/pcm4_airplay_hook.c
+--- orig/native/pcm4_airplay_hook.c	2026-12-19 08:58:53
++++ src/native/pcm4_airplay_hook.c	2026-12-19 11:10:44
+@@ -31,6 +31,7 @@
+ #ifdef PCM4_STAGE6_DB
+ #include "../stage6/native/pcm4_db_snapshot.h"
+ #include "../stage6/native/pcm4_safe_area.h"
++#include "pcm4_cluster_display.h"
+ #endif
+ 
+ typedef const void *CF;
+@@ -151,6 +152,21 @@
+ static int db_session_enabled;
+ static int db_session_knob;
+ static struct pcm4_safe_geometry db_geometry;
++/* Cluster profile (standard | cayenne); latched with the geometry. */
++static struct pcm4_cluster_profile db_cluster;
++static int cluster_invalid_logged;
++static struct pcm4_cluster_profile cluster_profile_load(void)
++{
++    struct pcm4_cluster_profile c=pcm4_cluster_load();
++    if(c.source==2 && !cluster_invalid_logged){cluster_invalid_logged=1;pcm4_trace("cluster-profile-invalid-standard",0,0);}
++    return c;
++}
++static struct pcm4_cluster_profile cluster_profile(void *session)
++{
++    struct pcm4_cluster_profile c;pthread_mutex_lock(&life);
++    c=session && db_session==session?db_cluster:cluster_profile_load();
++    pthread_mutex_unlock(&life);return c;
++}
+ static int cluster_session_enabled(void *session)
+ {
+     unsigned profile;int selected;
+@@ -161,7 +177,7 @@
+             if(db_session)cf.release(db_session);
+             db_session=(void *)cf.retain(session);db_session_enabled=selected;
+             db_session_knob=configured_value("cluster-knob")==1;
+-            db_geometry=pcm4_safe_load();
++            db_geometry=pcm4_safe_load();db_cluster=cluster_profile_load();
+         }
+     } else selected=db_session_enabled;
+     pthread_mutex_unlock(&life);return selected;
+@@ -290,21 +306,24 @@
+     alt=str("viewAreas");if(!alt){cf.release(a);return -1;}cf.append(a,alt);cf.release(alt);
+     {int rc=put(d,"enabledFeatures",a);cf.release(a);return rc;}
+ }
+-static int safe_area(Mutable alt,void *session)
++static int safe_area(Mutable alt,void *session,int cayenne)
+ {
+     Mutable view=dict(),safe=dict(),areas=array();int rc=-1;
+-    unsigned x=safe_x,y=safe_y,w=safe_w,h=safe_h;
++    unsigned x=safe_x,y=safe_y,w=safe_w,h=safe_h,view_w=width,view_h=height;
+ #ifdef PCM4_STAGE6_DB
+     struct pcm4_safe_geometry g;
+     pthread_mutex_lock(&life);
+     g=session && db_session==session?db_geometry:pcm4_safe_load();
+     pthread_mutex_unlock(&life);
+     x=g.x;y=g.y;w=g.w;h=g.h;
++    /* Cayenne: the standard safe area scaled into the 240x256 dial ellipse. */
++    if(cayenne){view_w=PCM4_CAYENNE_WIDTH;view_h=PCM4_CAYENNE_HEIGHT;
++        x=PCM4_CAYENNE_SAFE_X;y=PCM4_CAYENNE_SAFE_Y;w=PCM4_CAYENNE_SAFE_W;h=PCM4_CAYENNE_SAFE_H;}
+ #else
+-    (void)session;
++    (void)session;(void)cayenne;
+ #endif
+     if(!view || !safe || !areas)goto done;
+-    if(put_int(view,"widthPixels",width)||put_int(view,"heightPixels",height)||
++    if(put_int(view,"widthPixels",view_w)||put_int(view,"heightPixels",view_h)||
+        put_int(view,"originXPixels",0)||put_int(view,"originYPixels",0)||
+        put_int(safe,"widthPixels",w)||put_int(safe,"heightPixels",h)||
+        put_int(safe,"originXPixels",x)||put_int(safe,"originYPixels",y)||
+@@ -319,17 +338,24 @@
+ {
+     CF base=stock_info(session,properties,mac,error),old;Mutable result=NULL,alt=NULL,displays=NULL;unsigned i;char url[192];
+     static const char *remove[]={"primaryInputDevice","edid","platformLayer","avcc","xOffset","yOffset","windowWidth","windowHeight","widthPhysical","heightPhysical"};
++    unsigned adv_w=width,adv_h=height,phys_w=physical_w,phys_h=physical_h;int cayenne=0;
+     if(!enabled || projection_disabled() || !base || (error && *error) || !cluster_session_enabled(session))return base;
+     pcm4_trace("info-entry",enabled,error?*error:0);
++#ifdef PCM4_STAGE6_DB
++    if(cluster_profile(session).profile==PCM4_CLUSTER_CAYENNE) {
++        /* Same physical window as standard (110x110 mm); only the raster changes. */
++        cayenne=1;adv_w=PCM4_CAYENNE_WIDTH;adv_h=PCM4_CAYENNE_HEIGHT;
++    }
++#endif
+     old=get(base,"displays");if(!is_type(old,cf.array_type) || cf.array_count(old)<1)return base;
+     result=clone_dictionary(base);alt=clone_dictionary(cf.at(old,0));displays=copy_array(old);
+     if(!result || !alt || !displays)goto failed;
+     for(i=0;i<sizeof(remove)/sizeof(remove[0]);i++){CF k=str(remove[i]);if(!k)goto failed;cf.remove(alt,k);cf.release(k);}
+     profile_url(configured_layout(),url,sizeof(url));
+     if(features(result)||put_int(alt,"type",111)||put_int(alt,"maxFPS",fps)||
+-       put_int(alt,"features",0)||put_int(alt,"widthPixels",width)||put_int(alt,"heightPixels",height)||
+-       put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session))goto failed;
+-    if(physical_w && (put_int(alt,"widthPhysical",physical_w)||put_int(alt,"heightPhysical",physical_h)))goto failed;
++       put_int(alt,"features",0)||put_int(alt,"widthPixels",adv_w)||put_int(alt,"heightPixels",adv_h)||
++       put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session,cayenne))goto failed;
++    if(physical_w && (put_int(alt,"widthPhysical",phys_w)||put_int(alt,"heightPhysical",phys_h)))goto failed;
+     {int input=cluster_input(result,alt,cluster_knob_enabled(session));
+      if(input<0)goto failed;
+      pcm4_trace("cluster-input-advertised",input?2:0,input);}
+@@ -344,8 +370,9 @@
+     {struct pcm4_safe_geometry g;pthread_mutex_lock(&life);
+      g=session && db_session==session?db_geometry:pcm4_safe_load();
+      pthread_mutex_unlock(&life);pcm4_safe_report(&g);}
++    {struct pcm4_cluster_profile c=cluster_profile(session);pcm4_cluster_report(&c);}
+ #endif
+-    pcm4_trace("info-advertised",width,height);
++    pcm4_trace("info-advertised",adv_w,adv_h);
+     cf.release(alt);cf.release(displays);cf.release(base);return result;
+ failed:
+     if(result)cf.release(result);if(alt)cf.release(alt);if(displays)cf.release(displays);return base;
+diff -ruN orig/native/pcm4_cluster_display.h src/native/pcm4_cluster_display.h
+--- orig/native/pcm4_cluster_display.h	1969-12-31 19:00:00
++++ src/native/pcm4_cluster_display.h	2026-12-19 11:10:44
+@@ -0,0 +1,97 @@
++/* Cluster profile switch. standard (default): the unchanged 448x448 cluster
++ * stream on the full LVDS output. cayenne (opt-in, Cayenne 958.2 retrofit):
++ * the stock HMI's Cayenne variant (DisplayController, mapped car type 9) crops
++ * the kombi map into 0,0,240,257 of the same output; CarPlay is advertised as
++ * 240x256 (15x16 macroblocks, no H.264 crop) and drawn 1:1 at 0,0,240,256:
++ * one row short of the stock target. The stock nav maps the round dial into
++ * that window as an ellipse (center 120,128, radii 120x128); the safe area
++ * (PCM4_CAYENNE_SAFE_*, below) keeps every corner inside it. The
++ * physical size stays the full cluster window (PCM4_CFG_PHYSICAL_*, 110x110
++ * mm): the 958 cluster window is as large as the standard one (the stock crop
++ * 448->240x257 is not a uniform scale either).
++ * The setting lives in the PCM settings database (own key, Stage6Settings);
++ * the HMI publishes it to /tmp/pcm4-cluster-profile at boot and on change.
++ * Absent or invalid configuration selects standard. Bounded read only. */
++#ifndef PCM4_CLUSTER_DISPLAY_H
++#define PCM4_CLUSTER_DISPLAY_H
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define PCM4_CLUSTER_STANDARD 0u
++#define PCM4_CLUSTER_CAYENNE 1u
++#define PCM4_CLUSTER_CANVAS 448u
++#define PCM4_CAYENNE_WIDTH 240u
++#define PCM4_CAYENNE_HEIGHT 256u
++/* Cayenne safe area: the only place to change it (hook and tests follow).
++ * Every corner must stay inside the dial ellipse with the standard margin
++ * (squared radius <= 0.94; test_stage6_hook.c), and inside 240x256. */
++#define PCM4_CAYENNE_SAFE_X 56u
++#define PCM4_CAYENNE_SAFE_Y 25u
++#define PCM4_CAYENNE_SAFE_W 128u
++#define PCM4_CAYENNE_SAFE_H 206u
++
++/* source: 0 absent, 1 valid config, 2 invalid config (standard). */
++struct pcm4_cluster_profile { unsigned profile; int source; };
++
++static inline struct pcm4_cluster_profile pcm4_cluster_standard(int source)
++{
++    struct pcm4_cluster_profile c={PCM4_CLUSTER_STANDARD,0};c.source=source;return c;
++}
++static inline int pcm4_cluster_parse(const char *text,struct pcm4_cluster_profile *c)
++{
++    if(!strcmp(text,"PCM4PROFILE1\ncluster_profile=standard\nEND1\n")){c->profile=PCM4_CLUSTER_STANDARD;c->source=1;return 1;}
++    if(!strcmp(text,"PCM4PROFILE1\ncluster_profile=cayenne\nEND1\n")){c->profile=PCM4_CLUSTER_CAYENNE;c->source=1;return 1;}
++    return 0;
++}
++static inline const char *pcm4_cluster_path(void)
++{
++#ifdef PCM4_HOST_TEST
++    return getenv("PCM4_TEST_CLUSTER_PROFILE");
++#else
++    return "/tmp/pcm4-cluster-profile";
++#endif
++}
++static inline struct pcm4_cluster_profile pcm4_cluster_load(void)
++{
++    struct pcm4_cluster_profile parsed;struct stat st;
++    const char *path=pcm4_cluster_path();char b[96];ssize_t n;int fd;
++    if(!path)return pcm4_cluster_standard(0);
++    fd=open(path,O_RDONLY|O_NONBLOCK);
++    if(fd<0)return pcm4_cluster_standard(errno==ENOENT?0:2);
++    if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>=(off_t)sizeof(b)) {
++        close(fd);return pcm4_cluster_standard(2);
++    }
++    n=read(fd,b,sizeof(b)-1);close(fd);
++    if(n!=st.st_size || n<=0 || memchr(b,0,(size_t)n))return pcm4_cluster_standard(2);
++    b[n]=0;
++    if(!pcm4_cluster_parse(b,&parsed))return pcm4_cluster_standard(2);
++    return parsed;
++}
++/* Unused since wired 0.4.5 (cayenne advertises the full 110x110 mm); kept so
++ * the unchanged v0.4.4 runtime rebuilds byte-identically (GCC local-static
++ * symbol numbering). */
++static inline unsigned pcm4_cluster_physical(unsigned full_mm,unsigned pixels)
++{
++    unsigned mm=(full_mm*pixels+PCM4_CLUSTER_CANVAS/2)/PCM4_CLUSTER_CANVAS;
++    return full_mm && !mm?1:mm;
++}
++static inline void pcm4_cluster_report(const struct pcm4_cluster_profile *c)
++{
++    char b[160];int fd,n;const char *path;
++#ifdef PCM4_HOST_TEST
++    path=getenv("PCM4_TEST_CLUSTER_PROFILE_ACTIVE");if(!path)return;
++#else
++    path="/tmp/pcm4-cluster-profile-active";
++#endif
++    n=snprintf(b,sizeof(b),"PCM4PROFILEACTIVE1\npid=%ld\ncluster_profile=%s\nsource=%s\nEND1\n",(long)getpid(),
++               c->profile==PCM4_CLUSTER_CAYENNE?"cayenne":"standard",
++               c->source==1?"config":c->source==2?"invalid-config-fallback":"absent-default");
++    fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_NONBLOCK,0644);
++    if(fd>=0){if(n>0 && n<(int)sizeof(b))(void)write(fd,b,(size_t)n);close(fd);}
++}
++#endif
+diff -ruN orig/native/pcm4_projection_runtime.c src/native/pcm4_projection_runtime.c
+--- orig/native/pcm4_projection_runtime.c	2026-12-19 08:58:53
++++ src/native/pcm4_projection_runtime.c	2026-12-19 11:10:44
+@@ -7,6 +7,7 @@
+ #include "pcm4_profile.h"
+ #include "pcm4_identity.h"
+ #include "pcm4_video_output.h"
++#include "pcm4_cluster_display.h"
+ #define PCM4_TRACE_PATH "/tmp/pcm4-runtime.log"
+ #include "pcm4_trace.h"
+ #include "pcm4_health.h"
+@@ -40,6 +41,25 @@
+         (unsigned long long)p->perf_worst_us,(unsigned long long)p->last_frame_ms,(unsigned long long)p->last_heartbeat_ms,p->ready_published);
+     pcm4_health_write(path,fields);
+ }
++/* standard: the unchanged full-output 448x448 configuration. cayenne: the
++ * 240x256 stream drawn 1:1 at 0,0 of output 0, where the stock Cayenne
++ * variant places its cropped kombi map. */
++static void cluster_config(struct pcm4_display_config *c,unsigned profile)
++{
++    static const struct pcm4_display_config standard={PCM4_CFG_OUTPUT,448,448,PCM4_CFG_PRIORITY,PCM4_CFG_LAYER,{PCM4_CFG_WIDTH,PCM4_CFG_HEIGHT,PCM4_CFG_FPS},{0,0,448,448}};
++    *c=standard;
++    if(profile==PCM4_CLUSTER_CAYENNE) {
++        c->video.width=PCM4_CAYENNE_WIDTH;c->video.height=PCM4_CAYENNE_HEIGHT;
++        c->destination.width=PCM4_CAYENNE_WIDTH;c->destination.height=PCM4_CAYENNE_HEIGHT;
++    }
++}
++static int cluster_invalid_logged;
++static unsigned cluster_current(void)
++{
++    struct pcm4_cluster_profile c=pcm4_cluster_load();
++    if(c.source==2 && !cluster_invalid_logged){cluster_invalid_logged=1;pcm4_trace("cluster-profile-invalid-standard",0,0);}
++    return c.profile;
++}
+ int main(int argc,char **argv)
+ {
+     struct sockaddr_in address;int server=-1,fd=-1,rc=1,yes=1,owns_marker=0;
+@@ -104,6 +124,12 @@
+         if(fd<0) {
+             fd=accept(server,NULL,NULL);if(fd<0)continue;
+             if(fd>=FD_SETSIZE){close(fd);fd=-1;continue;}
++            {struct pcm4_display_config next;cluster_config(&next,cluster_current());
++             /* A held picture is only reattached with the same geometry. */
++             if(reconnect_until && (next.video.width!=config.video.width || next.video.height!=config.video.height ||
++                next.destination.width!=config.destination.width || next.destination.height!=config.destination.height))
++                {pcm4_trace("runtime-cluster-profile-changed",generation,0);goto session_end;}
++             if(!reconnect_until){config=next;if(next.video.width!=PCM4_CFG_WIDTH)pcm4_trace("runtime-cluster-profile-cayenne",next.video.width,next.video.height);}}
+             pcm4_trace("runtime-client-connected",reconnect_until?generation:generation+1,0);
+             if(!reconnect_until){if(generation==INT64_MAX)goto done;generation++;}
+             stage="display-open";pcm4_trace("display-open-begin",PCM4_CFG_OUTPUT,PCM4_CFG_LAYER);last_frames=0;
+diff -ruN orig/stage6/tests/test_stage6_hook.c src/stage6/tests/test_stage6_hook.c
+--- orig/stage6/tests/test_stage6_hook.c	2026-12-19 08:58:53
++++ src/stage6/tests/test_stage6_hook.c	2026-12-19 11:10:44
+@@ -18,6 +18,37 @@
+     assert(integer(display,"widthPixels",NULL)==448 && integer(display,"heightPixels",NULL)==448);
+     assert(integer(display,"widthPhysical",NULL)==110 && integer(display,"heightPhysical",NULL)==110);
+ }
++static void expect_cayenne(CF response)
++{
++    CF display=cf.at(get(response,"displays"),1),view=cf.at(get(display,"viewAreas"),0),safe=get(view,"safeArea");
++    assert(integer(display,"widthPixels",NULL)==240 && integer(display,"heightPixels",NULL)==256);
++    assert(integer(display,"widthPhysical",NULL)==110 && integer(display,"heightPhysical",NULL)==110);
++    assert(integer(view,"widthPixels",NULL)==240 && integer(view,"heightPixels",NULL)==256);
++    assert(integer(view,"originXPixels",NULL)==0 && integer(view,"originYPixels",NULL)==0);
++    assert(integer(safe,"originXPixels",NULL)==PCM4_CAYENNE_SAFE_X && integer(safe,"originYPixels",NULL)==PCM4_CAYENNE_SAFE_Y);
++    assert(integer(safe,"widthPixels",NULL)==PCM4_CAYENNE_SAFE_W && integer(safe,"heightPixels",NULL)==PCM4_CAYENNE_SAFE_H);
++    /* Every safe corner inside the dial ellipse of the 958 window (center
++     * 120,128, radii 120x128), with the standard margin (<= 0.94). */
++    {long sx=integer(safe,"originXPixels",NULL),sy=integer(safe,"originYPixels",NULL);
++     long sw=integer(safe,"widthPixels",NULL),sh=integer(safe,"heightPixels",NULL);int k;
++     for(k=0;k<4;k++){double dx=((double)(sx+(k&1?sw:0))-120.0)/120.0,dy=((double)(sy+(k&2?sh:0))-128.0)/128.0;
++         assert(dx*dx+dy*dy<=0.94);}}
++}
++/* Deep structural equality of the synthetic CF values (key order included). */
++static int deep_equal(CF a,CF b)
++{
++    const struct value *x=a,*y=b;unsigned i;
++    if(a==b)return 1;
++    if(!a || !b || x->kind!=y->kind || x->count!=y->count || x->number!=y->number)return 0;
++    if((x->text || y->text) && (!x->text || !y->text || strcmp(x->text,y->text)))return 0;
++    for(i=0;i<x->count;i++){
++        if(x->kind==2 && !deep_equal(x->keys[i],y->keys[i]))return 0;
++        if(!deep_equal(x->values[i],y->values[i]))return 0;
++    }
++    return 1;
++}
++static void read_text(const char *path,char *b,size_t size)
++{FILE *f=fopen(path,"r");size_t n;assert(f);n=fread(b,1,size-1,f);fclose(f);b[n]=0;}
+ int main(void)
+ {
+     char root[]="/tmp/pcm4-stage6-XXXXXX",prefix[512],path[600];unsigned p,got,cases=0;
+@@ -99,8 +130,71 @@
+      assert(integer(cf.at(get(response,"displays"),1),"features",NULL)==0);cf.release(response);
+      teardown_hook((void *)session,NULL,0,&done);
+      snprintf(path,sizeof(path),"%s/cluster-knob",root);assert(!unlink(path));assert(!unsetenv("PCM4_TEST_CLUSTER_CONFIG"));}
++    /* Cluster profile: parser, per-session latch, standard = identical descriptor. */
++    {struct pcm4_cluster_profile c;unsigned i;char conf[600],active[600],b[256];CF reference,current;
++     const char *bad[]={"","PCM4PROFILE1\ncluster_profile=Cayenne\nEND1\n","PCM4PROFILE1\ncluster_profile=most\nEND1\n",
++       "PCM4PROFILE1\ncluster_profile=cayenne\nEND1\nx","PCM4PROFILE1\ncluster_profile=cayenne\n",
++       "cluster_profile=cayenne\n","PCM4PROFILE1\ncluster_profile=cayenne\r\nEND1\n","PCM4PROFILE1\ncluster_profile=\nEND1\n"};
++     assert(pcm4_cluster_parse("PCM4PROFILE1\ncluster_profile=cayenne\nEND1\n",&c) && c.profile==PCM4_CLUSTER_CAYENNE && c.source==1);
++     /* Safe areas against their dial: standard corners in the 448 circle at
++      * 0.90-0.94 (squared radius); the cayenne corners inside the 958 ellipse
++      * (center 120,128, radii 120x128) with at most the same 0.94, and the
++      * area inside the 240x256 raster. */
++     {const unsigned sx[2]={PCM4_CAYENNE_SAFE_X,104},sy[2]={PCM4_CAYENNE_SAFE_Y,44},sw[2]={PCM4_CAYENNE_SAFE_W,240},sh[2]={PCM4_CAYENNE_SAFE_H,360};
++      const double cx[2]={120,224},cy[2]={128,224};int m,k;
++      assert(PCM4_CAYENNE_SAFE_W>0 && PCM4_CAYENNE_SAFE_H>0);
++      assert(PCM4_CAYENNE_SAFE_X+PCM4_CAYENNE_SAFE_W<=PCM4_CAYENNE_WIDTH && PCM4_CAYENNE_SAFE_Y+PCM4_CAYENNE_SAFE_H<=PCM4_CAYENNE_HEIGHT);
++      for(m=0;m<2;m++)for(k=0;k<4;k++){
++          double dx=((double)(sx[m]+(k&1?sw[m]:0))-cx[m])/cx[m],dy=((double)(sy[m]+(k&2?sh[m]:0))-cy[m])/cy[m],r=dx*dx+dy*dy;
++          assert(r<=0.94 && (m==0 || r>=0.90));}}
++     assert(pcm4_cluster_parse("PCM4PROFILE1\ncluster_profile=standard\nEND1\n",&c) && c.profile==PCM4_CLUSTER_STANDARD && c.source==1);
++     for(i=0;i<sizeof(bad)/sizeof(bad[0]);i++)assert(!pcm4_cluster_parse(bad[i],&c));
++     snprintf(conf,sizeof(conf),"%s/cluster-profile.conf",root);snprintf(active,sizeof(active),"%s/cluster-profile-active",root);
++     assert(!setenv("PCM4_TEST_CLUSTER_PROFILE",conf,1));assert(!setenv("PCM4_TEST_CLUSTER_PROFILE_ACTIVE",active,1));
++     c=pcm4_cluster_load();assert(c.profile==PCM4_CLUSTER_STANDARD && c.source==0);
++     reference=info_hook((void *)session,NULL,NULL,&error);expect_geometry(reference,104,44,240,360);
++     teardown_hook((void *)session,NULL,0,&done);
++     read_text(active,b,sizeof(b));assert(strstr(b,"cluster_profile=standard\nsource=absent-default\n"));
++     safe_config(conf,"PCM4PROFILE1\ncluster_profile=standard\nEND1\n");
++     current=info_hook((void *)session,NULL,NULL,&error);assert(deep_equal(reference,current));cf.release(current);
++     teardown_hook((void *)session,NULL,0,&done);
++     for(i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
++        if(!bad[i][0])continue;
++        safe_config(conf,bad[i]);c=pcm4_cluster_load();assert(c.profile==PCM4_CLUSTER_STANDARD && c.source==2);
++        current=info_hook((void *)session,NULL,NULL,&error);assert(deep_equal(reference,current));cf.release(current);
++        teardown_hook((void *)session,NULL,0,&done);
++     }
++     assert(cluster_invalid_logged==1);
++     read_text(active,b,sizeof(b));assert(strstr(b,"cluster_profile=standard\nsource=invalid-config-fallback\n"));
++     /* cayenne: 240x256, full 110x110 mm, safe area inside the dial ellipse; latched per session. */
++     safe_config(conf,"PCM4PROFILE1\ncluster_profile=cayenne\nEND1\n");
++     current=info_hook((void *)session,NULL,NULL,&error);expect_cayenne(current);
++     {CF a=cf.at(get(current,"displays"),1),r=cf.at(get(reference,"displays"),1);
++      assert(count(a)==count(r) && deep_equal(get(a,"initialURL"),get(r,"initialURL")) && deep_equal(get(a,"maxFPS"),get(r,"maxFPS")));}
++     cf.release(current);
++     read_text(active,b,sizeof(b));assert(strstr(b,"cluster_profile=cayenne\nsource=config\n"));
++     safe_config(conf,"PCM4PROFILE1\ncluster_profile=standard\nEND1\n");
++     current=info_hook((void *)session,NULL,NULL,&error);expect_cayenne(current);cf.release(current);
++     teardown_hook((void *)session,NULL,0,&done);
++     current=info_hook((void *)session,NULL,NULL,&error);assert(deep_equal(reference,current));cf.release(current);
++     teardown_hook((void *)session,NULL,0,&done);
++     /* cayenne ignores safe-area.conf; standard still honours it. */
++     assert(!setenv("PCM4_TEST_SAFE_CONFIG",path,1));
++     snprintf(path,sizeof(path),"%s/safe.conf",root);assert(!setenv("PCM4_TEST_SAFE_CONFIG",path,1));
++     safe_config(path,"PCM4SAFE1\n74 74 300 300\nEND1\n");
++     safe_config(conf,"PCM4PROFILE1\ncluster_profile=cayenne\nEND1\n");
++     current=info_hook((void *)session,NULL,NULL,&error);expect_cayenne(current);cf.release(current);
++     teardown_hook((void *)session,NULL,0,&done);
++     assert(!unlink(conf));
++     current=info_hook((void *)session,NULL,NULL,&error);expect_geometry(current,74,74,300,300);cf.release(current);
++     teardown_hook((void *)session,NULL,0,&done);
++     assert(!unlink(path));assert(!unsetenv("PCM4_TEST_SAFE_CONFIG"));
++     cf.release(reference);
++     assert(!mkdir(conf,0700));c=pcm4_cluster_load();assert(c.profile==PCM4_CLUSTER_STANDARD && c.source==2);
++     assert(!rmdir(conf));assert(!unlink(active));
++     assert(!unsetenv("PCM4_TEST_CLUSTER_PROFILE"));assert(!unsetenv("PCM4_TEST_CLUSTER_PROFILE_ACTIVE"));}
+     cf.release(session);cf.release(other);cf.release(result);cf.release(cf.boolean_false);assert(!live);
+     snprintf(path,sizeof(path),"%ssettings-a",prefix);assert(!unlink(path));snprintf(path,sizeof(path),"%ssettings-b",prefix);assert(!unlink(path));assert(!rmdir(root));
+-    puts("PASS: Stage6 all 216 profiles, torn/corrupt/missing snapshots, sequence selection, stock delegation, both advertisement gates, reconnect-only enable and retained session cleanup");
++    puts("PASS: Stage6 all 216 profiles, torn/corrupt/missing snapshots, sequence selection, stock delegation, both advertisement gates, reconnect-only enable, retained session cleanup and cluster profile (standard identical, cayenne 240x256, safe corners inside the dial ellipse)");
+     return 0;
+ }
+diff -ruN orig/tests/mock_nvss_library.c src/tests/mock_nvss_library.c
+--- orig/tests/mock_nvss_library.c	2026-12-19 08:58:53
++++ src/tests/mock_nvss_library.c	2026-12-19 11:10:44
+@@ -18,14 +18,32 @@
+     *out = &object;
+     return 0;
+ }
++static void geometry(const char *line)
++{
++    const char *path=getenv("PCM4_MOCK_GEOMETRY");FILE *f;
++    if(path && (f=fopen(path,"a"))){fprintf(f,"%s\n",line);fclose(f);}
++}
++static unsigned word_at(const unsigned char *p, unsigned at)
++{ return (unsigned)p[at]|(unsigned)p[at+1]<<8|(unsigned)p[at+2]<<16|(unsigned)p[at+3]<<24; }
+ int NvSSVideoStreamConfigure(void *handle, const struct pcm4_nv_config *config)
+-{ return handle == &object && config->width == 448 ? 0 : -9; }
++{
++    char line[64];
++    snprintf(line,sizeof(line),"configure %u %u",(unsigned)config->width,(unsigned)config->height);geometry(line);
++    return handle == &object && (config->width == 448 ||
++        (config->width == 240 && config->height == 256)) ? 0 : -9;
++}
+ int NvSSVideoGetAttribs(void *handle, void *attributes)
+ { (void)handle; memset(attributes, 0, 64); return 0; }
+ int NvSSVideoSetAttribs(void *handle, const void *attributes)
+ {
+     const unsigned char *p = attributes;
+     if (handle != &object) return -9;
++    if (p[8] == 1) {
++        char line[96];
++        snprintf(line,sizeof(line),"geometry %u %u %u %u %u %u",word_at(p,20),word_at(p,24),
++                 word_at(p,28),word_at(p,32),word_at(p,36),word_at(p,40));
++        geometry(line);
++    }
+     return (p[8] == 1 || (p[60] == 1 && p[61] <= 1)) ? 0 : -9;
+ }
+ int NvSSVideoDecode(void *handle, const struct pcm4_nv_input *input, int flags)
+diff -ruN orig/tests/test_pcm4_cluster_profile.py src/tests/test_pcm4_cluster_profile.py
+--- orig/tests/test_pcm4_cluster_profile.py	1969-12-31 19:00:00
++++ src/tests/test_pcm4_cluster_profile.py	2026-12-19 11:10:44
+@@ -0,0 +1,93 @@
++"""Cluster profile against the actual renderer and mock NvSS. Absent, standard
++and invalid configuration must open the unchanged 448x448 output."""
++from pathlib import Path
++import os
++import socket
++import subprocess
++import sys
++import tempfile
++import time
++
++marker = Path('/tmp/pcm4-cluster-ready')
++slots = [marker, Path(str(marker) + '.next')]
++if any(p.exists() for p in slots):
++    raise SystemExit('Refusing existing readiness markers')
++idr = b'\0\0\0\1\x67\0\0\0\0\1\x68\0\0\0\0\1\x65\xaa'
++STANDARD = ['configure 448 448', 'geometry 448 448 0 0 448 448']
++CAYENNE = ['configure 240 256', 'geometry 240 256 0 0 240 256']
++
++
++def profile(name):
++    return f'PCM4PROFILE1\ncluster_profile={name}\nEND1\n'
++
++
++def frame(body):
++    return b'P4AU' + len(body).to_bytes(4, 'little') + body
++
++
++def until(check, label, seconds=4):
++    end = time.monotonic() + seconds
++    while time.monotonic() < end:
++        if check():
++            return
++        time.sleep(.02)
++    raise AssertionError(label)
++
++
++def lines(path):
++    return path.read_text().splitlines() if path.exists() else []
++
++
++def session(runtime, mock, temp, text, change=None):
++    conf, geometry = Path(temp) / 'cluster-profile.conf', Path(temp) / 'geometry'
++    for path in (conf, geometry):
++        if path.exists():
++            path.unlink()
++    if text is not None:
++        conf.write_bytes(text.encode())
++    env = dict(os.environ, PCM4_TEST_CLUSTER_PROFILE=str(conf), PCM4_MOCK_GEOMETRY=str(geometry),
++               PCM4_TEST_RUNTIME_HEALTH=str(Path(temp) / 'health'))
++    p = subprocess.Popen([runtime, '--enable', str(Path(mock).resolve())], env=env)
++
++    def connect():
++        end = time.monotonic() + 4
++        while True:
++            try:
++                return socket.create_connection(('127.0.0.1', 19820), timeout=.2)
++            except ConnectionRefusedError:
++                assert p.poll() is None and time.monotonic() < end
++                time.sleep(.02)
++    try:
++        c = connect()
++        c.sendall(frame(idr))
++        until(lambda: len(lines(geometry)) >= 2 and any(s.exists() for s in slots), 'display opened')
++        if change is not None:
++            c.close()  # transport drop inside the reconnect hold
++            time.sleep(.2)
++            conf.write_bytes(change.encode())
++            c = connect()
++            until(lambda: not any(s.exists() for s in slots), 'changed profile ends the held session')
++            c.close()
++            c = connect()
++            c.sendall(frame(idr))
++            until(lambda: len(lines(geometry)) >= 4, 'reopened with the new profile')
++        c.close()
++        return lines(geometry)
++    finally:
++        p.terminate()
++        p.wait(timeout=5)
++        until(lambda: not any(s.exists() for s in slots), 'marker removed')
++
++
++runtime, mock = sys.argv[1], sys.argv[2]
++with tempfile.TemporaryDirectory() as temp:
++    bad = [profile('Cayenne'), profile('most'), profile('cayenne') + 'x', profile('standard')[:-1],
++           'cluster_profile=cayenne\n', '', 'PCM4PROFILE1\ncluster_profile=cayenne\r\nEND1\n']
++    for text in [None, profile('standard')] + bad:
++        assert session(runtime, mock, temp, text) == STANDARD, text
++    assert session(runtime, mock, temp, profile('cayenne')) == CAYENNE
++    # A held picture is never reattached with a different profile, either way.
++    assert session(runtime, mock, temp, None, change=profile('cayenne')) == STANDARD + CAYENNE
++    assert session(runtime, mock, temp, profile('cayenne'), change=profile('standard')) == CAYENNE + STANDARD
++print('PASS: cluster profile standard = unchanged 448x448 output (absent/standard/7 invalid); '
++      'cayenne = 240x256 at 0,0 of output 0; profile change ends a held session')
+diff -ruN orig/tools/test_pcm4_runtime.sh src/tools/test_pcm4_runtime.sh
+--- orig/tools/test_pcm4_runtime.sh	2026-12-19 08:58:53
++++ src/tools/test_pcm4_runtime.sh	2026-12-19 11:10:44
+@@ -29,6 +29,7 @@
+     tests/mock_nvss_library.c -o "$run_dir/mock.so"
+ python3 tests/test_pcm4_runtime.py "$run_dir/runtime" "$run_dir/mock.so"
+ python3 tests/test_pcm4_reconnect.py "$run_dir/runtime" "$run_dir/mock.so"
++python3 tests/test_pcm4_cluster_profile.py "$run_dir/runtime" "$run_dir/mock.so"
+ python3 tests/test_pcm4_partial_frame.py "$run_dir/runtime" "$run_dir/mock.so"
+ python3 tests/test_pcm4_shell_supervisor.py "$run_dir/runtime" "$run_dir/mock.so"
+ 

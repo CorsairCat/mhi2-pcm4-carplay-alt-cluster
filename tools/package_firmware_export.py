@@ -22,29 +22,46 @@ README = """# PCM4 firmware export
 
 Extract this ZIP to the root of a separate FAT32 SD card, then put it in SD1.
 In GEM, open **PCM4 Firmware Export** and select **Export firmware files to SD1**.
-Wait for the completion message before removing the card. Allow at least
-150 MB of free space for each export.
+The export takes several minutes. Wait for the completion message before
+removing the card. Allow at least 400 MB of free space for each export.
 
-The action reads a fixed list of factory application, HMI and library files.
-Wireless inputs include Bluetooth, Smartphone Integrator, the Marvell Wi-Fi
-driver, SDIO and network binaries, radio firmware and named firewall profiles.
-It writes only to SD1. Where local backup copies exist, it exports the
-saved launchers, wireless executables and firewall profiles separately from
-the live files.
+The export lets a new firmware train be ported without the update package.
+It writes only to SD1 and contains:
 
-`hmi-classes.txt` lists the four OEM classes the current Alt Screen port
-patches. GEM verifies their presence by matching the exported JXE to a
-reviewed CN, EU or US reference. For an unfamiliar JXE, the report lists
-expected targets. The project tool `tools/identify_pcm4_hmi_classes.py`
-can check the actual class directory in the returned export.
+- `version.txt`: the train and main-unit lines read from the unit, plus the
+  application image's build labels. Other lines of the version table can
+  hold unit serials and are not exported.
+- Named files used by the build tools: DIO, AirPlay, the HMI launcher and
+  JXE, video and network libraries, Bluetooth, Smartphone Integrator, the
+  Marvell Wi-Fi driver, radio firmware, firewall profiles, and the libraries
+  and DIO configuration the wireless stack loads (libutil, nvmedia audio,
+  mDNS, screen).
+- `tree/`: the porting set, a mirror of the stock binaries, libraries and
+  configuration (`/mnt/app/eso/bin`, `eso/lib`, `eso/production`,
+  `eso/hmi/lsd` without artwork, `/mnt/app/armle`, `root/lib-target`,
+  `root/bin-target`, radio firmware, `/mnt/system/etc`, `/etc/eso` and
+  `/proc/boot`), with absolute paths kept.
+- `inventory-*.txt`: names and sizes for the rest of the image,
+  `processes.txt`: running executable names only, `ports.txt`, and
+  `porting-summary.txt`.
 
-Return the entire new folder under `pcm4-firmware/exports/` privately, along
-with the full firmware train and MU shown on the PCM version screen. Keep an
-incomplete export too. The folder holds the copied files, their SHA-256
-checksums, the source paths and a list of missing files. Wireless files are
-optional because firmware variants may carry different subsets. Check
-`sources.txt` for availability even when the export reports COMPLETE. These
-exports contain OEM firmware. Keep them out of public repositories.
+The export never reads `/mnt/persist` (pairings, unit data) except the
+saved firewall originals, and skips this project's installs, hotspot and
+account configuration, private keys and certificates, password files,
+core dumps, HMI artwork, fonts, navigation and speech data. Process
+arguments are not exported because the HMI command line carries the VIN.
+
+`hmi-classes.txt` lists the OEM classes the Alt Screen and wireless CarPlay
+add-ons patch. GEM matches the exported JXE to a reviewed CN, EU or US
+reference. For an unfamiliar JXE, the report lists the expected targets.
+The project tool `tools/identify_pcm4_hmi_classes.py` checks the actual
+class directory in the returned export.
+
+Return the entire new folder under `pcm4-firmware/exports/` privately. Keep an
+incomplete export too. `SHA256SUMS` covers every copied file, `sources.txt`
+lists source paths and missing files, and `tree-failures.txt` lists copies
+that failed. Optional files differ between firmware variants. These exports
+contain OEM firmware. Keep them out of public repositories.
 """
 
 

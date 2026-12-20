@@ -1,0 +1,138 @@
+--- a/wireless/daemon/src/bt_reconnect.rs
++++ b/wireless/daemon/src/bt_reconnect.rs
+@@ -57,10 +57,19 @@
+     },
+ }
+ 
++// How long after the cold-boot gates open the graft may stay silent before the
++// runtime log says the car cannot dial the phone at all.
++const READY_AUDIT_MS: u64 = 20_000;
++
+ #[derive(Default)]
+ pub(crate) struct BtReconnect {
+     supported: bool,
+     phase: Phase,
++    /// Last "nothing to dial" reason logged, so each distinct reason prints once.
++    last_skip: Option<String>,
++    /// First time the cold-boot gates were open, for the connect-ready audit.
++    gates_open_since: Option<u64>,
++    ready_audit_logged: bool,
+ }
+ 
+ fn cancel_frame() -> BridgeFrame {
+@@ -85,6 +94,9 @@
+     }
+ 
+     pub fn ready(&mut self, now: u64) {
++        if !self.supported {
++            eprintln!("[wireless-bt] graft connect-ready: car-initiated reconnect available");
++        }
+         self.supported = true;
+         self.arm(now);
+     }
+@@ -486,9 +498,19 @@
+                 .or_else(|| addresses.into_iter().next())
+         };
+         let Some(peer) = chosen else {
++            let why = if manual && !crate::recovery::is_wireless_enabled(policy) {
++                "wireless disabled in policy".to_string()
++            } else {
++                crate::recovery::describe_policy(policy)
++            };
++            if self.last_skip.as_deref() != Some(why.as_str()) {
++                eprintln!("[wireless-bt] no phone to dial ({}): {why}", if manual { "manual" } else { "auto" });
++                self.last_skip = Some(why);
++            }
+             self.phase = Phase::Idle;
+             return None;
+         };
++        self.last_skip = None;
+         let next_attempt = attempt + 1;
+         self.phase = Phase::ActiveKnown {
+             peer,
+@@ -503,6 +525,23 @@
+         Some(request_frame(peer))
+     }
+ 
++    /// Once the cold-boot gates are open, report (once) when the graft never
++    /// announced connect-ready: without it the car can only wait for the phone.
++    pub fn audit_ready(&mut self, now: u64, gates_open: bool, policy: &Path) {
++        if !gates_open || self.supported || self.ready_audit_logged {
++            return;
++        }
++        let since = *self.gates_open_since.get_or_insert(now);
++        if now.saturating_sub(since) >= READY_AUDIT_MS {
++            self.ready_audit_logged = true;
++            eprintln!(
++                "[wireless-bt] graft never reported connect-ready {}s after HMI start; car cannot dial the phone ({})",
++                READY_AUDIT_MS / 1000,
++                crate::recovery::describe_policy(policy)
++            );
++        }
++    }
++
+     pub fn tick(&mut self, now: u64, suppressed: bool, policy: &Path) -> Option<BridgeFrame> {
+         self.expire_if_finished(now);
+         if suppressed {
+--- a/wireless/daemon/src/recovery.rs
++++ b/wireless/daemon/src/recovery.rs
+@@ -884,6 +884,23 @@
+         push_if(key);
+     }
+     out
++}
++
++/// Redacted one-line summary of the policy store for the runtime log. Never
++/// prints phone keys: only flags and counts, so field logs stay shareable.
++pub fn describe_policy(path: &Path) -> String {
++    match read_policy(path) {
++        None => format!("policy {} absent or unreadable", path.display()),
++        Some(policy) => format!(
++            "policy wireless={} auto={} last_used={} known={} denied={} eligible={}",
++            u8::from(policy.wireless),
++            u8::from(policy.auto_connect),
++            if policy.last_used.is_some() { "yes" } else { "no" },
++            policy.known.len(),
++            policy.denied.len(),
++            read_eligible_peers(path).len()
++        ),
++    }
+ }
+ 
+ /// Read the persisted SI Stage 1 policy store (`wireless_policy.conf`) to find
+@@ -1423,7 +1440,25 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
+     #[test]
++    fn describe_policy_reports_counts_without_phone_keys() {
++        let path = std::env::temp_dir().join(format!("mhi2q-describe-pol-{}.conf", std::process::id()));
++        let _ = std::fs::remove_file(&path);
++        assert!(describe_policy(&path).contains("absent or unreadable"));
++        std::fs::write(
++            &path,
++            "version=1\nwireless=1\nauto=1\nlast_used=bt:AA:BB:CC:DD:EE:01\nknown=bt:AA:BB:CC:DD:EE:01\nknown=bt:AA:BB:CC:DD:EE:02\ndenied=bt:AA:BB:CC:DD:EE:03\n",
++        )
++        .unwrap();
++        let text = describe_policy(&path);
++        assert_eq!(text, "policy wireless=1 auto=1 last_used=yes known=2 denied=1 eligible=2");
++        assert!(!text.contains("AA:BB"));
++        std::fs::write(&path, "wireless=1\nauto=0\nlast_used=bt:AA:BB:CC:DD:EE:01\n").unwrap();
++        assert!(describe_policy(&path).ends_with("auto=0 last_used=yes known=0 denied=0 eligible=0"));
++        let _ = std::fs::remove_file(&path);
++    }
++    #[test]
+     fn unchanged_bt_waits_for_native_end_then_same_peer_probe() {
+         let mut r = Recovery::default();
+         r.reset(Some(7));
+--- a/wireless/daemon/src/lib.rs
++++ b/wireless/daemon/src/lib.rs
+@@ -2659,6 +2659,7 @@
+                 }
+             }
+         }
++        bt_reconnect.audit_ready(now_ms, !waiting_for_hmi && !waiting_for_bss, &policy_path);
+         if !waiting_for_hmi
+             && !waiting_for_bss
+             && let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path)

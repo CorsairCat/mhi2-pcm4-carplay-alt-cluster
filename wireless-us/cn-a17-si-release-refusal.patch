@@ -1,0 +1,239 @@
+diff -ru -x build -x __pycache__ a/si_controller.c b/si_controller.c
+--- a/wireless/si/si_controller.c
++++ b/wireless/si/si_controller.c
+@@ -5,6 +5,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -44,6 +45,7 @@
+     uint64_t manual_switch_deadline_ms;
+     int wired_draining;
+     uint64_t wired_drain_since_ms;
++    uint64_t cleanup_stall_since_ms;
+     /* Wireless twin of the wired bound: native SI idle, retained child PID
+      * still answering kill(0). Observed as an unbounded drain in A7/A8. */
+     uint64_t wireless_hung_since_ms;
+@@ -247,7 +249,49 @@
+ void si_control_media_ended(const struct si_media_target *target) {
+     pthread_mutex_lock(&lock);control.ended=*target;control.media_pending=1;pthread_mutex_unlock(&lock);
+ }
++/* The HMI add-on (CnWirelessFix) writes this file when the driver answers
++ * the stock new-device popup with Native, Decline or close for a wireless
++ * phone: "perm=0|1" (HMI remembers the answer) and "address=<DSI address>".
++ * A refusal keeps the daemon from re-admitting the phone; a manual connect
++ * from the PCM clears it again (si_control_manual_connect). */
++static void consume_hmi_refusal(void) {
++    const char *path=getenv("CARPLAY_SI_HMI_REFUSAL_PATH");
++    if (!path || !*path) path="/tmp/pcm4-wireless-refusal";
++    struct stat st;
++    if (lstat(path,&st)!=0) return;
++    char text[320]; ssize_t size=-1;
++    if (S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<(off_t)sizeof(text)) {
++        int fd=open(path,O_RDONLY);
++        if (fd>=0) { size=read(fd,text,sizeof(text)-1); close(fd); }
++    }
++    unlink(path);
++    if (size<=0) return;
++    text[size]=0;
++    int perm=0; const char *address="";
++    for (char *line=text,*next;line && *line;line=next) {
++        next=strchr(line,'\n'); if (next) *next++=0;
++        size_t n=strlen(line); if (n && line[n-1]=='\r') line[n-1]=0;
++        if (!strncmp(line,"perm=",5)) perm=line[5]=='1';
++        else if (!strncmp(line,"address=",8)) address=line+8;
++    }
++    pthread_mutex_lock(&lock);
++    struct phone *p=*address?phone_by_key(address):NULL;
++    const char *how="address";
++    if (!p) {
++        /* The popup answers for the phone that is connecting right now. */
++        p=phone_by_id(control.active);
++        if (!p && control.last_wireless_device && control.last_wireless_end_ms &&
++            now_ms()-control.last_wireless_end_ms<60000ULL)
++            p=phone_by_id(control.last_wireless_device);
++        how="current session";
++    }
++    if (p) si_policy_record_refusal(&control.policy,p->key,perm);
++    pthread_mutex_unlock(&lock);
++    if (p) fprintf(stderr,"[si-adapter] HMI refusal recorded (%s, matched by %s)\n",perm?"saved":"this trip",how);
++    else fprintf(stderr,"[si-adapter] HMI refusal ignored: no matching wireless phone\n");
++}
+ void si_control_tick(void *ctx) {
++    consume_hmi_refusal();
+     struct si_native_status state;
+     if (!control.ops.snapshot(ctx,&state)) return;
+     pthread_mutex_lock(&lock);
+@@ -308,6 +352,16 @@
+             control.manual_switch_deadline_ms = 0;
+         }
+     }
++    /* State 18 with app 0 is a wireless cleanup. Once our receiver child is
++     * gone SI should finish it within a tick; if it has not after 3 s its
++     * stop notification was lost (see release_cleanup in si_native.c). */
++    int release_cleanup=0;
++    if (state.app==0 && state.state==18 && state.device && phone_by_id(state.device) && !alive) {
++        if (!control.cleanup_stall_since_ms) control.cleanup_stall_since_ms=t_now;
++        else if (t_now-control.cleanup_stall_since_ms>=3000ULL) {
++            release_cleanup=1; control.cleanup_stall_since_ms=t_now;
++        }
++    } else control.cleanup_stall_since_ms=0;
+     if (active && state.app==-1 && !alive) {
+         control.last_wireless_device = active->id;
+         active->child=0; control.active=0;
+@@ -383,6 +437,7 @@
+             pthread_mutex_lock(&lock); p->present=0; p->removing=0; pthread_mutex_unlock(&lock);
+         }
+     }
++    if (release_cleanup && control.ops.release_cleanup) (void)control.ops.release_cleanup(ctx);
+     if(media_cancel)(void)control.ops.cancel(ctx,media_cancel);
+     if (wired) {
+         if (control.ops.activate(ctx,wired,app)!=SI_OK) {
+diff -ru -x build -x __pycache__ a/si_controller.h b/si_controller.h
+--- a/wireless/si/si_controller.h
++++ b/wireless/si/si_controller.h
+@@ -15,6 +15,9 @@
+     int (*cancel)(void *, uint32_t);
+     int (*alive)(void *, uint32_t);
+     int (*child_state)(void *, uint32_t, uint32_t, uint32_t);
++    /* Finish a wireless cleanup whose stop notification never arrived.
++     * Returns 1 only when SI was in that exact stalled state. */
++    int (*release_cleanup)(void *);
+ };
+ void si_control_init(uint64_t epoch, const struct si_native_ops *ops);
+ /* submit returns 1 for a new queued request, 0 for an immediate reply.
+diff -ru -x build -x __pycache__ a/si_native.c b/si_native.c
+--- a/wireless/si/si_native.c
++++ b/wireless/si/si_native.c
+@@ -191,7 +191,34 @@
+     ((void (*)(void *))(uintptr_t)get(ptr(get(event,0)),4))(event);
+     return SI_OK;
+ }
+-const struct si_native_ops si_native_operations={snapshot,upsert,remove_phone,activate,cancel,alive,child_state};
++/* PCM4 SI finishes a cleanup (pending job 2) with event 19, which returns
++ * the context to app -1, only once the handler's stopped byte (job word +32)
++ * is set. Its own child-stopped callback (0x180078 on MU0815) sets the byte
++ * and kicks; reset_jobs clears it. When the receiver was already gone before
++ * the cleanup, or its stop notification is lost, SI waits in state 18 for
++ * ever. Do what that callback does, only in that exact state. The Audi SI
++ * tests the byte the other way round and never stalls here. */
++static void *cleanup_handler;
++static int wireless_handler(void *handler, uint32_t *id);
++static int release_cleanup(void *ctx) {
++    const struct si_cave_header *ch=hdr();
++    void *h=cleanup_handler; uint32_t id;
++    (void)ctx;
++    if (!ch || !h || !si_guard_is_pcm4()) return 0;
++    const unsigned first=layout()->pending_job;
++    if (get(h,first)!=2u) return 0;
++    for (unsigned off=first+4;off<=first+20;off+=4) if (get(h,off)!=UINT32_MAX) return 0;
++    uint8_t *stopped=(uint8_t *)h+first+32;
++    if (*stopped) return 0;
++    if (!wireless_handler(h,&id)) return 0;
++    void *dp=ptr(get(h,40));
++    if (get(dp,layout()->active_app)!=0u || get(dp,layout()->active_state)!=18u) return 0;
++    fprintf(stderr,"[si-adapter] state 18 released: receiver gone and SI stop notification missing (device=%u)\n",(unsigned)id);
++    *stopped=1;
++    ((void (*)(void *,int))(uintptr_t)ch->handler_kick)(h,1);
++    return 1;
++}
++const struct si_native_ops si_native_operations={snapshot,upsert,remove_phone,activate,cancel,alive,child_state,release_cleanup};
+ 
+ int si_native_child_transport(void) {
+     const struct si_cave_header *h=hdr();
+@@ -233,10 +260,13 @@
+     ((void (*)(void *,int))(uintptr_t)ch->handler_kick)(h,1);
+     return 1;
+ }
++/* Handler of the last wireless cleanup; handlers live as long as SI. */
++static void *cleanup_handler;
+ int32_t si_native_cleanup(void *h, uint32_t error, uint32_t port_reset) {
+     const struct si_cave_header *ch=hdr();
+     (void)error; (void)port_reset; uint32_t id;
+     if (!ch || !wireless_handler(h,&id)) return 0;
++    cleanup_handler=h;
+     reset_jobs(h,2); event(h,18);
+     ((void (*)(void *,int))(uintptr_t)ch->handler_kick)(h,1);
+     return 1;
+diff -ru -x build -x __pycache__ a/test_si_controller.c b/test_si_controller.c
+--- a/wireless/si/test_si_controller.c
++++ b/wireless/si/test_si_controller.c
+@@ -12,7 +12,7 @@
+ static uint64_t g_fake_ms = 10000;
+ static uint64_t fake_clock(void) { return g_fake_ms; }
+ 
+-struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; int fail_next_wired_start; uint32_t next_id; };
++struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events, releases; int child_alive; int fail_next_wired_start; uint32_t next_id; };
+ static int snap(void *v,struct si_native_status *s) { *s=((struct mock *)v)->s; return 1; }
+ static int upsert(void *v,uint32_t *id,const char *key,const char *name) {
+     struct mock *m=v; assert(*key && *name); ++m->adds;
+@@ -35,7 +35,12 @@
+     (void)kind;(void)cookie;
+     struct mock *m=v;++m->child_events;m->s.state=(int32_t)state;return SI_OK;
+ }
+-static const struct si_native_ops ops={snap,upsert,remove_phone,start,stop,alive,child_state};
++static int release_cleanup(void *v) {
++    struct mock *m=v; ++m->releases;
++    if (m->s.app!=0 || m->s.state!=18) return 0;
++    m->s.app=-1; m->s.state=0; m->s.device=0; return 1;
++}
++static const struct si_native_ops ops={snap,upsert,remove_phone,start,stop,alive,child_state,release_cleanup};
+ static uint32_t serial;
+ static struct si_request request(unsigned op) {
+     struct si_request r; memset(&r,0,sizeof(r));
+@@ -338,7 +343,52 @@
+     q=request(SI_SNAPSHOT); assert(execute(&m,&q).child_pid==0);
+     puts("SI wireless drain: busy native never released, idle+live PID bounded at 10 s, timer per session PASS");
+ }
++/* A wireless cleanup stuck in state 18 after its receiver died is finished
++ * once, 3 s later; never while the receiver lives or for a wired session. */
++static void stalled_cleanup_released(void) {
++    struct mock m; init(&m);
++    struct si_request add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).device_id==100);
++    struct si_request activate=request(SI_ACTIVATE);
++    assert(execute(&m,&activate).result==SI_OK);
++    uint32_t session,link; assert(si_control_child(&session,&link));
++    si_control_child_started(session,1234); m.child_alive=1;
++    m.s.app=0; m.s.state=18; m.s.device=100;
++    for (unsigned i=0;i<6;++i) { si_control_tick(&m); g_fake_ms+=1000; }
++    assert(m.releases==0); /* receiver still stopping */
++    m.child_alive=0; si_control_tick(&m); assert(m.releases==0);
++    g_fake_ms+=2000; si_control_tick(&m); assert(m.releases==0);
++    g_fake_ms+=1000; si_control_tick(&m); assert(m.releases==1 && m.s.app==-1);
++    si_control_tick(&m); assert(m.releases==1); /* idle again: wireless free */
++    assert(!si_control_child(&session,&link));
++    /* Wired: state 18 on a USB device is SI's own business. */
++    m.s.app=0; m.s.state=18; m.s.device=1;
++    for (unsigned i=0;i<10;++i) { si_control_tick(&m); g_fake_ms+=1000; }
++    assert(m.releases==1);
++    puts("stalled wireless cleanup released once after 3 s PASS");
++}
++/* The HMI popup refusal stops automatic admission; a manual connect lifts it. */
++static void hmi_refusal_blocks_auto_activate(void) {
++    struct mock m; init(&m);
++    const char *path="/tmp/test_si_hmi_refusal";
++    setenv("CARPLAY_SI_HMI_REFUSAL_PATH",path,1);
++    struct si_request add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).device_id==100);
++    FILE *f=fopen(path,"w"); assert(f);
++    fputs("perm=0\naddress=bt:01:02:03:04:05:06\n",f); fclose(f);
++    struct si_request activate=request(SI_ACTIVATE);
++    assert(execute(&m,&activate).result==SI_DENIED && m.starts==0);
++    assert(access(path,F_OK)!=0); /* consumed */
++    /* Unknown address while nothing is connecting: ignored, nothing refused. */
++    init(&m); setenv("CARPLAY_SI_HMI_REFUSAL_PATH",path,1);
++    add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).device_id==100);
++    f=fopen(path,"w"); assert(f); fputs("perm=1\naddress=usb:other\n",f); fclose(f);
++    si_control_tick(&m); assert(access(path,F_OK)!=0);
++    activate=request(SI_ACTIVATE); assert(execute(&m,&activate).result==SI_OK && m.starts==1);
++    unsetenv("CARPLAY_SI_HMI_REFUSAL_PATH");
++    puts("HMI popup refusal blocks automatic activation PASS");
++}
+ int main(void) {
++    stalled_cleanup_released();
++    hmi_refusal_blocks_auto_activate();
+     hmi_discovery_settle();
+     child_state_lifetime();
+     wireless_hung_child_bound();

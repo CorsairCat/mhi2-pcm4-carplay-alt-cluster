@@ -5,11 +5,17 @@ import hashlib
 from pathlib import Path
 import struct
 from compare_audi_interfaces import file_offset
-EXPECTED='0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706'
+# Stock dio_manager inputs: US K5186_1 / MU1476, and CN P1502 / MU1502, which
+# differs from it only in the build date, host and changelist strings; ER
+# K5126_1 / MU1394 (same RPATH form; its output e9c9429b is the dio_manager the
+# EU wired v0.4.x cards ship).
+EXPECTED={'0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706',
+          '68d4ba4758b0b94cbd1a8ddee5374d64fe87fdd6cf00f44ccb52891ea78083e9',
+          '16ce48ead8d6d9f20fd725dd185348189759183881090fe575af3fc261d23eef'}
 DEPENDENCY=b'/mnt/app/root/pcm4-projection/libpcm4-carplay.so'
 
 def patch(source):
-    if hashlib.sha256(source).hexdigest()!=EXPECTED:
+    if hashlib.sha256(source).hexdigest() not in EXPECTED:
         raise ValueError('Unsupported original dio_manager hash')
     b=bytearray(source)
     start=struct.unpack_from('<I',b,28)[0]

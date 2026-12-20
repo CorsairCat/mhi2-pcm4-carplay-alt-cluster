@@ -1,0 +1,256 @@
+--- a/daemon/src/recovery.rs
++++ b/daemon/src/recovery.rs
+@@ -7,6 +7,14 @@
+ const LOST_LINK_MAX_ATTEMPTS: u8 = 3;
+ const LOST_LINK_BACKOFF_MS: [u64; 3] = [5_000, 10_000, 20_000];
+ const COLD_START_BACKOFF_MS: [u64; 3] = [2_000, 6_000, 14_000];
++/// After boot a known phone can refuse the car's RFCOMM open for minutes while
++/// iOS settles its own Bluetooth profiles (A15 000627: SDP answered, RF_OPEN
++/// never completed, the phone dialled in itself at 337 s). While the phone has
++/// not been reached at all, keep looking at a slow pace instead of going
++/// passive after 80 s. Never applies once a START was attempted, so a locked
++/// phone is not asked to take over the screen again.
++const BOOT_LATE_PROBES: u8 = 5;
++const BOOT_LATE_PROBE_MS: u64 = 60_000;
+ const UAP_ACTIVITY_COOLDOWN_MS: u64 = 15_000;
+ pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
+ /* Must exceed first-time Wi-Fi join + SRP-6a 3072-bit pair-setup/verify (~15-18 s
+@@ -187,6 +195,7 @@
+     session_streamed: bool,
+     watching: bool,
+     attempts: u8,
++    boot: bool,
+     due: u64,
+     starting_since: u64,
+     uap_cooldown_until: u64,
+@@ -211,6 +220,7 @@
+             session_streamed: false,
+             watching: false,
+             attempts: 0,
++            boot: false,
+             due: 0,
+             starting_since: 0,
+             uap_cooldown_until: 0,
+@@ -233,6 +243,7 @@
+         self.session_streamed = false;
+         self.watching = true;
+         self.attempts = 0;
++        self.boot = false;
+     }
+ 
+     pub fn update_peer_name(&mut self, key: &str, name: &str) {
+@@ -260,6 +271,7 @@
+         self.session_streamed = false;
+         self.watching = false;
+         self.attempts = 0;
++        self.boot = false;
+     }
+ 
+     pub fn cancel_probe(&mut self) {
+@@ -285,7 +297,16 @@
+         self.session_streamed = false;
+         self.watching = true;
+         self.attempts = 0;
++        self.boot = false;
+         self.due = now.saturating_add(COLD_START_BACKOFF_MS[0]);
++    }
++
++    /// Cold start at a power edge (daemon start, wake, standby exit): the
++    /// same first three probes, then the slow boot tier while the phone has
++    /// never answered.
++    pub fn arm_boot_peers(&mut self, peers: Vec<PeerIdentity>, now: u64) {
++        self.arm_cold_start_peers(peers, now);
++        self.boot = !self.peers.is_empty() && self.armed;
+     }
+ 
+     /// SI reported that a wired CarPlay session ended and its DIO child is
+@@ -320,6 +341,7 @@
+         self.session_streamed = false;
+         self.watching = true;
+         self.attempts = 0;
++        self.boot = false;
+         self.due = now;
+         true
+     }
+@@ -359,6 +381,7 @@
+         self.session_streamed = false;
+         self.watching = true;
+         self.attempts = 0;
++        self.boot = false;
+         self.due = now.saturating_add(LOST_LINK_BACKOFF_MS[0]);
+         true
+     }
+@@ -415,11 +438,34 @@
+         self.session_streamed = false;
+         self.watching = true;
+         self.attempts = 0;
++        self.boot = false;
+         self.due = now;
+         self.uap_cooldown_until = now.saturating_add(UAP_ACTIVITY_COOLDOWN_MS);
+         true
+     }
+ 
++    /// Probe budget: three, plus the slow boot tier while a phone known at
++    /// boot has never been reached.
++    fn probe_limit(&self) -> u8 {
++        if self.boot {
++            LOST_LINK_MAX_ATTEMPTS + BOOT_LATE_PROBES
++        } else {
++            LOST_LINK_MAX_ATTEMPTS
++        }
++    }
++
++    fn probe_backoff(&self, index: usize) -> u64 {
++        if self.boot && index >= COLD_START_BACKOFF_MS.len() {
++            return BOOT_LATE_PROBE_MS;
++        }
++        let schedule = if self.cold_start {
++            &COLD_START_BACKOFF_MS
++        } else {
++            &LOST_LINK_BACKOFF_MS
++        };
++        schedule[index.min(schedule.len() - 1)]
++    }
++
+     pub fn is_watching(&self) -> bool {
+         self.watching
+     }
+@@ -483,7 +529,7 @@
+     /// Probes launched since the last arm, and the bound.
+     #[cfg(any(test, target_os = "nto"))]
+     pub fn attempts(&self) -> (u8, u8) {
+-        (self.attempts, LOST_LINK_MAX_ATTEMPTS)
++        (self.attempts, self.probe_limit())
+     }
+ 
+     #[cfg(any(test, target_os = "nto"))]
+@@ -491,7 +537,7 @@
+         if !self.armed
+             || self.probing
+             || self.starting
+-            || self.attempts >= LOST_LINK_MAX_ATTEMPTS
++            || self.attempts >= self.probe_limit()
+             || now < self.due
+             || self.peers.is_empty()
+         {
+@@ -513,14 +559,8 @@
+         self.synthetic_generation = next;
+         self.probing = true;
+         self.attempts = self.attempts.saturating_add(1);
+-        let schedule = if self.cold_start {
+-            &COLD_START_BACKOFF_MS
+-        } else {
+-            &LOST_LINK_BACKOFF_MS
+-        };
+-        let next_idx = (self.attempts as usize).min(schedule.len() - 1);
+-        self.due = now.saturating_add(schedule[next_idx]);
+-        if self.attempts >= LOST_LINK_MAX_ATTEMPTS {
++        self.due = now.saturating_add(self.probe_backoff(self.attempts as usize));
++        if self.attempts >= self.probe_limit() {
+             self.armed = false;
+         }
+         Some((self.synthetic_generation, peers))
+@@ -558,6 +598,8 @@
+         };
+         self.probing = false;
+         self.starting = true;
++        // The phone answered: from here the ordinary 3-attempt budget rules.
++        self.boot = false;
+         self.active_peer = Some(chosen.clone());
+         self.starting_since = now;
+         self.armed = false;
+@@ -619,15 +661,9 @@
+         }
+         if denied {
+             self.clear();
+-        } else if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
++        } else if !self.peers.is_empty() && self.attempts < self.probe_limit() {
+             if now > 0 {
+-                let schedule = if self.cold_start {
+-                    &COLD_START_BACKOFF_MS
+-                } else {
+-                    &LOST_LINK_BACKOFF_MS
+-                };
+-                let next_idx = (self.attempts as usize).min(schedule.len() - 1);
+-                let after_finish = now.saturating_add(schedule[next_idx]);
++                let after_finish = now.saturating_add(self.probe_backoff(self.attempts as usize));
+                 if after_finish > self.due {
+                     self.due = after_finish;
+                 }
+@@ -1845,6 +1881,47 @@
+     }
+ 
+     #[test]
++    fn unreachable_boot_peer_keeps_slow_bounded_probes() {
++        let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
++        let mut ll = LostLinkRecovery::default();
++        ll.arm_boot_peers(vec![peer.clone()], 0);
++        let mut now = 2_000u64;
++        let mut fired = Vec::new();
++        while let Some(at) = (now..now + 200_000).step_by(1_000).find(|t| {
++            let mut probe = ll.clone();
++            probe.probe_due_peers(*t).is_some()
++        }) {
++            let (gen_id, _) = ll.probe_due_peers(at).unwrap();
++            fired.push(at);
++            ll.probe_failed_at(gen_id, false, at + 15_000);
++            now = at + 15_000;
++            assert!(fired.len() <= 8, "boot probes must stay bounded");
++        }
++        assert_eq!(fired.len(), 8);
++        assert_eq!(ll.attempts(), (8, 8));
++        // The late tier is a slow pace: one probe a minute after each failure.
++        for pair in fired[3..].windows(2) {
++            assert_eq!(pair[1] - pair[0], 75_000);
++        }
++        assert!(ll.probe_due_peers(u64::MAX).is_none());
++        assert!(ll.is_watching());
++
++        // Once the phone answers, a START that never streams keeps the old
++        // three-attempt budget: the late tier never re-offers the screen.
++        let mut ll = LostLinkRecovery::default();
++        ll.arm_boot_peers(vec![peer.clone()], 0);
++        let (gen_id, _) = ll.probe_due_peers(2_000).unwrap();
++        assert!(ll.probe_reachable_peer(gen_id, None, 2_000).is_some());
++        assert_eq!(ll.attempts(), (1, 3));
++
++        // Wired release and other cold starts keep the three-attempt budget.
++        let mut ll = LostLinkRecovery::default();
++        assert!(ll.arm_wired_release(peer, 0));
++        let _ = ll.probe_due_peers(2_000).unwrap();
++        assert_eq!(ll.attempts(), (1, 3));
++    }
++
++    #[test]
+     fn synthetic_waiting_timeout_exhausts_after_three_attempts_without_streaming() {
+         let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+         let mut ll = LostLinkRecovery::default();
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -1377,7 +1377,7 @@
+     {
+         let peers = recovery::read_eligible_peers(policy_path);
+         if !peers.is_empty() {
+-            lost_link.arm_cold_start_peers(peers, now_ms);
++            lost_link.arm_boot_peers(peers, now_ms);
+         }
+     }
+ }
+@@ -1727,7 +1727,7 @@
+     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
+     let cold_peers = recovery::read_eligible_peers(&policy_path);
+     if !cold_peers.is_empty() {
+-        lost_link.arm_cold_start_peers(cold_peers, time_ms());
++        lost_link.arm_boot_peers(cold_peers, time_ms());
+     }
+     // A release, manual tap, or in-flight START result/phase from a prior graft
+     // socket is history; advance the session epoch so even a slow in-flight
+@@ -2036,7 +2036,7 @@
+                         if !from_standby {
+                             bss_gate.note_rearm();
+                         }
+-                        lost_link.arm_cold_start_peers(peers, now_ms);
++                        lost_link.arm_boot_peers(peers, now_ms);
+                     }
+                 }
+                 false

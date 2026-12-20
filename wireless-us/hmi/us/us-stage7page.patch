@@ -1,0 +1,27 @@
+--- a/Stage7Page.java
++++ b/Stage7Page.java
+@@ -126,9 +126,7 @@
+         if(!"test\n".equals(mode) && !"add\n".equals(mode))return original;
+         if(!(original instanceof ScreenWidget)) {health("ERROR unsupported screen type");return original;}
+         ScreenWidget root=(ScreenWidget)original;
+-        java.lang.reflect.Field initialized=Widget.class.getDeclaredField("inited");
+-        initialized.setAccessible(true);
+-        if(initialized.getBoolean(root) || find(root,MARKER)!=null)return original;
++        if(root.isInited() || find(root,MARKER)!=null)return original;
+         Widget candidate=find(root,"listMenu");
+         if(!(candidate instanceof ListMenu) || candidate.getParent()==null){health("ERROR stock list absent");return original;}
+         ListMenu stock=(ListMenu)candidate;
+@@ -711,10 +709,9 @@
+          * BOX / SPANS (the visible shape of the stock highlight overlay $102:
+          * the tach housing covers its left side); every preview PNG has the
+          * size of its mask box and alpha 0 outside the mask. */
+-        /** The type whose dial mask type 14 (Cayman GT4) uses: CN K0816 shows the
+-         * Cayman overlay (1100177, type 0); US/ER/P1502 show 1100311, the
+-         * shape of 1100375 (type 17). */
+-        static final int GT4_AS=0;
++        /** The type whose dial mask type 14 (Cayman GT4) uses: US/ER/P1502 show
++         * 1100311, the shape of 1100375 (type 17). */
++        static final int GT4_AS=17;
+         static int mask(int type){return Stage7PageArt.TYPE_MASK[type==14?GT4_AS:type];}
+         final Widget car;final Image picture;final Image[] fade;final Image[][] dial;final int types;
+         boolean shown,carVisible;int type=-1;

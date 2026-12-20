@@ -65,6 +65,7 @@ public final class Stage7PageTest {
     }
     static void localizedEntry(final java.util.Locale locale,String title,String override,String saved)throws Throwable {
         Widget.framework=new de.audi.atip.base.IFrameworkAccess(){
+            public de.audi.atip.start.ILastmodeHandler getLastmodeHandler(){return null;}
             public de.audi.atip.i18n.ILanguageManager getLanguageMgr() {
                 return new de.audi.atip.i18n.ILanguageManager(){
                     public de.audi.atip.i18n.Language getCurrentLanguage(String component){

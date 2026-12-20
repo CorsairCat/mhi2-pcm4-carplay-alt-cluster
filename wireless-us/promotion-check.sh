@@ -39,14 +39,29 @@ read_rules() {
     while [ "$second" -lt "$limit" ] && kill -0 "$reader" 2>/dev/null; do
         sleep 1
         second=$((second + 1))
+        # Shows in Install status that the script is alive while pfctl waits.
+        [ "$mode" = monitor ] || ! kill -0 "$reader" 2>/dev/null ||
+            echo "Still waiting for pfctl ($name, ${second} s)."
     done
     if kill -0 "$reader" 2>/dev/null; then
         echo "PF $name readback timed out after $limit seconds." >&2
+        # Thread states only (no arguments): who pfctl is blocked on.
+        [ "$mode" = monitor ] || pidin -P pfctl 2>&1 | sed -n '1,8p' >&2 || :
         timed_out=1
-        if kill -KILL "$reader" 2>/dev/null; then
+        kill -KILL "$reader" 2>/dev/null || :
+        # A pfctl blocked inside a /dev/pf ioctl may not die at once; a plain
+        # wait would then hang Install for good. Wait at most 3 s, else leave it.
+        gone=0
+        while [ "$gone" -lt 3 ] && kill -0 "$reader" 2>/dev/null; do
+            sleep 1
+            gone=$((gone + 1))
+        done
+        if kill -0 "$reader" 2>/dev/null; then
+            echo "PF $name reader did not exit after KILL; left behind." >&2
+        else
             wait "$reader" 2>/dev/null || :
-            reader=
         fi
+        reader=
         return 124
     fi
     result=0

@@ -1,0 +1,79 @@
+--- a/native/pcm4_airplay_hook.c
++++ b/native/pcm4_airplay_hook.c
+@@ -548,7 +548,7 @@
+ }
+ static Status security_hook(void *session,const unsigned char *key,const unsigned char *iv)
+ {
+-    Status result=stock_security(session,key,iv);
++    Status result=stock_security(session,key,iv);void *retired=NULL;
+     pcm4_trace("security-result",result,key!=NULL);
+     if(!enabled || paired_mode)return result;
+     pthread_mutex_lock(&life);
+@@ -556,9 +556,12 @@
+     stop_receiver();
+     wipe(master,sizeof(master));key_valid=0;
+     if(key_session!=session)session_started=0;
+-    if(key_session){cf.release(key_session);key_session=NULL;}
++    retired=key_session;key_session=NULL;
+     if(!result && key){key_session=(void *)cf.retain(session);memcpy(master,key,16);key_valid=1;}
+-    pthread_mutex_unlock(&life);return result;
++    pthread_mutex_unlock(&life);
++    /* Session references are never dropped under life: a last release runs
++     * stock's finalizer, which re-enters TearDown (and so teardown_hook). */
++    if(retired)cf.release(retired);return result;
+ }
+ static void command_completion(Status status,CF response,void *opaque)
+ {(void)response;pcm4_command_complete((uintptr_t)opaque,status);}
+@@ -612,7 +615,7 @@
+ static Status setup_hook(void *session,CF request,CF *out)
+ {
+     CF base=NULL,descriptor=NULL,old;Mutable result=NULL,a=NULL,desc=NULL;Status error;
+-    int count,okay,port=-1,show=0;uint64_t id;void *paired=NULL;
++    int count,okay,port=-1,show=0;uint64_t id;void *paired=NULL,*retired=NULL;
+     error=stock_setup(session,request,&base);
+     pcm4_trace("setup-stock-result",error,base!=NULL);
+     if(error || !enabled || projection_disabled() || !cluster_session_enabled(session))goto done;
+@@ -621,11 +624,12 @@
+          * its first successful SETUP so START can mark it and request showUI. */
+         pthread_mutex_lock(&life);
+         if(key_session!=session) {
+-            if(key_session){pcm4_command_cancel(key_session);stop_receiver();cf.release(key_session);}
++            if(key_session){pcm4_command_cancel(key_session);stop_receiver();retired=key_session;}
+             key_session=(void *)cf.retain(session);session_started=0;
+             pcm4_trace("paired-session-adopted",0,0);
+         }
+         pthread_mutex_unlock(&life);
++        if(retired){cf.release(retired);retired=NULL;}
+     }
+     /* Audi ordering: advertise root capabilities on the initial successful
+      * SETUP too, before waiting for the phone to select auxiliary stream111.
+@@ -674,7 +678,7 @@
+ static void teardown_hook(void *session,CF request,Status reason,Boolean *done)
+ {
+     CF requested_streams=NULL,type_key=NULL;Index i,n=0;int full,aux=0,main_stream=0;
+-    int64_t types[32];
++    int64_t types[32];void *retired=NULL;
+     /* Read once: an allocation failure must not turn an array into NULL at a
+      * later count(), or turn a missing lookup into a false full-session end. */
+     if(!enabled)goto stock;
+@@ -697,7 +701,7 @@
+     if(enabled){pthread_mutex_lock(&life);
+         if(session==key_session && (full || aux!=0)){
+             pcm4_command_release(session);
+-            stop_receiver();if(full){wipe(master,16);key_valid=0;session_started=0;cf.release(key_session);key_session=NULL;}
++            stop_receiver();if(full){wipe(master,16);key_valid=0;session_started=0;retired=key_session;key_session=NULL;}
+         }pthread_mutex_unlock(&life);}
+     if(main_stream && !full && !aux)pcm4_trace("teardown-main-preserve-111",0,0);
+     if(enabled && aux>0) {
+@@ -712,6 +716,11 @@
+     }
+ stock:
+     stock_teardown(session,request,reason,done);
++    /* Our reference may be the last one (the server can drop its own first).
++     * Releasing it before stock returned would finalize the session inside
++     * this teardown: stock's finalizer tears down again and frees the
++     * AirTunes clock, then stock's own teardown frees it a second time. */
++    if(retired)cf.release(retired);
+ }
+ /* Audi tries RTLD_NEXT before the global namespace. A dependency-scoped
+  * candidate additionally keeps same-name wrappers outside libairplay from

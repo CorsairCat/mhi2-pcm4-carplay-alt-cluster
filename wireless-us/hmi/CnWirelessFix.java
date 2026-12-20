@@ -3,6 +3,8 @@ package local.pcm4;
 import de.audi.app.terminalmode.device.TMDevice;
 import de.audi.app.terminalmode.device.TMDeviceControl;
 import de.audi.atip.utils.statemachine.StateMachine;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.Hashtable;
 import org.dsi.ifc.smartphoneintegration.Device;
 
@@ -23,8 +25,15 @@ import org.dsi.ifc.smartphoneintegration.Device;
  *    device enters ReadyForConnect, while SI still reports it live;
  *  - STARTED while in ReadyForConnect is preceded by a replayed CONNECTED;
  *  - ReadyForConnect.activate resumes a live SI session instead of Connecting;
- *  - the stock new-device popup is not shown for a wireless CarPlay phone;
- *  - AutomaticDeviceActivator does not deactivate a wireless CarPlay phone.
+ *  - the stock new-device popup is shown as for USB (only while the phone's
+ *    accept state is INITIAL); a Native, Decline or close answer is handed
+ *    to SI as a refusal so the car stops re-admitting the phone;
+ *  - AutomaticDeviceActivator does not deactivate a wireless CarPlay phone;
+ *  - 0.6.12: while the stock popup or its disclaimer waits for the user,
+ *    CONNECTED/STARTED stay held in ReadyForConnect and are replayed when
+ *    Accept (or Smartphone with an earlier accepted disclaimer) calls
+ *    activateDevice. Stock otherwise moves the phone to ACTIVATING, and
+ *    NewDeviceHMIHandler closes the disclaimer as "device removed".
  * Every entry point catches Throwable and falls back to stock behaviour.
  */
 public final class CnWirelessFix {
@@ -41,6 +50,10 @@ public final class CnWirelessFix {
     private static final Hashtable machines = new Hashtable();
     private static final Hashtable live = new Hashtable();
     private static final Hashtable pending = new Hashtable();
+    /** Addresses whose stock popup was left on screen and not yet answered (0.6.12). */
+    private static final Hashtable asking = new Hashtable();
+    /** A user who never answers (popup lost) gets the 0.6.11 behaviour after this. */
+    static final long ASK_HOLD_MS = 300000L;
 
     private CnWirelessFix() {
     }
@@ -49,6 +62,17 @@ public final class CnWirelessFix {
     public static void devices(Device[] devices) {
         try {
             if (devices == null) return;
+            // r6: the wireless CarPlay devices in SI's latest list (staleGone).
+            Hashtable now = new Hashtable();
+            for (int i = 0; i < devices.length; i++) {
+                Device device = devices[i];
+                if (device != null && device.deviceAddress != null && device.deviceAddress.length() > 0
+                        && device.connectionType == WLAN && (device.connectionMethod & CARPLAY_METHODS) != 0
+                        && now.size() < MAX_ADDRESSES) {
+                    now.put(device.deviceAddress, Boolean.TRUE);
+                }
+            }
+            listed = now;
             for (int i = 0; i < devices.length; i++) {
                 Device device = devices[i];
                 if (device != null && device.deviceAddress != null && device.deviceAddress.length() > 0
@@ -62,6 +86,13 @@ public final class CnWirelessFix {
         } catch (Throwable ignored) {
             // Without the map every hook keeps stock behaviour.
         }
+    }
+
+    /** Wireless CarPlay addresses in the most recent SI device list. */
+    private static volatile Hashtable listed = new Hashtable();
+
+    static boolean isListed(String address) {
+        return address != null && listed.containsKey(address);
     }
 
     static boolean isWirelessAddress(String address) {
@@ -111,9 +142,12 @@ public final class CnWirelessFix {
                 Integer value = new Integer(state);
                 live.put(control, value);
                 machines.put(control, machine);
+                session(control, true);
                 if (dropsConnected(current)) {
                     pending.put(control, value);
                     note("dsi-state " + state + " in " + current + " held for ReadyForConnect");
+                } else if (current.equals("ReadyForConnect") && awaitingUser(control)) {
+                    note("dsi-state " + state + " in ReadyForConnect held until the popup is answered");
                 } else if (state == DSI_STARTED && current.equals("ReadyForConnect")) {
                     note("dsi-state 2 in ReadyForConnect; replaying CONNECTED first");
                     machine.sendMessage(MSG_CONNECTED);
@@ -123,10 +157,98 @@ public final class CnWirelessFix {
             } else {
                 live.remove(control);
                 pending.remove(control);
+                session(control, false);
                 note("dsi-state " + state + " in " + current + "; SI session not live");
             }
         } catch (Throwable error) {
             note("observe failed " + error.getClass().getName());
+        }
+    }
+
+    /** r6: tell the Bluetooth probe which phone has a live wireless session (evidence only). */
+    static void session(TMDeviceControl control, boolean live) {
+        try {
+            String address = control.getTmDevice().getUniqueID().address;
+            CnBluetoothProbe.session(macKey(address), live);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** Entry of Busy.deviceNotDiscovered (Connecting, ActivatingSubsystem, Active and
+     * TearingDown inherit or defer to it). True: drop the message.
+     *
+     * After a drop SI reports the device list with the phone and, 30-50 ms later,
+     * without it. Auto-activation runs in that gap, so the "gone" message reaches
+     * Connecting, which defers it. It is replayed when the phone has reconnected
+     * and ActivatingSubsystem is entered; stock then tears the new session's HMI
+     * side down (CleaningUpAndDetaching, NotDiscovered) and the main display never
+     * switches to CarPlay although the session runs (log_A20r5). While SI reports
+     * the session CONNECTED or STARTED and its latest device list (log: 113.7 s,
+     * after the empty one at 109.8 s) still has the phone, the message is stale.
+     * A real loss empties the list first, so it is never dropped. */
+    public static boolean staleGone(TMDeviceControl control) {
+        try {
+            if (!isWireless(control) || live.get(control) == null) return false;
+            if (!isListed(control.getTmDevice().getUniqueID().address)) return false;
+            StateMachine machine = (StateMachine) machines.get(control);
+            note("stale device-gone dropped in " + (machine == null ? "?" : stateName(machine))
+                + " (SI session live, phone in the device list)");
+            return true;
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    /** True while the stock popup or disclaimer for this wireless phone is
+     * unanswered: accept state INITIAL (popup) or TM_SELECTED (disclaimer).
+     * Both Accept paths set DISCLAIMER_ACCEPTED before activateDevice, so
+     * the hold has already lifted when resumeLive replays the session. */
+    static boolean awaitingUser(TMDeviceControl control) {
+        try {
+            if (!isWireless(control)) return false;
+            TMDevice device = control.getTmDevice();
+            String address = device.getUniqueID().address;
+            Long since = (Long) asking.get(address);
+            if (since == null) return false;
+            TMDevice.UserAcceptState state = device.userAcceptState();
+            boolean open = state != null && (state.is(TMDevice.UserAcceptState.INITIAL)
+                || state.is(TMDevice.UserAcceptState.TM_SELECTED));
+            if (!open) {
+                asking.remove(address);
+                return false;
+            }
+            if (System.currentTimeMillis() - since.longValue() > ASK_HOLD_MS) {
+                asking.remove(address);
+                note("popup unanswered for " + (ASK_HOLD_MS / 1000) + " s; session no longer held");
+                return false;
+            }
+            return true;
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    static void answered(TMDeviceControl control, String how) {
+        try {
+            if (asking.remove(control.getTmDevice().getUniqueID().address) != null) {
+                note("popup answered (" + how + ", " + control.getTmDevice().userAcceptState() + ")");
+            }
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** Entry of ReadyForConnect.connectionStateConnected. True: drop it (stock
+     * would enter ActivatingSubsystem, set ACTIVATING and close the open
+     * popup or disclaimer); the live session is resumed on Accept. */
+    public static boolean holdConnected(TMDeviceControl control) {
+        try {
+            if (!awaitingUser(control)) return false;
+            note("connectionStateConnected held: popup or disclaimer still open");
+            return true;
+        } catch (Throwable error) {
+            return false;
         }
     }
 
@@ -140,6 +262,10 @@ public final class CnWirelessFix {
             StateMachine machine = (StateMachine) machines.get(control);
             if (now == null || machine == null) {
                 note("held dsi-state " + held + " expired before ReadyForConnect");
+                return;
+            }
+            if (awaitingUser(control)) {
+                note("ReadyForConnect: held dsi-state " + now + " kept until the popup is answered");
                 return;
             }
             note("ReadyForConnect: replaying CONNECTED" + (now.intValue() == DSI_STARTED ? " and STARTED" : ""));
@@ -161,6 +287,7 @@ public final class CnWirelessFix {
                 return false;
             }
             pending.remove(control);
+            answered(control, "activate");
             note("activate while SI session live; resuming without connectDevice");
             machine.sendMessage(MSG_CONNECTED);
             if (now.intValue() == DSI_STARTED) machine.sendMessage(MSG_STARTED);
@@ -185,11 +312,132 @@ public final class CnWirelessFix {
         }
     }
 
-    /** Entry of NewDeviceHMIHandler.readyForActivation. True: skip the stock popup. */
+    /** SI's phone policy (si_policy.c): last_used=, known= and denied= lines keyed "bt:AA:BB:..". */
+    static final File POLICY = new File("/mnt/persist/pcm4-wireless/wireless_policy.conf");
+
+    /** Entry of NewDeviceHMIHandler.readyForActivation. True skips the stock popup.
+     * A12-A16 always skipped it and A17 always showed it. The stock HMI never
+     * stores the answer for a wireless phone, so A17/A18 asked again on every
+     * boot. A20 skips it only for a phone SI has already connected (known or
+     * last used, not denied, automatic connection on); a new phone still gets
+     * the confirmation. */
     public static boolean skipPopup(TMDevice device) {
-        if (!isWireless(device)) return false;
-        note("new-device popup suppressed for wireless CarPlay");
-        return true;
+        try {
+            if (!isWireless(device)) return false;
+            String address = device.getUniqueID().address;
+            int known = knownPhone(address, readPolicy());
+            if (known == KNOWN) {
+                asking.remove(address);
+                note("new-device popup skipped: phone already connected wirelessly before");
+                return true;
+            }
+            asking.put(address, new Long(System.currentTimeMillis()));
+            note("new-device popup left to stock for wireless CarPlay (" + KNOWN_TEXT[known] + "), state "
+                + device.userAcceptState());
+        } catch (Throwable ignored) {
+            // Any doubt keeps the stock popup.
+        }
+        return false;
+    }
+
+    static final int UNKNOWN = 0, KNOWN = 1, DENIED = 2, NO_AUTO = 3, NO_POLICY = 4;
+    static final String[] KNOWN_TEXT = { "new phone", "known", "denied", "automatic connection off", "no policy" };
+
+    static String readPolicy() {
+        try {
+            if (!POLICY.isFile() || POLICY.length() > 16384) return null;
+            java.io.FileInputStream in = new java.io.FileInputStream(POLICY);
+            try {
+                byte[] data = new byte[(int)POLICY.length()];
+                int n = 0;
+                while (n < data.length) {
+                    int r = in.read(data, n, data.length - n);
+                    if (r < 0) break;
+                    n += r;
+                }
+                return new String(data, 0, n, "US-ASCII");
+            } finally {
+                in.close();
+            }
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    /** "bt:aa-bb..", "AA:BB.." -> "AABBCCDDEEFF"; null unless 12 hex digits. */
+    static String macKey(String value) {
+        if (value == null) return null;
+        String v = value.trim();
+        int colon = v.indexOf(':');
+        if (colon > 0 && colon < 6 && v.length() - colon - 1 == 17) v = v.substring(colon + 1);
+        StringBuffer b = new StringBuffer(12);
+        for (int i = 0; i < v.length(); i++) {
+            char c = Character.toUpperCase(v.charAt(i));
+            if ("0123456789ABCDEF".indexOf(c) >= 0) b.append(c);
+            else if (c != ':' && c != '-') return null;
+        }
+        return b.length() == 12 ? b.toString() : null;
+    }
+
+    static int knownPhone(String address, String policy) {
+        if (policy == null) return NO_POLICY;
+        String key = macKey(address);
+        if (key == null) return UNKNOWN;
+        boolean known = false, denied = false, auto = true, wireless = true;
+        int start = 0;
+        while (start < policy.length()) {
+            int end = policy.indexOf('\n', start);
+            if (end < 0) end = policy.length();
+            String line = policy.substring(start, end).trim();
+            start = end + 1;
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String name = line.substring(0, eq), value = line.substring(eq + 1).trim();
+            if (name.equals("auto")) auto = !value.equals("0");
+            else if (name.equals("wireless")) wireless = !value.equals("0");
+            else if (key.equals(macKey(value))) {
+                if (name.equals("denied")) denied = true;
+                else if (name.equals("known") || name.equals("last_used")) known = true;
+            }
+        }
+        if (denied) return DENIED;
+        if (!known) return UNKNOWN;
+        return auto && wireless ? KNOWN : NO_AUTO;
+    }
+
+    /** Read by SI's controller (consume_hmi_refusal in si_controller.c). */
+    static final String REFUSAL = "/tmp/pcm4-wireless-refusal";
+
+    /** The popup's Native, Decline and close answers set NATIVE_SELECTED or
+     * NATIVE right before deactivateDevice(). */
+    static boolean refused(TMDevice device) {
+        TMDevice.UserAcceptState state = device.userAcceptState();
+        return state != null && (state.is(TMDevice.UserAcceptState.NATIVE_SELECTED)
+            || state.is(TMDevice.UserAcceptState.NATIVE));
+    }
+
+    static String refusalText(String address, boolean store) {
+        return "perm=" + (store ? "1" : "0") + "\naddress=" + (address == null ? "" : address) + "\n";
+    }
+
+    static void refuse(TMDevice device) {
+        try {
+            boolean store = device.isStoreUserAcceptState();
+            String address = device.getUniqueID() == null ? null : device.getUniqueID().address;
+            File temporary = new File(REFUSAL + ".tmp");
+            FileOutputStream out = new FileOutputStream(temporary);
+            try {
+                out.write(refusalText(address, store).getBytes("US-ASCII"));
+            } finally {
+                out.close();
+            }
+            File target = new File(REFUSAL);
+            target.delete();
+            if (!temporary.renameTo(target)) temporary.delete();
+            note("popup refusal handed to SI (" + (store ? "saved" : "this trip") + ")");
+        } catch (Throwable error) {
+            note("popup refusal not handed to SI " + error.getClass().getName());
+        }
     }
 
     /** Replaces deactivateDevice() in AutomaticDeviceActivator's readyForActivation handlers. */
@@ -205,6 +453,8 @@ public final class CnWirelessFix {
     public static void deactivating(TMDeviceControl control) {
         try {
             if (!isWireless(control)) return;
+            answered(control, "deactivate");
+            if (refused(control.getTmDevice())) refuse(control.getTmDevice());
             String caller = "";
             try {
                 StackTraceElement[] stack = new Throwable().getStackTrace();

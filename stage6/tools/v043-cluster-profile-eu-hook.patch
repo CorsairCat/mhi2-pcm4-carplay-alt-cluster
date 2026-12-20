@@ -1,0 +1,109 @@
+--- regions/eu/orig_hook.c	2026-12-19 09:35:58
++++ eu/native/pcm4_airplay_hook.c	2026-12-19 11:04:22
+@@ -31,6 +31,7 @@
+ #ifdef PCM4_STAGE6_DB
+ #include "../stage6/native/pcm4_db_snapshot.h"
+ #include "../stage6/native/pcm4_safe_area.h"
++#include "pcm4_cluster_display.h"
+ #endif
+ 
+ typedef const void *CF;
+@@ -151,6 +152,21 @@
+ static int db_session_enabled;
+ static int db_session_knob;
+ static struct pcm4_safe_geometry db_geometry;
++/* Cluster profile (standard | cayenne); latched with the geometry. */
++static struct pcm4_cluster_profile db_cluster;
++static int cluster_invalid_logged;
++static struct pcm4_cluster_profile cluster_profile_load(void)
++{
++    struct pcm4_cluster_profile c=pcm4_cluster_load();
++    if(c.source==2 && !cluster_invalid_logged){cluster_invalid_logged=1;pcm4_trace("cluster-profile-invalid-standard",0,0);}
++    return c;
++}
++static struct pcm4_cluster_profile cluster_profile(void *session)
++{
++    struct pcm4_cluster_profile c;pthread_mutex_lock(&life);
++    c=session && db_session==session?db_cluster:cluster_profile_load();
++    pthread_mutex_unlock(&life);return c;
++}
+ static int cluster_session_enabled(void *session)
+ {
+     unsigned profile;int selected;
+@@ -161,7 +177,7 @@
+             if(db_session)cf.release(db_session);
+             db_session=(void *)cf.retain(session);db_session_enabled=selected;
+             db_session_knob=configured_value("cluster-knob")==1;
+-            db_geometry=pcm4_safe_load();
++            db_geometry=pcm4_safe_load();db_cluster=cluster_profile_load();
+         }
+     } else selected=db_session_enabled;
+     pthread_mutex_unlock(&life);return selected;
+@@ -290,21 +306,24 @@
+     alt=str("viewAreas");if(!alt){cf.release(a);return -1;}cf.append(a,alt);cf.release(alt);
+     {int rc=put(d,"enabledFeatures",a);cf.release(a);return rc;}
+ }
+-static int safe_area(Mutable alt,void *session)
++static int safe_area(Mutable alt,void *session,int cayenne)
+ {
+     Mutable view=dict(),safe=dict(),areas=array();int rc=-1;
+-    unsigned x=safe_x,y=safe_y,w=safe_w,h=safe_h;
++    unsigned x=safe_x,y=safe_y,w=safe_w,h=safe_h,view_w=width,view_h=height;
+ #ifdef PCM4_STAGE6_DB
+     struct pcm4_safe_geometry g;
+     pthread_mutex_lock(&life);
+     g=session && db_session==session?db_geometry:pcm4_safe_load();
+     pthread_mutex_unlock(&life);
+     x=g.x;y=g.y;w=g.w;h=g.h;
++    /* Cayenne: the standard safe area scaled into the 240x256 dial ellipse. */
++    if(cayenne){view_w=PCM4_CAYENNE_WIDTH;view_h=PCM4_CAYENNE_HEIGHT;
++        x=PCM4_CAYENNE_SAFE_X;y=PCM4_CAYENNE_SAFE_Y;w=PCM4_CAYENNE_SAFE_W;h=PCM4_CAYENNE_SAFE_H;}
+ #else
+-    (void)session;
++    (void)session;(void)cayenne;
+ #endif
+     if(!view || !safe || !areas)goto done;
+-    if(put_int(view,"widthPixels",width)||put_int(view,"heightPixels",height)||
++    if(put_int(view,"widthPixels",view_w)||put_int(view,"heightPixels",view_h)||
+        put_int(view,"originXPixels",0)||put_int(view,"originYPixels",0)||
+        put_int(safe,"widthPixels",w)||put_int(safe,"heightPixels",h)||
+        put_int(safe,"originXPixels",x)||put_int(safe,"originYPixels",y)||
+@@ -319,17 +338,24 @@
+ {
+     CF base=stock_info(session,properties,mac,error),old;Mutable result=NULL,alt=NULL,displays=NULL;unsigned i;char url[192];
+     static const char *remove[]={"primaryInputDevice","edid","platformLayer","avcc","xOffset","yOffset","windowWidth","windowHeight","widthPhysical","heightPhysical"};
++    unsigned adv_w=width,adv_h=height,phys_w=physical_w,phys_h=physical_h;int cayenne=0;
+     if(!enabled || projection_disabled() || !base || (error && *error) || !cluster_session_enabled(session))return base;
+     pcm4_trace("info-entry",enabled,error?*error:0);
++#ifdef PCM4_STAGE6_DB
++    if(cluster_profile(session).profile==PCM4_CLUSTER_CAYENNE) {
++        /* Same physical window as standard (110x110 mm); only the raster changes. */
++        cayenne=1;adv_w=PCM4_CAYENNE_WIDTH;adv_h=PCM4_CAYENNE_HEIGHT;
++    }
++#endif
+     old=get(base,"displays");if(!is_type(old,cf.array_type) || cf.array_count(old)<1)return base;
+     result=clone_dictionary(base);alt=clone_dictionary(cf.at(old,0));displays=copy_array(old);
+     if(!result || !alt || !displays)goto failed;
+     for(i=0;i<sizeof(remove)/sizeof(remove[0]);i++){CF k=str(remove[i]);if(!k)goto failed;cf.remove(alt,k);cf.release(k);}
+     profile_url(configured_layout(),url,sizeof(url));
+     if(features(result)||put_int(alt,"type",111)||put_int(alt,"maxFPS",fps)||
+-       put_int(alt,"features",0)||put_int(alt,"widthPixels",width)||put_int(alt,"heightPixels",height)||
+-       put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session))goto failed;
+-    if(physical_w && (put_int(alt,"widthPhysical",physical_w)||put_int(alt,"heightPhysical",physical_h)))goto failed;
++       put_int(alt,"features",0)||put_int(alt,"widthPixels",adv_w)||put_int(alt,"heightPixels",adv_h)||
++       put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session,cayenne))goto failed;
++    if(physical_w && (put_int(alt,"widthPhysical",phys_w)||put_int(alt,"heightPhysical",phys_h)))goto failed;
+     {int input=cluster_input(result,alt,cluster_knob_enabled(session));
+      if(input<0)goto failed;
+      pcm4_trace("cluster-input-advertised",input?2:0,input);}
+@@ -344,8 +370,9 @@
+     {struct pcm4_safe_geometry g;pthread_mutex_lock(&life);
+      g=session && db_session==session?db_geometry:pcm4_safe_load();
+      pthread_mutex_unlock(&life);pcm4_safe_report(&g);}
++    {struct pcm4_cluster_profile c=cluster_profile(session);pcm4_cluster_report(&c);}
+ #endif
+-    pcm4_trace("info-advertised",width,height);
++    pcm4_trace("info-advertised",adv_w,adv_h);
+     cf.release(alt);cf.release(displays);cf.release(base);return result;
+ failed:
+     if(result)cf.release(result);if(alt)cf.release(alt);if(displays)cf.release(displays);return base;

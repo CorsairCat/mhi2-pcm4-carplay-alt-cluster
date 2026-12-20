@@ -10,6 +10,13 @@ public final class Stage6Settings implements Runnable {
     static final int NS=20547, PROFILE_KEY=1295253505, PROBE_KEY=1295253506;
     static final int MISSING=Integer.MIN_VALUE, TAG=0x50430000, PROBE_TAG=0x60340000;
     static final int OVERRIDE_ON=256;
+    /* 0.4.3 cluster profile: its own key, so the main profile format (and a
+     * downgrade to 0.4.2, which never reads this key) is unchanged. Value
+     * CLUSTER_TAG|0 standard, CLUSTER_TAG|1 cayenne. Published for the hook
+     * and renderer as CLUSTER_FILE in the exact form they parse. */
+    static final int CLUSTER_KEY=1295253507, CLUSTER_TAG=0x434C0000;
+    static String CLUSTER_FILE="/tmp/pcm4-cluster-profile";
+    private static volatile int uiCluster=-1;
     public interface Flusher { void flush(); }
     static final String BASE="/mnt/app/root/pcm4-projection/";
     private static Stage6Settings running;
@@ -28,10 +35,15 @@ public final class Stage6Settings implements Runnable {
     private boolean uiBusy;
     public static int currentProfile(){return uiProfile;}
     public static String currentResult(){return uiResult;}
+    /** -1 unknown, 0 standard, 1 cayenne. */
+    public static int currentCluster(){return uiCluster;}
+    static boolean clusterAction(String action) {
+        return "cluster-profile-standard".equals(action) || "cluster-profile-cayenne".equals(action);
+    }
     /** Single bounded request, consumed by the existing DB worker, never UI I/O. */
     public static synchronized boolean selectFromUi(String action) {
         if(running==null || !running.engine.full || running.uiBusy || running.uiPending!=null)return false;
-        try {if(!"migrate".equals(action))change(0,action);}catch(IOException bad){return false;}
+        try {if(!"migrate".equals(action) && !clusterAction(action))change(0,action);}catch(IOException bad){return false;}
         running.uiPending=action;uiResult="Saving settings...";return true;
     }
     private final Engine engine;
@@ -87,7 +99,8 @@ public final class Stage6Settings implements Runnable {
                     try {
                         engine.command("migrate".equals(selection)?"migrate":"setting",selection);
                         uiResult="override-on".equals(selection)?"Saved ON - reconnect CarPlay to apply":
-                            "override-off".equals(selection)?"Saved OFF - reconnect CarPlay to apply":"Settings saved";
+                            "override-off".equals(selection)?"Saved OFF - reconnect CarPlay to apply":
+                            clusterAction(selection)?"Saved - reconnect CarPlay to apply":"Settings saved";
                     }
                     catch(Throwable failure){uiResult="ERROR "+failure.getClass().getName();}
                     finally {synchronized(Stage6Settings.class){uiBusy=false;}}
@@ -138,6 +151,7 @@ public final class Stage6Settings implements Runnable {
             }catch(Exception ignored){return 0;}
         }
         void boot() throws Exception {
+            try {loadCluster();}catch(Throwable ignored) { }
             int value=store.getInt(NS,PROFILE_KEY,MISSING);
             if(value==MISSING){
                 loaded=false;
@@ -175,6 +189,9 @@ public final class Stage6Settings implements Runnable {
                 if(current!=MISSING) {boot();return "OK existing-db profile="+profile;}
                 save(legacy());return "OK migrated profile="+profile;
             }
+            if("setting".equals(action) && clusterAction(arg)) {
+                saveCluster("cluster-profile-cayenne".equals(arg)?1:0);return "OK cluster-profile "+(cluster==1?"cayenne":"standard");
+            }
             if("setting".equals(action)) {
                 if(!loaded)throw new IOException("migrate first");
                 int next=change(profile,arg);save(next);return "OK setting profile="+profile;
@@ -197,6 +214,25 @@ public final class Stage6Settings implements Runnable {
             write(prefix+((next&1)==0?"settings-a":"settings-b"),"PCM4DB1\n"+next+"\n"+profile+"\n"+check+"\nEND1\n");
             sequence=next;
             uiProfile=profile;uiResult="Settings loaded";
+        }
+        private int cluster=-1;
+        /** Missing key: standard (nothing written). A foreign value: left as it
+         * is, standard published. Never throws into boot(). */
+        private void loadCluster() throws IOException {
+            int value=store.getInt(NS,CLUSTER_KEY,MISSING);
+            cluster=value!=MISSING && (value&~1)==CLUSTER_TAG?(value&1):0;
+            publishCluster();
+        }
+        private void saveCluster(int next) throws Exception {
+            int old=store.getInt(NS,CLUSTER_KEY,MISSING);
+            if(old!=MISSING && (old&~1)!=CLUSTER_TAG)throw new IOException("cluster key occupied");
+            store.setInt(NS,CLUSTER_KEY,CLUSTER_TAG|next);provider.flush();
+            if(store.getInt(NS,CLUSTER_KEY,MISSING)!=(CLUSTER_TAG|next))throw new IOException("cluster readback mismatch");
+            cluster=next;publishCluster();
+        }
+        private void publishCluster() throws IOException {
+            if(full)write(CLUSTER_FILE,"PCM4PROFILE1\ncluster_profile="+(cluster==1?"cayenne":"standard")+"\nEND1\n");
+            uiCluster=cluster;
         }
         private int legacy() {
             int p=OVERRIDE_ON;String s=legacyValue("cluster-view");

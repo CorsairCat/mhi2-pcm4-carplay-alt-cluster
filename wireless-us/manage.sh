@@ -35,7 +35,7 @@ cleanup() {
     rm -rf "$lock" || result=1
     exit "$result"
 }
-case $action in backup|test|install|reset|firewall-restore) ;; *) fail 'Unknown wireless action.' ;; esac
+case $action in backup|test|install|reset|firewall-restore|upgrade|upgrade-check|pause) ;; *) fail 'Unknown wireless action.' ;; esac
 [ -d "$run" ] && mkdir "$lock" || fail 'Another wireless action is running.'
 trap cleanup 0
 trap 'exit 1' 1 2 15
@@ -195,6 +195,56 @@ if [ "$action" = backup ]; then
     exit 0
 fi
 
+# An upgrade interrupted between its two renames left the installed build in
+# $root.old while the services were stock: put it back before anything else.
+if [ "$action" != backup ] && [ ! -e "$root" ] && [ ! -L "$root" ] &&
+    [ -d "$root.old" ] && [ ! -L "$root.old" ] && [ -f "$root.old/payload.sha256" ]; then
+    writable_app || fail 'Could not remount the application volume.'
+    mv "$root.old" "$root" || fail 'Could not recover the interrupted upgrade.'
+    sync
+    echo 'Recovered the wireless build of an interrupted upgrade.'
+fi
+
+# Reset and upgrade: no wireless boot after this one, and the running runtime
+# stops (runtime.sh watches resetting) before any installed file changes.
+stop_wireless() {
+    mkdir -p "$state"
+    : > "$state/resetting"
+    sync
+    elapsed=0
+    while [ -f "$ram/runtime.pid" ] && [ "$elapsed" -lt 12 ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+    [ ! -f "$ram/runtime.pid" ] || fail "The wireless runtime is stopping. Restart PCM and select $1 again."
+    if [ -f "$root/cn-firewall.sh" ] && [ -f "$ram/filter.wired" ]; then
+        sh "$root/cn-firewall.sh" close || fail "Restart PCM to reload the stock firewall, then select $1 again."
+    fi
+}
+
+# The r5 mm-ipod launcher link of this boot must not outlive its launcher (a
+# plug-in before the restart would find nothing to run).
+drop_mm_ipod_link() {
+    mm_ipod=$app/armle/usr/sbin/mm-ipod
+    if [ -x "$root/pcm4-mm-ipod" ] && "$root/pcm4-mm-ipod" --pcm4-same "$mm_ipod" "$root/pcm4-mm-ipod" 2>/dev/null; then
+        rm -f "$mm_ipod" 2>/dev/null || :
+        if "$root/pcm4-mm-ipod" --pcm4-same "$mm_ipod" "$root/pcm4-mm-ipod" 2>/dev/null; then
+            fail "Could not remove the wired turn-by-turn mm-ipod link. Restart PCM and select $1 again."
+        fi
+    fi
+}
+
+# Pause (carplay.sh): stop the installed wireless runtime for the rest of this
+# boot so the wired step may run; the next boot is wireless again.
+if [ "$action" = pause ]; then
+    [ -d "$root" ] && [ ! -L "$root" ] && [ -f "$state/enabled" ] || fail 'Wireless CarPlay is not installed.'
+    stop_wireless 'Install or upgrade'
+    rm -f "$state/resetting"
+    sync
+    echo 'Wireless stopped for the rest of this boot.'
+    exit 0
+fi
+
 if [ "$action" = reset ]; then
     [ ! -L "$root" ] && [ ! -L "$state" ] || fail 'Unexpected wireless storage path.'
     if [ ! -d "$root" ]; then
@@ -206,22 +256,15 @@ if [ "$action" = reset ]; then
     fi
     verify_saved_services && verify_services mixed || fail 'The recovery snapshot or installed files differ.'
     for service in $services; do
-        files_match "$card/dispatch/$service" "$root/dispatch/$service" || fail 'The installed service dispatcher differs.'
+        files_match "$card/dispatch/$service" "$root/dispatch/$service" && continue
+        # An older build (v0.6.1 one-press restore): its own record must hold.
+        [ -f "$root/payload.sha256" ] && verify_tree "$root" "$root/payload.sha256" ||
+            fail 'The installed service dispatcher differs.'
     done
     writable_app || fail 'Could not remount the application volume.'
     mkdir -p "$state"
-    : > "$state/resetting"
     rm -f "$state/enabled" "$state/trial.pending"
-    sync
-    elapsed=0
-    while [ -f "$ram/runtime.pid" ] && [ "$elapsed" -lt 12 ]; do
-        sleep 1
-        elapsed=$((elapsed + 1))
-    done
-    [ ! -f "$ram/runtime.pid" ] || fail 'The wireless runtime is stopping. Restart PCM and select Reset again.'
-    if [ -f "$root/cn-firewall.sh" ] && [ -f "$ram/filter.wired" ]; then
-        sh "$root/cn-firewall.sh" close || fail 'Restart PCM to reload the stock firewall, then select Reset again.'
-    fi
+    stop_wireless Reset
     for service in $services; do
         remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
         write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
@@ -230,7 +273,8 @@ if [ "$action" = reset ]; then
         saved_profiles restore || fail 'Could not restore the factory firewall.'
     fi
     sync
-    rm -rf "$root" "$state"
+    drop_mm_ipod_link Reset
+    rm -rf "$root" "$state" "$root.new" "$root.old"
     echo 'Wired boot files restored and verified. Restart PCM to finish the reset.'
     exit 0
 fi
@@ -238,6 +282,91 @@ fi
 echo 'Checking SD payload and firmware identity.'
 verify_tree "$card" && verify_factory || fail 'The SD payload or target firmware identity differs.'
 [ ! -L "$root" ] && [ ! -L "$state" ] || fail 'Unexpected wireless storage path.'
+
+# Upgrade (carplay.sh, v0.6.1): replace an installed wireless build with this
+# card's in one boot. Every installed file is checked against the installed
+# build's own record first; then wireless stops, the stock services go back,
+# the build is swapped, the new dispatchers go in. Pairing and the enabled
+# state stay. Until the last step the services are stock: wired CarPlay.
+saved_firewall_upgrade() {
+    verify_tree "$card" "$card/saved-pf.sha256" || return 1
+    sh "$card/saved-profiles.sh" "$1" "$card" "$2"
+}
+if [ "$action" = upgrade ] || [ "$action" = upgrade-check ]; then
+    [ -d "$root" ] && [ -f "$state/enabled" ] || fail 'Wireless CarPlay is not installed; there is nothing to upgrade.'
+    [ ! -L "$root.new" ] && [ ! -L "$root.old" ] || fail 'Unexpected staging directory.'
+    echo 'Checking the installed wireless build against its own record.'
+    [ -f "$root/payload.sha256" ] && verify_tree "$root" "$root/payload.sha256" ||
+        fail 'The installed wireless files differ from their record. Use Restore stock.'
+    verify_saved_services && verify_services mixed ||
+        fail 'The saved stock services or the installed services differ. Use Restore stock.'
+    if files_match "$card/payload.sha256" "$root/payload.sha256"; then
+        echo 'This wireless build is already installed.'
+        exit 0
+    fi
+    if [ -f "$root/saved-readback.sh" ]; then
+        [ -f "$card/saved-profiles.sh" ] && [ -f "$root/cn-firewall.rules" ] ||
+            fail 'The saved firewall cannot be carried to this build. Use Restore stock.'
+        saved_firewall_upgrade upgrade-check "$root/cn-firewall.rules" ||
+            fail 'The saved firewall differs from the installed build. Use Restore stock.'
+    fi
+    if [ "$action" = upgrade-check ]; then
+        echo 'The installed wireless build can be upgraded.'
+        exit 0
+    fi
+    writable_app || fail 'Could not remount the application volume.'
+    echo 'Staging the new wireless build next to the installed one.'
+    if [ -d "$root.new" ]; then rm -rf "$root.new"; fi
+    mkdir "$root.new" || fail 'Could not create the staging directory.'
+    scratch=$root.new
+    mkdir "$scratch/wired"
+    for service in $services; do
+        cp -p "$root/wired/$service" "$scratch/wired/$service" &&
+            files_match "$root/wired/$service" "$scratch/wired/$service" || fail "Could not copy the stock $service."
+    done
+    while read -r digest rel extra; do
+        case $rel in */*) mkdir -p "$scratch/${rel%/*}" ;; esac
+        cp "$card/$rel" "$scratch/$rel"
+        case $rel in *.awk|*.profile|*.rules) chmod 644 "$scratch/$rel" ;; *) chmod 755 "$scratch/$rel" ;; esac
+    done < "$card/payload.sha256"
+    cp "$card/payload.sha256" "$scratch/payload.sha256"
+    verify_tree "$scratch" || fail 'Staged copies failed verification. Nothing was changed.'
+    echo 'Stopping wireless for the rest of this boot.'
+    stop_wireless 'Install or upgrade'
+    echo 'Putting the stock services back.'
+    for service in $services; do
+        remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
+        write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
+    done
+    sync
+    drop_mm_ipod_link 'Install or upgrade'
+    if [ -f "$root/saved-readback.sh" ]; then
+        saved_firewall_upgrade upgrade "$root/cn-firewall.rules" ||
+            fail 'Could not update the saved firewall. Wired CarPlay works; select Install or upgrade again, or Restore stock.'
+    fi
+    echo 'Replacing the wireless build.'
+    if [ -d "$root.old" ]; then rm -rf "$root.old"; fi
+    mv "$root" "$root.old" || fail 'Could not move the installed build aside.'
+    if ! mv "$scratch" "$root"; then
+        mv "$root.old" "$root"
+        fail 'Could not move the new build in place. Wired CarPlay works; select Install or upgrade again.'
+    fi
+    scratch=
+    chmod 755 "$root"
+    sync
+    rm -rf "$root.old"
+    echo 'Installing the new boot dispatchers.'
+    for service in $services; do
+        remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
+        write_service "$root/dispatch/$service" "$apps/$service" || fail "Could not install the $service dispatcher. Wired CarPlay works; select Install or upgrade again."
+    done
+    sync
+    rm -f "$state/trial.pending" "$state/resetting"
+    sync
+    echo 'Wireless CarPlay upgraded; it stays enabled and paired. Restart PCM.'
+    exit 0
+fi
+
 if [ -d "$root" ]; then
     verify_tree "$root" && files_match "$card/payload.sha256" "$root/payload.sha256" || fail 'A different candidate is staged.'
     verify_services mixed || fail 'A service changed outside this installer.'

@@ -1,0 +1,88 @@
+--- pcm4-cn-a19/dbuild/daemon/src/lib.rs	2026-12-16 14:08:39.614839134 -0800
++++ pcm4-cn-a20r5/dbuild/daemon/src/lib.rs	2026-12-16 16:34:08.795547178 -0800
+@@ -1606,7 +1606,15 @@
+     *current_peer = peer;
+     bt_runtime.set_rfcomm_active(current_peer.as_ref().map(|p| p.key.as_str()));
+     pending_starts.clear();
+-    if !preserve_synthetic_receiver && !preserve_synthetic_probe {
++    // A20r5: our own RFCOMM handover disconnect (Wi-Fi iAPChannel authenticated, media
++    // live) must not reset the receiver. Only drop the RFCOMM identification.
++    let keep_live_wifi = link.generation().is_none()
++        && tunnel.is_authenticated()
++        && receiver.is_media_active();
++    if keep_live_wifi {
++        eprintln!("[wireless-recovery] RFCOMM gone with live Wi-Fi session; keeping receiver");
++        receiver.clear_rfcomm_identification()?;
++    } else if !preserve_synthetic_receiver && !preserve_synthetic_probe {
+         receiver.reset()?;
+         receiver.set_peer(current_peer.clone())?;
+         lost_link.cancel_probe();
+--- pcm4-cn-a19/dbuild/daemon/src/receiver_control.rs	2026-12-15 21:06:44.299900877 -0800
++++ pcm4-cn-a20r5/dbuild/daemon/src/receiver_control.rs	2026-12-16 16:36:00.297613807 -0800
+@@ -957,6 +957,14 @@
+                             let keep_tunnel = identification
+                                 .as_ref()
+                                 .is_some_and(|(g, _)| is_tunnel_generation(*g));
++                            /* A20r5: the same loss must not STOP the receiver either. The
++                             * bridge defers the first STOP while media is live, but lease.reset()
++                             * retried it for 2 s and one retry landed in the stream re-SETUP
++                             * window, where the hook's idle check passed (log_A20 session 1). */
++                            if keep_tunnel && worker_media_active.load(Ordering::Acquire) {
++                                eprintln!("[receiver-control] RFCOMM reset kept live Wi-Fi receiver (no STOP)");
++                                continue;
++                            }
+                             if !keep_tunnel {
+                                 if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                     break 'worker;
+@@ -2320,6 +2328,37 @@
+     }
+ 
+     #[test]
++    fn worker_reset_keeps_live_wifi_tunnel_receiver() {
++        use std::sync::atomic::{AtomicU32, Ordering};
++        use std::sync::Arc;
++        struct CountStops(Arc<AtomicU32>);
++        impl ReceiverControl for CountStops {
++            fn start(&mut self, _: u32) -> io::Result<()> { Ok(()) }
++            fn stop(&mut self, _: u32) -> io::Result<()> {
++                self.0.fetch_add(1, Ordering::AcqRel);
++                Ok(())
++            }
++            fn pairing_identity(&mut self, _: u32) -> io::Result<String> { Ok("id-123".into()) }
++            fn poll(&mut self) -> io::Result<ReceiverPhase> { Ok(ReceiverPhase::Streaming) }
++        }
++        let stops = Arc::new(AtomicU32::new(0));
++        let worker = ReceiverWorker::new(CountStops(stops.clone()));
++        worker.start(1).unwrap();
++        let deadline = std::time::Instant::now() + Duration::from_secs(2);
++        while worker.try_result().unwrap().is_none() {
++            assert!(std::time::Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        assert!(worker.is_media_active());
++        worker.identification(TUNNEL_GEN_BASE + 1, vec![0x40, 0x40, 0, 6, 0x1D, 0x00]).unwrap();
++        // RFCOMM handover loss while the Wi-Fi tunnel session streams (log_A20 session 1).
++        worker.reset().unwrap();
++        std::thread::sleep(Duration::from_millis(300));
++        assert_eq!(stops.load(Ordering::Acquire), 0, "RFCOMM reset must not STOP a live Wi-Fi receiver");
++        assert!(worker.is_media_active());
++    }
++
++    #[test]
+     fn worker_reset_synthesizes_ended_when_stop_already_cleared_binding() {
+         use std::sync::atomic::{AtomicBool, Ordering};
+         struct ClearedOnStop {
+--- pcm4-cn-a20/hook/hook/wireless/wireless_hook.c	2026-12-12 16:39:23.164695668 -0800
++++ pcm4-cn-a20r5/hook/hook/wireless/wireless_hook.c	2026-12-16 16:34:37.548079298 -0800
+@@ -151,7 +151,10 @@
+     }
+     if(op->operation==1)for(i=0;i<CONNECTIONS;++i) {
+         void *context=connections[i].http?cp210_ptr(connections[i].http,8):NULL;
+-        if(context && cp210_ptr(context,244)) {
++        /* A20r5: an authenticated control connection is not idle even while its
++         * session pointer is briefly NULL (stream re-SETUP, log_A20 session 1). */
++        if((context && cp210_ptr(context,244)) ||
++           (connections[i].http && cp_pair_is_encrypted(connections[i].pair))) {
+             op->result=1;pthread_mutex_unlock(&lock);return;
+         }
+     }

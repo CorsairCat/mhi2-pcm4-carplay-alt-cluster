@@ -336,7 +336,7 @@ The request wrapper resolves to `DSIMapViewerControl.viewSetScreenViewport(Rect)
 
 There is a further distinction: inherited `AbstractLayoutProvider.getMapWidth/getMapHeight` consult model columns 27/26 and fall back to screen width/height when the model does not supply a usable value. Therefore **the maximum screen is 448×448 in this provider, while the active map rectangle may still be model-driven**. The fixed visible area above does not resolve every model/cropping decision.
 
-A separate legacy `LayoutProviderPAGKombiCayenne` contains 240×257 dimensions and `Rect(32,17,186,211)`. No incoming class reference to that provider was found in the scanned Audi map classes. Its existence is not evidence for changing this Macan target to 240×257. Model names and shared firmware branches must not be substituted for traced selection.
+A separate legacy `LayoutProviderPAGKombiCayenne` contains 240×257 dimensions and `Rect(32,17,186,211)`. No incoming class reference to that provider was found in the scanned Audi map classes. Its existence is not evidence for changing this Macan target to 240×257. (Cluster profile, 2026-12: wired v0.4.3–v0.4.5 and wireless 0.6.9–0.6.10 used this rect as the Cayenne safe area; all four of its corners are outside the round dial. v0.4.6 and 0.6.11 use the standard safe area scaled, 56,25 128×206.) Model names and shared firmware branches must not be substituted for traced selection.
 
 Reproduction now defaults to **21 selected classes / 402 decoded method blocks**, with no class or instruction-decode errors. The original 30,941-entry directory validation remains unchanged:
 

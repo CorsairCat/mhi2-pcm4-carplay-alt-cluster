@@ -1,0 +1,149 @@
+--- a/native/pcm4_airplay_hook.c
++++ b/native/pcm4_airplay_hook.c
+@@ -69,6 +69,13 @@
+ static pthread_t worker;
+ static int worker_started, worker_live, stopping, listener=-1, client=-1, enabled, key_valid, session_started;
+ static void *key_session;
++/* Wireless (HomeKit-paired) owner: libcarplay_hook.so lends the stream-111
++ * ChaCha20-Poly1305 key through an opaque context; no legacy AES master. */
++static int paired_mode;
++static void *paired_ctx;
++static int (*bridge_claim)(void *,uint64_t,void **);
++static int (*bridge_open)(void *,const unsigned char *,unsigned char *,uint32_t *);
++static void (*bridge_release)(void *);
+ static unsigned char master[16];
+ static uint64_t generation;
+ static const char *uuid="5a924e64-639d-4ac3-bf30-50434d340060";
+@@ -459,7 +466,11 @@
+         health_phase="read-body";errno=0;if(transfer_progress(fd,body,size,0,source_tick,&watch)){reason=8;error=errno;break;}
+         health_packet=now_ms();
+         if(header[4]==0) {
+-            if(pcm4_crypto_decrypt(&cipher,body,size)){reason=10;pcm4_trace("decrypt-failed",0,0);break;}
++            if(paired_ctx) {
++                uint32_t plain=(uint32_t)size;int rc=bridge_open(paired_ctx,header,body,&plain);
++                if(rc){reason=10;pcm4_trace("decrypt-failed",1,rc);break;}
++                size=plain;
++            }else if(pcm4_crypto_decrypt(&cipher,body,size)){reason=10;pcm4_trace("decrypt-failed",0,0);break;}
+             (void)pcm4_video_submit(body,size);last_video=now_ms();health_video=last_video;
+             pcm4_video_snapshot(&snap);
+             if(snap.source_aus==1 || (snap.source_aus && snap.source_aus%100==0))pcm4_trace("source-video",snap.source_aus,snap.source_idrs);
+@@ -494,6 +505,7 @@
+     if(listener>=0){close(listener);listener=-1;}
+     pthread_mutex_unlock(&lock);
+     pcm4_video_end();pcm4_crypto_end(&cipher);
++    if(paired_ctx){bridge_release(paired_ctx);paired_ctx=NULL;}
+ }
+ #include "pcm4_ports.h"
+ /* Try only saved-policy candidates. Preserve the successful socket until SETUP
+@@ -517,11 +529,13 @@
+     }
+     errno=error;return -1;
+ }
+-static int start_receiver(uint64_t id)
++static int start_receiver(uint64_t id,void *paired)
+ {
+     int port,fd;
+-    stop_receiver();if(!key_valid || generation==INT64_MAX)return -1;
+-    if(pcm4_crypto_begin(&cipher,&crypto_api,master,id))return -1;
++    stop_receiver();
++    if(generation==INT64_MAX || (!paired && !key_valid)){if(paired)bridge_release(paired);return -1;}
++    if(paired)paired_ctx=paired;
++    else if(pcm4_crypto_begin(&cipher,&crypto_api,master,id))return -1;
+     fd=phone_listener(&port);
+     if(fd<0){pcm4_trace("phone-listener-failed",errno,0);goto failed;}
+     if(pcm4_video_begin(generation+1,pcm4_command_keyframe)){close(fd);goto failed;}
+@@ -529,13 +543,14 @@
+     if(pthread_create(&worker,NULL,receive_worker,NULL)){
+         pthread_mutex_lock(&lock);close(fd);listener=-1;worker_live=0;pthread_mutex_unlock(&lock);goto failed;}
+     worker_started=1;return port;
+-failed:pcm4_video_end();pcm4_crypto_end(&cipher);return -1;
++failed:pcm4_video_end();pcm4_crypto_end(&cipher);
++    if(paired_ctx){bridge_release(paired_ctx);paired_ctx=NULL;}return -1;
+ }
+ static Status security_hook(void *session,const unsigned char *key,const unsigned char *iv)
+ {
+     Status result=stock_security(session,key,iv);
+     pcm4_trace("security-result",result,key!=NULL);
+-    if(!enabled)return result;
++    if(!enabled || paired_mode)return result;
+     pthread_mutex_lock(&life);
+     if(key_session)pcm4_command_cancel(key_session);
+     stop_receiver();
+@@ -597,10 +612,21 @@
+ static Status setup_hook(void *session,CF request,CF *out)
+ {
+     CF base=NULL,descriptor=NULL,old;Mutable result=NULL,a=NULL,desc=NULL;Status error;
+-    int count,okay,port=-1,show=0;uint64_t id;
++    int count,okay,port=-1,show=0;uint64_t id;void *paired=NULL;
+     error=stock_setup(session,request,&base);
+     pcm4_trace("setup-stock-result",error,base!=NULL);
+     if(error || !enabled || projection_disabled() || !cluster_session_enabled(session))goto done;
++    if(paired_mode) {
++        /* A paired session never calls SetSecurityInfo with a key: adopt it on
++         * its first successful SETUP so START can mark it and request showUI. */
++        pthread_mutex_lock(&life);
++        if(key_session!=session) {
++            if(key_session){pcm4_command_cancel(key_session);stop_receiver();cf.release(key_session);}
++            key_session=(void *)cf.retain(session);session_started=0;
++            pcm4_trace("paired-session-adopted",0,0);
++        }
++        pthread_mutex_unlock(&life);
++    }
+     /* Audi ordering: advertise root capabilities on the initial successful
+      * SETUP too, before waiting for the phone to select auxiliary stream111.
+      * Clone so allocation failures leave the OEM response untouched. */
+@@ -610,16 +636,23 @@
+     count=find_stream(request,111,&descriptor);pcm4_trace("setup-stream111-count",count,0);if(count!=1)goto done;
+     id=(uint64_t)integer(descriptor,"streamConnectionID",&okay);if(!okay || !id)goto done;
+     pthread_mutex_lock(&life);
+-    if(!key_valid || key_session!=session){pcm4_trace("setup-key-session-unavailable",key_valid,key_session==session);goto unlock;}
++    if(paired_mode) {
++        int rc;
++        if(key_session!=session){pcm4_trace("setup-key-session-unavailable",2,0);goto unlock;}
++        rc=bridge_claim(session,id,&paired);
++        pcm4_trace("setup-paired-claim",rc,paired!=NULL);
++        if(rc || !paired){paired=NULL;goto unlock;}
++    }else if(!key_valid || key_session!=session){pcm4_trace("setup-key-session-unavailable",key_valid,key_session==session);goto unlock;}
+     result=clone_dictionary(base);desc=clone_dictionary(descriptor);
+     if(!result || !desc || get_checked(result,"streams",&old) ||
+        (old && !is_type(old,cf.array_type)))goto unlock;
+     a=copy_array(old);if(!a)goto unlock;
+-    port=start_receiver(id);if(port<0)goto unlock;
++    port=start_receiver(id,paired);paired=NULL;if(port<0)goto unlock;
+     if(put_int(desc,"dataPort",port)||put_int(desc,"streamID",111)){stop_receiver();port=-1;goto unlock;}
+     cf.append(a,desc);if(put(result,"streams",a)){stop_receiver();port=-1;goto unlock;}
+     show=session_started;if(show)cf.retain(session);
+ unlock:
++    if(paired){bridge_release(paired);paired=NULL;}
+     pthread_mutex_unlock(&life);
+     if(port>0){cf.release(base);base=result;result=NULL;pcm4_trace("setup-stream111-ready",port,session_started);}
+     if(show){request_projection(session);cf.release(session);}
+@@ -735,6 +768,19 @@
+         errno=0;n=strtoul(w,&end,10);if(errno || *end || !n || n>1000)return;physical_w=(unsigned)n;
+         errno=0;n=strtoul(h,&end,10);if(errno || *end || !n || n>1000)return;physical_h=(unsigned)n;}}
+ 
++    {const char *mode=getenv("CARPLAY_DIO_OWNER_MODE");
++     if(mode && !strcmp(mode,"wireless")) {
++        *(void **)(&bridge_claim)=dlsym(RTLD_DEFAULT,"cp_pcm4_alt_claim");
++        *(void **)(&bridge_open)=dlsym(RTLD_DEFAULT,"cp_pcm4_alt_open");
++        *(void **)(&bridge_release)=dlsym(RTLD_DEFAULT,"cp_pcm4_alt_release");
++        /* Without the bridge the wireless hook would also refuse our patched
++         * entries: leave libairplay untouched so wireless CarPlay still runs. */
++        if(!bridge_claim || !bridge_open || !bridge_release) {
++            pcm4_trace("wireless-bridge-missing",0,0);
++            fprintf(stderr,"PCM4: wireless owner without paired 111 bridge; no hooks installed.\n");return;
++        }
++        paired_mode=1;pcm4_trace("wireless-paired-mode",0,0);
++     }}
+     if(!airplay)airplay="/eso/lib/libairplay.so";
+     if(pcm4_identity_file(airplay,PCM4_CFG_AIRPLAY_HASH)) {
+         pcm4_trace("airplay-identity-failed",errno,0);return;
+@@ -779,7 +825,7 @@
+      commands.dispatch=dispatch_projection;
+      if(pcm4_command_start(&commands,1500))fprintf(stderr,"PCM4: command worker unavailable; no inline fallback.\n");}
+     enabled=1;pcm4_trace("hooks-initialized",7,0);
+-    fprintf(stderr,"PCM4: CN K0816 auxiliary hook initialized (output0/displayable60/context900); vehicle validation pending.\n");
++    fprintf(stderr,"PCM4: CN K0816 auxiliary hook initialized (output0/displayable60/context900)%s.\n",paired_mode?" for paired wireless":"");
+     if(!access("/mnt/app/root/pcm4-projection/autostart",F_OK)) {
+         int rc=pcm4_autostart_request();
+         pcm4_trace("autostart-request",rc,0);

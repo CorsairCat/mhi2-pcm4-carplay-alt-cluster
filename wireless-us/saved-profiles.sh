@@ -1,9 +1,13 @@
 #!/bin/sh
 # Invoked by manage.sh with its shared installer lock held.
+# upgrade-check / upgrade (carplay.sh, v0.6.1): like check / apply, but the
+# saved rules file may still be the installed build's own copy ($3, verified
+# by manage.sh); it is replaced with this card's rules.
 set -eu
 umask 077
 action=$1
 card=$2
+installed_rules=${3-}
 verify=$card/pcm4-verify
 . "$card/qnx-tools.sh"
 payload=$card/saved-pf
@@ -43,7 +47,7 @@ for profile in $profiles; do
     target=$etc/$profile
     [ -f "$target" ] && [ ! -L "$target" ] || fail "Missing regular file $profile."
     if files_match "$target" "$payload/stock/$profile"; then
-        [ "$action" != apply ] || changed=1
+        case $action in apply|upgrade) changed=1 ;; esac
     elif files_match "$target" "$payload/modified/$profile"; then
         [ "$action" != check-stock ] || fail "$profile is already modified. Reset before testing."
         [ "$action" != restore ] || changed=1
@@ -59,22 +63,31 @@ for profile in $profiles; do
 done
 if [ -e "$etc/$rules" ] || [ -L "$etc/$rules" ]; then
     [ "$action" != check-stock ] || fail 'A saved CarPlay firewall is present. Reset before testing.'
-    [ ! -L "$etc/$rules" ] && files_match "$etc/$rules" "$payload/$rules" ||
-        fail "$rules already exists with different contents."
+    [ ! -L "$etc/$rules" ] || fail "$rules is not a regular file."
+    if ! files_match "$etc/$rules" "$payload/$rules"; then
+        case $action in
+            upgrade|upgrade-check)
+                [ -n "$installed_rules" ] && files_match "$etc/$rules" "$installed_rules" ||
+                    fail "$rules differs from the installed build's rules."
+                [ "$action" != upgrade ] || changed=1
+                ;;
+            *) fail "$rules already exists with different contents." ;;
+        esac
+    fi
     [ "$action" != restore ] || changed=1
 else
-    [ "$action" != apply ] || changed=1
+    case $action in apply|upgrade) changed=1 ;; esac
 fi
 
 case "$action" in
-    check|check-stock) exit 0 ;;
+    check|check-stock|upgrade-check) exit 0 ;;
     restore)
         if [ "$changed" = 0 ]; then
             echo 'All four saved firewall profiles already match stock.'
             exit 0
         fi
         ;;
-    apply)
+    apply|upgrade)
         [ "$changed" = 1 ] || exit 0
         work=$prefix/ramdisk/var/run/.pcm4-saved-pf.$$
         mkdir "$work"
@@ -148,7 +161,7 @@ replace() {
     sync
 }
 
-if [ "$action" = apply ]; then
+if [ "$action" = apply ] || [ "$action" = upgrade ]; then
     replace "$payload/$rules" "$rules"
     for profile in $profiles; do replace "$payload/modified/$profile" "$profile"; done
     echo 'Saved firewall staged and verified. Restart PCM to load it.'

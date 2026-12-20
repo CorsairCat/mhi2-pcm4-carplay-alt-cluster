@@ -17,11 +17,15 @@ def exercise(card, firmware, stock, old_jar, work, menu_name):
         archive.extractall(sd)
         menu = archive.read("esd/Launcher-sda0.esd").split(f"screen {menu_name} main\r\n".encode(), 1)[1]
         for label in (
-            "Back up CarPlay recovery files", "Install Wired CarPlay + Alt Screen",
-            "Install Alt Screen without CAR page", "Restore Stock CarPlay Files",
-            "Test Wireless CarPlay", "Install Wireless CarPlay", "Reset to Working Wired CarPlay",
+            "Back up CarPlay recovery files", "Install or upgrade CarPlay (wired + wireless)",
+            "Install Alt Screen only (wired CarPlay)", "Restore stock", "Installed version and next step",
+            "Last action result", "Collect logs", "Restore factory firewall", "Verify SD1 writes",
         ):
             assert menu.count(f'label "{label}"'.encode()) == 1, label
+        # v0.6.1: only the project trees, the two READMEs and the GEM shell.
+        for name in archive.namelist():
+            assert name.startswith(("pcm4-tests/", "pcm4-wireless/", "pcm4-select/", "esd/scripts/pcm4-")) or \
+                name in ("README.md", "README-INSTALL.md", "SHA256SUMS", "esd/Launcher-sda0.esd"), name
     project = sd / "pcm4-tests"
     apps = unit / "mnt/app/eso/bin/apps"
     lsd = unit / "mnt/app/eso/hmi/lsd"
@@ -117,14 +121,147 @@ def exercise(card, firmware, stock, old_jar, work, menu_name):
     assert not jar.exists()
     assert all(target.read_bytes() == source.read_bytes() for target, source in originals.items())
     assert not (run / ".pcm4-wireless-install").exists()
-    print("PASS: stock, installed and staged backups, upgrade, interlock, wireless reset, and exact stock restore")
+    one_press(sd, unit, originals, jar, old_jar, environment)
+    print("PASS: stock, installed and staged backups, upgrade, interlock, wireless reset, and exact stock restore;"
+          " one-press install, confirm, upgrade, Alt Screen only and restore")
+
+
+def one_press(sd, unit, originals, jar, old_jar, environment):
+    """v0.6.1 carplay.sh: every GEM one-press path on the host model."""
+    card = sd / "pcm4-wireless"
+    carplay = card / "carplay.sh"
+    apps = unit / "mnt/app/eso/bin/apps"
+    root = unit / "mnt/app/root/pcm4-wireless"
+    state = unit / "mnt/persist/pcm4-wireless"
+    ram = unit / "ramdisk/var/run/pcm4-wireless"
+    record = unit / "mnt/persist/pcm4-carplay/installed"
+    etc = unit / "mnt/system/etc"
+    added = sd / "pcm4-tests/stage7/full/pcm4-cluster-addon.jar"
+    stock_profiles = {path.name: path.read_bytes() for path in (card / "saved-pf/stock").iterdir()}
+
+    def press(name, expect=(), error=None):
+        result = subprocess.run(["sh", str(carplay), name], env=environment,
+                                text=True, capture_output=True, timeout=60)
+        output = result.stdout + result.stderr
+        if error:
+            assert result.returncode and error in output, (name, output)
+        else:
+            assert result.returncode == 0, (name, output)
+        for text in expect:
+            assert text in output, (name, text, output)
+        return output
+
+    def services(kind):
+        for name in ("btstack", "smartphone_integrator"):
+            source = root / kind / name if kind else originals[apps / name]
+            assert (apps / name).read_bytes() == source.read_bytes(), (name, kind)
+
+    def runtime():
+        """A wireless runtime that stops when manage.sh asks (resetting)."""
+        ram.mkdir(parents=True, exist_ok=True)
+        (ram / "active").touch()
+        (ram / "runtime.pid").write_text("1\n")
+        return subprocess.Popen(["sh", "-c", f'n=0; while [ ! -f "{state}/resetting" ] && [ "$n" -lt 300 ]; do '
+                                             f'sleep .1; n=$((n + 1)); done; rm -f "{ram}/runtime.pid"'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def reboot():
+        shutil.rmtree(ram, ignore_errors=True)
+
+    press("status", ("Wireless CarPlay: not installed.", "Wired CarPlay files: stock."))
+    press("install", ("STEP 1 OF 2 DONE",))
+    assert (state / "trial.pending").is_file() and jar.read_bytes() == added.read_bytes()
+    services("dispatch")
+    assert "package=trial" in record.read_text()
+    press("install", ("STEP 1 IS ALREADY DONE",))
+    # The trial boot without a wireless session: nothing is confirmed.
+    (state / "trial.pending").replace(state / "trial.consumed")
+    ram.mkdir(parents=True)
+    (ram / "active").touch()
+    press("install", error="Not confirmed yet")
+    assert not (state / "enabled").exists()
+    # manage.sh install (promotion) is tested by test_cn_saved.py; model its result.
+    (state / "enabled").touch()
+    (state / "pairing").mkdir(exist_ok=True)
+    (state / "pairing/phone").write_text("kept")
+    reboot()
+    press("install", ("is already installed. Nothing changed.",))
+    press("status", ("Wireless CarPlay: installed, this card's build.",))
+
+    # A newer card: another wireless build and changed firewall rules.
+    def rewrite(manifest, name, data):
+        (card / name).write_bytes(data)
+        rows = [line.split("  ", 1) for line in (card / manifest).read_text().splitlines()]
+        (card / manifest).write_text("".join(
+            f"{hashlib.sha256(data).hexdigest() if row[1] == name.split('/', 1)[-1] or row[1] == name else row[0]}"
+            f"  {row[1]}\n" for row in rows))
+    conf = (card / "region.conf").read_text().replace("version=", "version=9.")
+    rewrite("payload.sha256", "region.conf", conf.encode())
+    rules = (card / "cn-firewall.rules").read_bytes() + b"# newer rules\n"
+    rewrite("payload.sha256", "cn-firewall.rules", rules)
+    rewrite("saved-pf.sha256", "saved-pf/pcm4-carplay-pf.conf", rules)
+    rewrite("payload.sha256", "saved-pf/pcm4-carplay-pf.conf", rules)
+    jar.write_bytes(old_jar.read_bytes())
+    process = runtime()
+    output = press("install", ("Upgrading wireless CarPlay", "DONE: CarPlay v9.", "stays enabled and paired"))
+    process.wait(timeout=5)
+    assert "STEP" not in output
+    assert (root / "region.conf").read_text() == conf and (root / "cn-firewall.rules").read_bytes() == rules
+    assert (etc / "pcm4-carplay-pf.conf").read_bytes() == rules
+    assert (state / "enabled").is_file() and (state / "pairing/phone").read_text() == "kept"
+    assert not (state / "resetting").exists() and not (root.parent / "pcm4-wireless.old").exists()
+    assert not (root.parent / "pcm4-wireless.new").exists()
+    services("dispatch")
+    assert jar.read_bytes() == added.read_bytes()
+    assert "version=9." in record.read_text() and "package=full" in record.read_text()
+    reboot()
+
+    # Only the wired files drifted: wireless pauses for the wired step.
+    jar.write_bytes(old_jar.read_bytes())
+    process = runtime()
+    press("install", ("Wireless stopped for the rest of this boot.", "DONE: CarPlay v9."))
+    process.wait(timeout=5)
+    assert jar.read_bytes() == added.read_bytes() and (state / "enabled").is_file()
+    assert not (state / "resetting").exists()
+    reboot()
+
+    # An upgrade cut between its two renames: the installed build comes back.
+    root.replace(root.parent / "pcm4-wireless.old")
+    press("install", ("Recovered the wireless build of an interrupted upgrade.",
+                      "This wireless build is already installed."))
+    assert root.is_dir() and not (root.parent / "pcm4-wireless.old").exists()
+
+    # A record that no longer holds: nothing changes.
+    (root / "boot.sh").write_text("#!/bin/sh\n")
+    rewrite("payload.sha256", "region.conf", (card / "region.conf").read_bytes() + b"#\n")
+    press("install", error="differ from their record")
+    services("dispatch")
+    (root / "boot.sh").write_bytes((card / "boot.sh").read_bytes())
+
+    press("alt-only", ("Removing wireless CarPlay", "already installed", "DONE: wired CarPlay"))
+    assert not root.exists() and not state.exists() and "package=alt-screen" in record.read_text()
+    services(None)
+    assert {name: (etc / name).read_bytes() for name in stock_profiles} == stock_profiles
+    assert not (etc / "pcm4-carplay-pf.conf").exists()
+
+    ram.mkdir(parents=True)
+    (ram / "active").touch()
+    press("install", error="Restart PCM, then select Install or upgrade again")
+    reboot()
+    press("install", ("STEP 1 OF 2 DONE",))
+    press("restore", ("DONE: CarPlay files are back to stock.",))
+    assert not jar.exists() and not root.exists() and not state.exists() and not record.parent.exists()
+    assert all(target.read_bytes() == source.read_bytes() for target, source in originals.items())
+    assert {name: (etc / name).read_bytes() for name in stock_profiles} == stock_profiles
+    press("restore", ("already stock",))
+    press("status", ("Wireless CarPlay: not installed.", "Wired CarPlay files: stock."))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("card", "firmware", "stock", "old_jar"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--menu", default="PCM4_CN_CarPlay")
+    parser.add_argument("--menu", default="PCM4_CarPlay")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pcm4-cn-combined-") as temporary:
         exercise(args.card, args.firmware, args.stock, args.old_jar, Path(temporary), args.menu)

@@ -1,0 +1,78 @@
+--- a/hook/wireless/advertisement.c	2026-12-18 10:15:04.672934660 -0800
++++ b/hook/wireless/advertisement.c	2026-12-18 10:15:04.688934975 -0800
+@@ -5,6 +5,7 @@
+ #include "wireless_hook.h"
+ #include "stock210_abi.h"
+ #include "advertisement.h"
++#include "voice_rates.h"
+ #include "pairing.h"
+ #include "audio_stream.h"
+ #include "../audio/buffered_wireless.h"
+@@ -219,7 +220,13 @@
+         if(cp_wireless_audio_enabled()) {
+             /* iOS's wireless filter excludes the legacy PCM bits. Advertise
+              * one compression family for voice, separately from media. */
+-            input=input?(codecs&CP_AUDIO_OPUS):0;
++            if(input) {
++                /* Duplex voice: only the Opus rate(s) the stock path runs at. */
++                uint64_t matched=cp_voice_opus_for_stock(input,codecs&CP_AUDIO_OPUS);
++                if(!matched)advert_note("voice input: no stock rate has an Opus match; all Opus rates offered",codecs);
++                else if(matched!=(codecs&CP_AUDIO_OPUS))advert_note("voice input: Opus limited to the stock voice rate",matched);
++                input=matched?matched:(codecs&CP_AUDIO_OPUS);
++            }
+             output=output?(codecs&CP_AUDIO_OPUS):0;
+         }
+         if(!input && !output) { cf.remove_at(audio,i);continue; }
+--- /dev/null	2026-04-27 12:49:02.171999817 -0700
++++ b/hook/wireless/voice_rates.h	2026-12-18 10:15:04.688934975 -0800
+@@ -0,0 +1,25 @@
++/* Wireless voice (duplex MainAudio 100) must use a rate the stock voice path
++ * runs at. Stock libairplay offers PCM input 0x10 (16 kHz mono) on PCM4; iOS
++ * negotiates the duplex telephony / Siri format from audioInputFormats for both
++ * directions, and the hook then opens the stock microphone and phone paths at
++ * the Opus rate (cp_wireless_audio_asbd). Offering every Opus rate let the phone
++ * pick 24 or 48 kHz on a 16 kHz path: recorded voice sounded wrong.
++ * Map each stock PCM rate to the Opus format at the same rate; an already
++ * normalized Opus mask (repeated /info pass) maps to itself. */
++#ifndef PCM4_VOICE_RATES_H
++#define PCM4_VOICE_RATES_H
++#include <stdint.h>
++
++#define CP_VOICE_OPUS_16K (UINT64_C(1) << 28)
++#define CP_VOICE_OPUS_24K (UINT64_C(1) << 29)
++#define CP_VOICE_OPUS_48K (UINT64_C(1) << 30)
++
++static inline uint64_t cp_voice_opus_for_stock(uint64_t stock, uint64_t available)
++{
++    uint64_t opus = stock & (CP_VOICE_OPUS_16K | CP_VOICE_OPUS_24K | CP_VOICE_OPUS_48K);
++    if (stock & ((UINT64_C(1) << 4) | (UINT64_C(1) << 5)))   opus |= CP_VOICE_OPUS_16K;
++    if (stock & ((UINT64_C(1) << 6) | (UINT64_C(1) << 7)))   opus |= CP_VOICE_OPUS_24K;
++    if (stock & ((UINT64_C(1) << 14) | (UINT64_C(1) << 15))) opus |= CP_VOICE_OPUS_48K;
++    return opus & available;
++}
++#endif
+--- /dev/null	2026-04-27 12:49:02.171999817 -0700
++++ b/tests/voice_rates_test.c	2026-12-18 10:15:04.688934975 -0800
+@@ -0,0 +1,22 @@
++#include "../hook/wireless/voice_rates.h"
++#include <assert.h>
++#include <stdio.h>
++#define ALL (CP_VOICE_OPUS_16K | CP_VOICE_OPUS_24K | CP_VOICE_OPUS_48K)
++int main(void)
++{
++    /* stock PCM4 libairplay input 0x10 -> Opus 16 kHz only */
++    assert(cp_voice_opus_for_stock(0x10, ALL) == CP_VOICE_OPUS_16K);
++    /* patched 24 kHz voice (0x40) -> Opus 24 kHz */
++    assert(cp_voice_opus_for_stock(0x40, ALL) == CP_VOICE_OPUS_24K);
++    /* 48 kHz stereo/mono -> Opus 48 kHz */
++    assert(cp_voice_opus_for_stock(0x8000, ALL) == CP_VOICE_OPUS_48K);
++    assert(cp_voice_opus_for_stock(0x4000 | 0x10, ALL) == (CP_VOICE_OPUS_48K | CP_VOICE_OPUS_16K));
++    /* repeated /info pass: an Opus mask stays itself */
++    assert(cp_voice_opus_for_stock(CP_VOICE_OPUS_16K, ALL) == CP_VOICE_OPUS_16K);
++    /* rates without an Opus equivalent (8, 32, 44.1 kHz) -> none */
++    assert(cp_voice_opus_for_stock(0x4 | 0x100 | 0x400, ALL) == 0);
++    /* only rates the codec provides */
++    assert(cp_voice_opus_for_stock(0x10, CP_VOICE_OPUS_24K) == 0);
++    puts("voice_rates_test: OK");
++    return 0;
++}

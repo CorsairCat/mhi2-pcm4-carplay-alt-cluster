@@ -1,0 +1,125 @@
+--- pcm4-r6/lib/native/pcm4_airplay_hook.c	2026-12-19 04:53:30
++++ pcm4-v066-native/fix/native/pcm4_airplay_hook.c	2026-12-19 04:53:30
+@@ -754,8 +754,97 @@
+     pthread_mutex_unlock(&life);
+     if(active){request_projection(session);cf.release(session);}return rc;
+ }
++/* Stock TearDown takes no lock, and a full one clears session->clock (+0x13d0)
++ * only after AirTunesClock_Finalize (stop flag, pthread_join, free) returns.
++ * dio_manager's tearDownTheSession (CDIOManager thread) and the HTTP
++ * connection close (stock queue) can fully tear down one session at once:
++ * both finalize the same clock. One frees it twice (abort in free) or frees it
++ * while the other still joins the clock thread, which then locks a freed mutex
++ * (SIGSEGV in the clock thread). CN cores 0.6.2-0.6.5 show both.
++ * So only one thread tears a session down at a time; re-entry on the owning
++ * thread passes through. A teardown that meets another thread's teardown of the
++ * same session waits for it (bounded), so its caller cannot drop a reference
++ * mid-teardown. If that one was full, it ended every stream: the waiter
++ * returns without calling stock, also when the wait times out. */
++#define PCM4_TEARDOWN_SLOTS 8
++#define PCM4_TEARDOWN_WAIT_MS 3000u
++static pthread_mutex_t teardown_lock=PTHREAD_MUTEX_INITIALIZER;
++static struct {void *session;pthread_t owner;unsigned depth;int full;} teardown_slots[PCM4_TEARDOWN_SLOTS];
++enum {TEARDOWN_UNTRACKED=-1,TEARDOWN_SKIP=-2};
++static int teardown_enter(void *session,int full)
++{
++    uint64_t until=now_ms()+PCM4_TEARDOWN_WAIT_MS;int i,busy,waited=0,covered=0;
++    pthread_t self=pthread_self();
++    if(!session)return TEARDOWN_UNTRACKED;
++    pthread_mutex_lock(&teardown_lock);
++    for(;;) {
++        int free_slot=-1;busy=-1;
++        for(i=0;i<PCM4_TEARDOWN_SLOTS;i++) {
++            if(!teardown_slots[i].session){if(free_slot<0)free_slot=i;continue;}
++            if(teardown_slots[i].session==session){busy=i;break;}
++        }
++        if(busy>=0 && pthread_equal(teardown_slots[busy].owner,self)) {
++            teardown_slots[busy].depth++;teardown_slots[busy].full|=full;
++            pthread_mutex_unlock(&teardown_lock);return busy;
++        }
++        if(busy>=0 && teardown_slots[busy].full)covered=1;
++        if(busy<0 && covered) {
++            pthread_mutex_unlock(&teardown_lock);
++            pcm4_trace("teardown-concurrent-skip",full,waited);return TEARDOWN_SKIP;
++        }
++        if(busy<0) {
++            if(free_slot<0){pthread_mutex_unlock(&teardown_lock);pcm4_trace("teardown-untracked",full,0);return TEARDOWN_UNTRACKED;}
++            teardown_slots[free_slot].session=session;teardown_slots[free_slot].owner=self;
++            teardown_slots[free_slot].depth=1;teardown_slots[free_slot].full=full;
++            pthread_mutex_unlock(&teardown_lock);
++            if(waited)pcm4_trace("teardown-serialized",full,waited);
++            return free_slot;
++        }
++        if(now_ms()>=until) {
++            pthread_mutex_unlock(&teardown_lock);
++            pcm4_trace("teardown-wait-timeout",full,covered);
++            return covered?TEARDOWN_SKIP:TEARDOWN_UNTRACKED;
++        }
++        pthread_mutex_unlock(&teardown_lock);
++        {struct timespec delay={0,5000000};nanosleep(&delay,NULL);}waited++;
++        pthread_mutex_lock(&teardown_lock);
++    }
++}
++static void teardown_exit(int slot)
++{
++    if(slot<0)return;
++    pthread_mutex_lock(&teardown_lock);
++    if(teardown_slots[slot].depth && !--teardown_slots[slot].depth)
++        memset(&teardown_slots[slot],0,sizeof(teardown_slots[slot]));
++    pthread_mutex_unlock(&teardown_lock);
++}
++static void *teardown_session(void *session,CF request,Status reason,Boolean *done);
++/* Stock ends every stream when the request is NULL or names no streams. A
++ * failed lookup counts as selective: that waits instead of skipping. */
++static int teardown_is_full(CF request)
++{
++    CF requested=NULL;
++    if(!request)return 1;
++    if(get_checked(request,"streams",&requested))return 0;
++    return !requested || (is_type(requested,cf.array_type) && cf.array_count(requested)==0);
++}
+ static void teardown_hook(void *session,CF request,Status reason,Boolean *done)
+ {
++    int full=teardown_is_full(request),slot=teardown_enter(session,full);
++    void *retired;
++    if(slot==TEARDOWN_SKIP){if(done)*done=(Boolean)full;return;}
++    retired=teardown_session(session,request,reason,done);
++    teardown_exit(slot);
++    /* Our reference may be the last one (the server can drop its own first).
++     * Releasing it before stock returned would finalize the session inside
++     * this teardown: stock's finalizer frees the AirTunes clock, then stock's
++     * own teardown frees it a second time. Released after the slot is free, so
++     * a session reallocated at this address is never mistaken for this one. */
++    if(retired)cf.release(retired);
++}
++/* Returns the hook's retired key_session reference for the caller to drop. */
++static void *teardown_session(void *session,CF request,Status reason,Boolean *done)
++{
+     CF requested_streams=NULL,type_key=NULL;Index i,n=0;int full,aux=0,main_stream=0;
+     int64_t types[32];void *retired=NULL;
+     /* Read once: an allocation failure must not turn an array into NULL at a
+@@ -785,21 +874,17 @@
+     if(main_stream && !full && !aux)pcm4_trace("teardown-main-preserve-111",0,0);
+     if(enabled && aux>0) {
+         Mutable filtered,kept;
+-        if(n==aux){if(done)*done=0;return;}
++        if(n==aux){if(done)*done=0;return retired;}
+         filtered=clone_dictionary(request);kept=array();
+         if(filtered && kept) {
+             for(i=0;i<n;i++)if(types[i]!=111)cf.append(kept,cf.at(requested_streams,i));
+-            if(!put(filtered,"streams",kept)) {stock_teardown(session,filtered,reason,done);cf.release(filtered);cf.release(kept);return;}
++            if(!put(filtered,"streams",kept)) {stock_teardown(session,filtered,reason,done);cf.release(filtered);cf.release(kept);return retired;}
+         }
+         if(filtered)cf.release(filtered);if(kept)cf.release(kept);
+     }
+ stock:
+     stock_teardown(session,request,reason,done);
+-    /* Our reference may be the last one (the server can drop its own first).
+-     * Releasing it before stock returned would finalize the session inside
+-     * this teardown: stock's finalizer tears down again and frees the
+-     * AirTunes clock, then stock's own teardown frees it a second time. */
+-    if(retired)cf.release(retired);
++    return retired;
+ }
+ /* Audi tries RTLD_NEXT before the global namespace. A dependency-scoped
+  * candidate additionally keeps same-name wrappers outside libairplay from

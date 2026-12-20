@@ -1,0 +1,97 @@
+--- pcm4-r6/hook/hook/touch_cursor/pinch.c	2026-12-16 20:53:46.909096358 -0800
++++ pcm4-er/hook/hook/touch_cursor/pinch.c	2026-12-17 19:35:30.793969530 -0800
+@@ -299,6 +299,12 @@
+  *   0x15a268 bl  HIDSingleTouchScreenFillReport (PLT 0x113488)   ebfee486
+  *   0x15a26c return address; element 0 read at 0x15a2cc..0x15a2e0 and
+  *   0x15a2b4..0x15a2c4 (US libairplay 0x60b5c has the same five stores).
++ * ER K5126_1 / MU1394 dio_manager (16ce48ea): the same 140 words at 0x15a0d8
++ * (US + 0x18, branch targets apart); the call goes to its own
++ * HIDSingleTouchScreenFillReport PLT 0x11349c:
++ *   0x15a27c add r6,r4,#272            e2846e11
++ *   0x15a280 bl  HIDSingleTouchScreenFillReport   ebfee485
++ *   0x15a284 return address; element 0 read at US + 0x18.
+  * The PLT has a canonical address (dynsym st_value 0x112adc), so a pointer to
+  * the real function would be dio's own stub and recurse into this one. The
+  * stock body is five byte stores (libairplay 0x60a4c) and is reproduced here.
+@@ -307,6 +313,7 @@
+  * equals the x/y the stock code passed; anything else keeps one finger. */
+ #define DIO_FILL_RETURN 0x0015b094u    /* CN MU0815 */
+ #define DIO_FILL_RETURN_US 0x0015a26cu /* US MU1476 */
++#define DIO_FILL_RETURN_ER 0x0015a284u /* ER MU1394 */
+ #define SECOND_RING 8
+ #define SECOND_MAX_AGE_MS 250u
+ 
+@@ -340,6 +347,9 @@
+     { DIO_FILL_RETURN_US, 0xe2846e11u, 0xebfee486u,
+       { 0x0015a2c0u, 0x0015a2c4u, 0x0015a2d8u, 0x0015a2e0u },
+       { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
++    { DIO_FILL_RETURN_ER, 0xe2846e11u, 0xebfee485u,
++      { 0x0015a2d8u, 0x0015a2dcu, 0x0015a2f0u, 0x0015a2f8u },
++      { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
+ };
+ #define DIO_SITES (sizeof(dio_sites) / sizeof(dio_sites[0]))
+ 
+--- pcm4-r6/hook/tests/cursor_pinch_test.c	2026-12-16 20:52:25.867449595 -0800
++++ pcm4-er/hook/tests/cursor_pinch_test.c	2026-12-17 19:35:30.793969530 -0800
+@@ -16,15 +16,17 @@
+ #define EV1    0x00200080u
+ static uint8_t fake_mem[0x100];
+ static uint32_t fake_code[6];
+-static int fake_us; /* 1: the fake address space holds the US MU1476 dio code */
++static int fake_us; /* dio code in the fake address space: 0 CN MU0815, 1 US MU1476, 2 ER MU1394 */
+ static void mem_set32(uint32_t a, uint32_t v) { memcpy(fake_mem + (a - SHARED), &v, 4); }
+ static void mem_set16(uint32_t a, uint16_t v) { memcpy(fake_mem + (a - SHARED), &v, 2); }
+ static uint32_t testing_rd32(uint32_t a) {
+-    static const uint32_t code_at[2][6] = {
++    static const uint32_t code_at[3][6] = {
+         { 0x15b08c, 0x15b090, 0x15b0e8, 0x15b0ec, 0x15b100, 0x15b108 },
+-        { 0x15a264, 0x15a268, 0x15a2c0, 0x15a2c4, 0x15a2d8, 0x15a2e0 } };
++        { 0x15a264, 0x15a268, 0x15a2c0, 0x15a2c4, 0x15a2d8, 0x15a2e0 },
++        { 0x15a27c, 0x15a280, 0x15a2d8, 0x15a2dc, 0x15a2f0, 0x15a2f8 } };
+     for (int i = 0; i < 6; i++) if (a == code_at[fake_us][i]) return fake_code[i];
+-    for (int i = 0; i < 6; i++) if (a == code_at[!fake_us][i]) return 0;
++    for (int f = 0; f < 3; f++)
++        for (int i = 0; i < 6; i++) if (f != fake_us && a == code_at[f][i]) return 0;
+     assert(a >= SHARED && a + 4 <= SHARED + sizeof(fake_mem));
+     uint32_t v; memcpy(&v, fake_mem + (a - SHARED), 4); return v;
+ }
+@@ -35,7 +37,8 @@
+ static void set_dio_code(int stock) {
+     static const uint32_t words[6] = { 0xe2846e11, 0xebfede91, 0xe5903004, 0xe1d330b4, 0xe5903004, 0xe1d320b0 };
+     memcpy(fake_code, words, sizeof(words));
+-    if (fake_us) fake_code[1] = 0xebfee486;
++    if (fake_us == 1) fake_code[1] = 0xebfee486;
++    if (fake_us == 2) fake_code[1] = 0xebfee485;
+     if (!stock) fake_code[1] = 0xebfede90;
+     mem_set32(SHARED, 1); mem_set32(SHARED + 4, ARRAY);
+     mem_set32(ARRAY, 2); mem_set32(ARRAY + 4, DATA);
+@@ -264,11 +267,28 @@
+         dio_layout = 0; fake_us = 0; set_dio_code(1);
+         pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_US);
+         assert(dio_layout == -1);
++        /* ER MU1394 dio: its own site gives finger 2; the US site on ER code,
++         * the ER site on US code, and a changed ER BL keep one finger. */
++        dio_layout = 0; fake_us = 2; set_dio_code(1);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_US);
++        assert(dio_layout == -1);
++        dio_layout = 0;
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_ER);
++        assert(dio_layout == 1);
++        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0);
++        assert(observed_len == 10 && memcmp(observed, expect_two, 10) == 0);
++        dio_layout = 0; set_dio_code(0);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_ER);
++        assert(dio_layout == -1);
++        dio_layout = 0; fake_us = 1; set_dio_code(1);
++        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_ER);
++        assert(dio_layout == -1);
++        fake_us = 0;
+     }
+ 
+     /* 5. Module shutdown clears upgraded hook and releases retained ref. */
+     shutdown_module();
+     assert(!device && !g_upgraded_dev && retained == released && released == 2 && last_ready_token == 0);
+-    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch, dio second finger CN+US)");
++    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch, dio second finger CN+US+ER)");
+     return 0;
+ }

@@ -1,0 +1,375 @@
+diff -ru pcm4-cn-a20r5/dbuild/daemon/src/lib.rs pcm4-cn-a20r6/dbuild/daemon/src/lib.rs
+--- pcm4-cn-a20r5/dbuild/daemon/src/lib.rs	2026-12-16 16:34:08.795547178 -0800
++++ pcm4-cn-a20r6/dbuild/daemon/src/lib.rs	2026-12-16 17:39:45.199523380 -0800
+@@ -1713,6 +1713,8 @@
+     let mut uap_watcher = uap_watch::UapWatcher::from_env();
+     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
+     let mut bt_probe = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_probe".into());
++    // r6: the CN HMI writes this when a phone is deleted from the PCM's device list.
++    let mut bt_forget = uap_watch::BtForgetWatcher::new("/tmp/carplay_bt_forget".into());
+     let mut pending_new_probe = PendingNewProbe::default();
+     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
+     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+@@ -1882,6 +1884,10 @@
+                 }
+             }
+         }
++        for key in bt_forget.poll(now_ms) {
++            eprintln!("[wireless-bt] phone deleted in the PCM device list; forgetting {key}");
++            receiver.policy_sender().forget_peer(key);
++        }
+         while let Some(key) = receiver.try_forgotten_peer() {
+             eprintln!("[wireless] forgetting peer deleted from MMI: {key}");
+             recovery::remove_peer_name(&policy_path, &key);
+diff -ru pcm4-cn-a20r5/dbuild/daemon/src/main.rs pcm4-cn-a20r6/dbuild/daemon/src/main.rs
+--- pcm4-cn-a20r5/dbuild/daemon/src/main.rs	2026-12-15 18:55:40.153418176 -0800
++++ pcm4-cn-a20r6/dbuild/daemon/src/main.rs	2026-12-16 17:38:50.266426724 -0800
+@@ -115,7 +115,128 @@
+     }
+ }
+ 
++/// r6: every stderr line gets the uptime ("[  123.456] "), the clock the hook
++/// trace, the HMI probe and slog already use, so the logs can be lined up.
++/// The lines pass through a pipe to a thread that writes to the original
++/// stderr. If the pipe cannot be set up, stderr stays as it is.
++#[cfg(unix)]
++mod stamp {
++    use std::io::{BufRead, BufReader, Write};
++    use std::os::fd::FromRawFd;
++
++    unsafe extern "C" {
++        fn pipe(fds: *mut i32) -> i32;
++        fn dup(fd: i32) -> i32;
++        fn dup2(from: i32, to: i32) -> i32;
++        fn close(fd: i32) -> i32;
++    }
++
++    #[cfg(target_os = "nto")]
++    fn uptime_ms() -> u64 {
++        // QNX 6.5 ARM: time_t is unsigned 32-bit, long is 32-bit; CLOCK_MONOTONIC is 2.
++        #[repr(C)]
++        struct Timespec {
++            sec: u32,
++            nsec: i32,
++        }
++        unsafe extern "C" {
++            fn clock_gettime(clock: i32, out: *mut Timespec) -> i32;
++        }
++        let mut now = Timespec { sec: 0, nsec: 0 };
++        // SAFETY: `now` is a valid, writable timespec of the target's layout.
++        if unsafe { clock_gettime(2, &mut now) } != 0 {
++            return 0;
++        }
++        u64::from(now.sec) * 1000 + (now.nsec.max(0) as u64) / 1_000_000
++    }
++
++    #[cfg(not(target_os = "nto"))]
++    fn uptime_ms() -> u64 {
++        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++        START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
++    }
++
++    pub fn prefix(ms: u64) -> String {
++        format!("[{:5}.{:03}] ", ms / 1000, ms % 1000)
++    }
++
++    pub fn install() {
++        let mut fds = [0i32; 2];
++        // SAFETY: plain descriptor calls on descriptors this function owns;
++        // each File takes sole ownership of one descriptor.
++        unsafe {
++            if pipe(fds.as_mut_ptr()) != 0 {
++                return;
++            }
++            let original = dup(2);
++            if original < 0 || dup2(fds[1], 2) < 0 {
++                if original >= 0 {
++                    dup2(original, 2);
++                    close(original);
++                }
++                close(fds[0]);
++                close(fds[1]);
++                return;
++            }
++            close(fds[1]);
++            let reader = std::fs::File::from_raw_fd(fds[0]);
++            let mut out = std::fs::File::from_raw_fd(original);
++            let spawned = std::thread::Builder::new().name("log-stamp".into()).spawn(move || {
++                let mut reader = BufReader::new(reader);
++                let mut line = Vec::with_capacity(512);
++                loop {
++                    line.clear();
++                    match reader.read_until(b'\n', &mut line) {
++                        Ok(0) | Err(_) => break,
++                        Ok(_) => {
++                            // Keep draining even if the log cannot be written.
++                            let _ = out.write_all(prefix(uptime_ms()).as_bytes());
++                            let _ = out.write_all(&line);
++                            if line.last() != Some(&b'\n') {
++                                let _ = out.write_all(b"\n");
++                            }
++                        }
++                    }
++                }
++            });
++            if spawned.is_err() {
++                // Nobody reads the pipe: put the real stderr back.
++                dup2(original, 2);
++            }
++        }
++    }
++
++    /// Give the thread time to copy the last lines before the process ends.
++    pub fn settle() {
++        std::thread::sleep(std::time::Duration::from_millis(150));
++    }
++}
++
+ fn main() -> std::io::Result<()> {
++    #[cfg(unix)]
++    let stamped = std::env::var_os("CP_LOG_UPTIME").as_deref() != Some(std::ffi::OsStr::new("0"))
++        && std::env::args().nth(1).is_none();
++    #[cfg(unix)]
++    if stamped {
++        stamp::install();
++        let hook = std::panic::take_hook();
++        std::panic::set_hook(Box::new(move |info| {
++            hook(info);
++            stamp::settle();
++        }));
++    }
++    let result = run();
++    #[cfg(unix)]
++    if stamped {
++        if let Err(error) = &result {
++            eprintln!("[wireless-daemon] exiting: {error}");
++        }
++        stamp::settle();
++    }
++    result
++}
++
++fn run() -> std::io::Result<()> {
+     let argument = std::env::args().nth(1);
+     #[cfg(target_os = "nto")]
+     if argument.as_deref() == Some("--clear-ie") {
+@@ -294,3 +415,13 @@
+         }
+     }
+ }
++
++#[cfg(all(test, unix))]
++mod stamp_tests {
++    #[test]
++    fn uptime_prefix_is_fixed_width_seconds_and_millis() {
++        assert_eq!(super::stamp::prefix(0), "[    0.000] ");
++        assert_eq!(super::stamp::prefix(123_456), "[  123.456] ");
++        assert_eq!(super::stamp::prefix(100_000_007), "[100000.007] ");
++    }
++}
+diff -ru pcm4-cn-a20r5/dbuild/daemon/src/uap_watch.rs pcm4-cn-a20r6/dbuild/daemon/src/uap_watch.rs
+--- pcm4-cn-a20r5/dbuild/daemon/src/uap_watch.rs	2026-12-12 16:39:23.772706238 -0800
++++ pcm4-cn-a20r6/dbuild/daemon/src/uap_watch.rs	2026-12-16 17:38:50.266426724 -0800
+@@ -102,6 +102,63 @@
+     }
+ }
+ 
++/// r6: `/tmp/carplay_bt_forget`, one `AA:BB:CC:DD:EE:FF <ms> <seq>` line per phone
++/// the user deleted in the PCM. The probe file's address order differs from the
++/// policy keys by a byte reversal on some paths, so both orders are forgotten;
++/// forgetting a key that is not in the policy changes nothing.
++pub(crate) struct BtForgetWatcher {
++    path: PathBuf,
++    last_content: Option<String>,
++    next_poll_ms: u64,
++}
++
++impl BtForgetWatcher {
++    pub fn new(path: PathBuf) -> Self {
++        let last_content = std::fs::read_to_string(&path).ok();
++        Self { path, last_content, next_poll_ms: 0 }
++    }
++
++    pub fn poll(&mut self, now_ms: u64) -> Vec<String> {
++        if now_ms < self.next_poll_ms {
++            return Vec::new();
++        }
++        self.next_poll_ms = now_ms.saturating_add(POLL_INTERVAL_MS);
++        let content = match std::fs::metadata(&self.path) {
++            Ok(meta) if meta.is_file() && meta.len() <= 4096 => std::fs::read_to_string(&self.path).ok(),
++            _ => None,
++        };
++        if content == self.last_content {
++            return Vec::new();
++        }
++        self.last_content = content;
++        forget_keys(self.last_content.as_deref().unwrap_or(""))
++    }
++}
++
++pub(crate) fn forget_keys(text: &str) -> Vec<String> {
++    let mut keys: Vec<String> = Vec::new();
++    for line in text.lines().take(16) {
++        let Some(Ok(address)) = line.split_whitespace().next().map(crate::wifi_ie::parse_mac) else {
++            continue;
++        };
++        if address == [0; 6] || address == [0xff; 6] {
++            continue;
++        }
++        let mut reversed = address;
++        reversed.reverse();
++        for a in [address, reversed] {
++            let key = format!(
++                "bt:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
++                a[0], a[1], a[2], a[3], a[4], a[5]
++            );
++            if !keys.contains(&key) {
++                keys.push(key);
++            }
++        }
++    }
++    keys
++}
++
+ pub(crate) struct BtWake {
+     pub peer: Option<[u8; 6]>,
+ }
+@@ -404,3 +461,30 @@
+         let _ = std::fs::remove_file(&path);
+     }
+ }
++
++#[cfg(test)]
++mod forget_tests {
++    use super::*;
++
++    #[test]
++    fn forget_file_yields_both_byte_orders_once_per_change() {
++        assert_eq!(
++            forget_keys("12:34:56:78:90:AB 1000 1\nnot-an-address 1 2\n00:00:00:00:00:00 1 3\n"),
++            vec!["bt:12:34:56:78:90:AB".to_string(), "bt:AB:90:78:56:34:12".to_string()]
++        );
++        assert!(forget_keys("").is_empty());
++        let path = std::env::temp_dir().join(format!("cp-forget-{}", std::process::id()));
++        let _ = std::fs::remove_file(&path);
++        let mut watcher = BtForgetWatcher::new(path.clone());
++        assert!(watcher.poll(0).is_empty());
++        std::fs::write(&path, "11:22:33:44:55:66 5 1\n").unwrap();
++        assert_eq!(watcher.poll(100_000).len(), 2);
++        assert!(watcher.poll(200_000).is_empty(), "same content is not a new request");
++        std::fs::write(&path, "11:22:33:44:55:66 9 2\n").unwrap();
++        assert_eq!(watcher.poll(300_000).len(), 2, "a new sequence is a new request");
++        // A file left from before the daemon started is not replayed.
++        let mut restarted = BtForgetWatcher::new(path.clone());
++        assert!(restarted.poll(400_000).is_empty());
++        let _ = std::fs::remove_file(&path);
++    }
++}
+diff -ru pcm4-cn-a20r5/dbuild/daemon/src/wifi_ie.rs pcm4-cn-a20r6/dbuild/daemon/src/wifi_ie.rs
+--- pcm4-cn-a20r5/dbuild/daemon/src/wifi_ie.rs	2026-12-12 22:22:13.671225595 -0800
++++ pcm4-cn-a20r6/dbuild/daemon/src/wifi_ie.rs	2026-12-16 17:39:32.587271934 -0800
+@@ -403,6 +403,54 @@
+     APPLIED_INTERNET_IE.load(std::sync::atomic::Ordering::Acquire)
+ }
+ 
++/// r6 evidence: stations on `uap0` without their addresses. `uaputl sta_list`
++/// prints, per station, `MAC Address:`, `Power mfg status: active|power save`
++/// and `Rssi : -NN dBm`.
++#[derive(Debug, Clone, PartialEq, Eq, Default)]
++pub struct StaSample {
++    pub stations: usize,
++    pub rssi: Vec<i32>,
++    pub power_save: Vec<bool>,
++}
++
++impl StaSample {
++    pub fn parse(output: &str) -> Self {
++        let mut sample = Self::default();
++        for line in output.lines() {
++            let lower = line.to_ascii_lowercase();
++            if lower.contains("mac address:") {
++                sample.stations += 1;
++            } else if let Some((_, value)) = lower.split_once("power mfg status:") {
++                sample.power_save.push(value.contains("save"));
++            } else if lower.trim_start().starts_with("rssi") {
++                if let Some(value) = lower
++                    .split(|c: char| !(c.is_ascii_digit() || c == '-'))
++                    .find_map(|token| token.parse::<i32>().ok())
++                {
++                    sample.rssi.push(value);
++                }
++            }
++        }
++        sample
++    }
++
++    /// Worth a log line: a station came or went, its power state changed, or
++    /// the signal moved by 6 dB or more.
++    pub fn differs(&self, other: &Self) -> bool {
++        self.stations != other.stations
++            || self.power_save != other.power_save
++            || self.rssi.len() != other.rssi.len()
++            || self.rssi.iter().zip(&other.rssi).any(|(a, b)| (a - b).abs() >= 6)
++    }
++
++    pub fn describe(&self) -> String {
++        format!(
++            "stations={} rssi={:?} power_save={:?}",
++            self.stations, self.rssi, self.power_save
++        )
++    }
++}
++
+ /// Parse `MAC Address: xx:xx:xx:xx:xx:xx` lines from `uaputl -i uap0 sta_list`.
+ pub fn parse_sta_macs(sta_list_output: &str) -> Vec<String> {
+     let mut macs = Vec::new();
+@@ -932,6 +980,9 @@
+     let mut internet_retry_failures: u8 = 0;
+     let mut internet_next_retry_tick: u64 = 0;
+     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
++    // r6: sample the station list every 4 s once the BSS is up (CP_STA_MONITOR=0 turns it off).
++    let sta_monitor = std::env::var("CP_STA_MONITOR").ok().as_deref().map(str::trim) != Some("0");
++    let mut last_sta: Option<StaSample> = None;
+     let mut ticks: u64 = 0;
+     while active.load(Ordering::Acquire) {
+         std::thread::sleep(std::time::Duration::from_millis(500));
+@@ -1083,6 +1134,15 @@
+                 Err(_) => {}
+             }
+         }
++        if sta_monitor && ticks % 8 == 0 {
++            if let Ok(output) = run_uaputl_command(&cfg.binary, &["-i", "uap0", "sta_list"]) {
++                let sample = StaSample::parse(&output);
++                if last_sta.as_ref().is_none_or(|last| last.differs(&sample)) {
++                    eprintln!("[wifi-sta] {}", sample.describe());
++                    last_sta = Some(sample);
++                }
++            }
++        }
+         let wanted_internet = effective_wifi_internet_setting();
+         let setting_changed = wanted_internet != applied_internet;
+         let periodic_due = interval > 0 && ticks % (interval * 2) == 0;
+@@ -1465,3 +1525,23 @@
+         assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID=invalid\n"), None);
+     }
+ }
++
++#[cfg(test)]
++mod sta_sample_tests {
++    use super::StaSample;
++
++    #[test]
++    fn station_list_is_summarised_without_addresses() {
++        let text = "Number of STA = 1\n\nSTA 1 information:\n=====================\nMAC Address: 12:34:56:78:90:ab\nPower mfg status: active\nRssi : -47 dBm\n";
++        let one = StaSample::parse(text);
++        assert_eq!((one.stations, one.rssi.clone(), one.power_save.clone()), (1, vec![-47], vec![false]));
++        assert!(!one.describe().contains("12:34") && one.describe().contains("rssi=[-47]"));
++        let weaker = StaSample::parse(&text.replace("-47", "-51"));
++        assert!(!one.differs(&weaker), "4 dB is noise");
++        assert!(one.differs(&StaSample::parse(&text.replace("-47", "-60"))));
++        assert!(one.differs(&StaSample::parse(&text.replace("active", "power save"))));
++        let none = StaSample::parse("Number of STA = 0\n");
++        assert_eq!(none.stations, 0);
++        assert!(one.differs(&none));
++    }
++}
