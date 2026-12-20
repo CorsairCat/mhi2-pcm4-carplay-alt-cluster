@@ -4,6 +4,9 @@
 [![Latest pre-release](https://img.shields.io/github/v/release/CorsairCat/mhi2-pcm4-carplay-alt-cluster?include_prereleases&sort=date&label=pre-release&color=orange)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases)
 [![Total release downloads](https://img.shields.io/github/downloads/CorsairCat/mhi2-pcm4-carplay-alt-cluster/total?label=release%20downloads)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases)
 
+Wireless CarPlay and a CarPlay map in the instrument cluster for Porsche PCM4: Macan, 718, Cayenne, 911.
+Firmware not supported? Run the [export tool](#firmware-not-listed-export-it-for-porting) and upload it to [Issues](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/issues).
+
 Shows a separate CarPlay navigation view, drawn by the iPhone, on the
 instrument cluster of a Porsche with PCM4 (Harman MHI2), while the center
 display keeps its own CarPlay screen.
@@ -164,7 +167,7 @@ The page (CAR > CarPlay settings) follows the PCM language: English, German, Fre
 
 | Item | Value |
 | --- | --- |
-| Vehicle | Porsche Macan, PCM4 / MHI2 |
+| Vehicle | Porsche Macan, 718, Cayenne, 911 with PCM4 / MHI2 |
 | Development reference | `MHI2_US_POG11_K5186_1` / MU1476 |
 | Release compatibility | Wired: CN MU0815, EU MU1394 and US MU1476. Wireless alpha: also CN P1502 / MU1502. Each requires matching component identities. |
 | Connection | USB in v0.4.7; wireless in the v0.6.15-alpha test pre-release |
