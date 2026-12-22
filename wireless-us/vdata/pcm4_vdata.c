@@ -55,7 +55,7 @@ int pvd_parse_snapshot(const uint8_t *buf, size_t len, pvd_snapshot_t *out)
     return 1;
 }
 
-/* ---------------- catalog (same order as CnVehicleData.S_*) ---------------- */
+/* ---------------- catalog (same order as Pcm4acVehicleData.S_*) ---------------- */
 
 const pvd_signal_t pvd_catalog[] = {
     { "Vehicle.Speed", "km/h" },

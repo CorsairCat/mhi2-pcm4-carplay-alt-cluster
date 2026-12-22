@@ -1,7 +1,7 @@
 /*
  * PCM4 Vehicle Data (PVD) - shared, host-testable core (docs/VEHICLE_DATA_PROTOCOL.md).
  *
- *  - PVD2 snapshot file written by the HMI add-on (local.pcm4.CnVehicleData)
+ *  - PVD2 snapshot file written by the HMI add-on (local.pcm4.Pcm4acVehicleData)
  *  - the signal catalog (index = PVD2 slot = protocol signal id)
  *  - SHA-256 / HMAC-SHA256
  *  - one protocol session (framing, pairing, authentication, catalog,

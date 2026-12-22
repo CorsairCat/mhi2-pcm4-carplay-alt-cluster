@@ -49,7 +49,7 @@ does not itself consume another launch.
 | Optional CAR settings integration | `stage7/java/`, `stage7/tools/PatchStage7.java` |
 | Complete SD menu and payload assembly | `stage6/tools/package-complete.py` |
 | v0.4.2 wired repack and QNX lock cleanup | `stage6/tools/package-v042.py` |
-| Wireless trial, saved firewall and GEM regression checks | `wireless-us/package_cn_saved.py`, `wireless-us/gem_gate.py`, `wireless-us/test_cn_firewall.py` |
+| Wireless trial, saved firewall and GEM regression checks | `wireless-us/package_saved.py`, `wireless-us/gem_gate.py`, `wireless-us/test_cn_firewall.py` |
 
 Some filenames/classes retain Audi names because the OEM framework uses those
 names. Renaming them for branding would break class linkage. Existing upstream
@@ -247,13 +247,13 @@ for the offline checks and remaining in-car checks.
 For a wireless field-test ZIP, use the matching regional Full R2 card with
 GEM status and evidence actions, both stock `efs-system.img` variants, and
 the QNX ARM daemon built with `--features local-only-without-uplink` after
-applying `wireless-us/cn-uplink-fallback.patch` in the donor daemon crate.
+applying `wireless-us/history/patches/cn-uplink-fallback.patch` in the donor daemon crate.
 Perform native target builds on the configured QNX build host. Supply the
 channel-parser helper as `--channel-autoconf` when the base card has the
 older parser. A current CN base already includes the fix.
 
 ```sh
-python3 wireless-us/package_cn_saved.py --profile "$profile" --install-only \
+python3 wireless-us/package_saved.py --profile "$profile" --install-only \
   --uplink-daemon "$daemon" "$regional_full_r2_zip" "$efs50" "$efs70" "$output_zip"
 python3 wireless-us/gem_gate.py "$output_zip"
 ```
@@ -277,7 +277,7 @@ On the QNX build host, use the CN daemon tree with the uplink fallback and the
 CN Bluetooth graft build that resolves against the stock MU0815 btstack.
 Apply the daemon and graft portions of Audi commit
 [`039670b`](https://github.com/luka-dev/mib2q-carplay-rgi/commit/039670bd2ad0410f0cded4497bbec3147302a6cd)
-and apply `wireless-us/cn-settings-mode.patch` with `git apply -p1` from the
+and apply `wireless-us/history/patches/cn-settings-mode.patch` with `git apply -p1` from the
 directory containing `daemon/`. Apply Audi commit
 [`5de7216`](https://github.com/luka-dev/mib2q-carplay-rgi/commit/5de7216b60e952a8d38e627970c34af9d401e7c2)
 with `git apply -p2` from that same directory to remove duplicate iAP2 transport
@@ -286,7 +286,7 @@ identification checks. Build the ARM daemon and graft and verify the graft
 against the stock CN btstack before packing.
 
 ```sh
-python3 wireless-us/refresh_qnx_shell.py --cn-pairing-retry "$daemon" "$btstack" \
+python3 wireless-us/history/refresh_qnx_shell.py --cn-pairing-retry "$daemon" "$btstack" \
   "$cn_native_pf_order_zip" "$output_zip"
 ```
 
@@ -297,18 +297,18 @@ incoming CarPlay RFCOMM path. Collect evidence before Reset, including
 whether the iPhone offered CarPlay.
 
 For the CN callback trial, build the add-ons on the build host with
-`wireless-us/hmi/PatchCnBluetooth.java`, the exact CN stock JAR, and both
-current wired add-ons. Compile `CnBluetoothProbe.java` for the Java 1.4 target
-and run `CnBluetoothProbeTest` against both outputs. Apply
-`wireless-us/cn-admission-retry.patch` and
-`wireless-us/cn-graft-diagnostics.patch` from the respective build
+`wireless-us/hmi/PatchBluetooth.java`, the exact CN stock JAR, and both
+current wired add-ons. Compile `Pcm4acBluetoothProbe.java` for the Java 1.4 target
+and run `Pcm4acBluetoothProbeTest` against both outputs. Apply
+`wireless-us/history/patches/cn-admission-retry.patch` and
+`wireless-us/history/patches/cn-graft-diagnostics.patch` from the respective build
 directories containing `daemon/` and `graft/`. Pass the rebuilt daemon
 and btstack to `--cn-pairing-retry`, adding
 `--cn-hmi-callback "$stage6_jar" "$stage7_jar"` to the command above.
 Install one of the wired options from the new card before starting the
 wireless trial so the PCM loads the updated callback on reboot.
 
-Apply `wireless-us/cn-cleanup-recovery.patch` after the admission patch
+Apply `wireless-us/history/patches/cn-cleanup-recovery.patch` after the admission patch
 for the CN cleanup trial. Run the `cn_reconnect_phone_test` daemon tests
 on the build host. A simulated iPhone negotiates iAP2 through the bridge,
 authenticates with an MFi test provider, requests the Wi-Fi configuration

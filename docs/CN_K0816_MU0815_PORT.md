@@ -84,7 +84,7 @@ locale changes against the CN JAR. Localized rebuild records are in
   [the startup gate patch](../wireless-us/cn-uplink-fallback.patch) from the
   daemon crate directory and build `wireless-daemon` on `home` with
   `--features local-only-without-uplink`. Pass the result to
-  `package_cn_saved.py --install-only --uplink-daemon`. The daemon checks the
+  `package_saved.py --install-only --uplink-daemon`. The daemon checks the
   factory uplink readiness indicators after the HMI startup gate. When the
   car reports no uplink it releases the cold-start gate on `0x8022`.
 
@@ -106,7 +106,7 @@ checksums. The shell variables below refer to those private inputs and a
 new output path.
 
 ```sh
-python3 wireless-us/revise_cn.py "$cn_wireless_trial_zip" \
+python3 wireless-us/history/revise_cn.py "$cn_wireless_trial_zip" \
   "$cn_r2_si_adapter" "$cn_full_r2_output" \
   --profile cn-k0816-mu0815 --wired "$cn_localized_wired_zip" \
   --page-jar "$cn_rebuilt_page_jar"
@@ -120,7 +120,7 @@ records the release digest.
 
 ## Verification
 
-Use [the combined-card fixture](../wireless-us/test_combined_cn.py) for
+Use [the combined-card fixture](../wireless-us/test_combined.py) for
 backup from stock and installed states, wired install from stock, upgrade
 from the previous page JAR, wired/wireless interlock, Reset and exact stock
 restore. Use [the firewall fixture](../wireless-us/test_cn_firewall.py)

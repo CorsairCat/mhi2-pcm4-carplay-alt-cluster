@@ -19,12 +19,12 @@
 #                     the wireless step finds nothing) runs from the files
 #                     INSTALLED ON THE UNIT, on the running system as GEM's
 #                     does; stock takes effect at the next restart. Result log
-#                     on the card: pcm4-tests/logs/restore-at-boot-NNNN.txt.
+#                     on the card: pcm4ac-kit/logs/restore-at-boot-NNNN.txt.
 #                     Nothing in the boot path waits for this script: our
 #                     components start as in 0.6.4.
 #   pcm4-log.txt      logging for this boot: at 1, 3 and 5 min after boot.sh
 #                     started, a status snapshot and our /tmp logs go to
-#                     pcm4-tests/bootlogs/boot-NNNN/ (counter kept on the card,
+#                     pcm4ac-kit/bootlogs/boot-NNNN/ (counter kept on the card,
 #                     last 20 boots kept, 2 MB per boot), then this exits.
 #                     A log request seen after 240 s is ignored (its
 #                     snapshots would be gone); a restore request is taken
@@ -140,10 +140,12 @@ remount_card() {
 
 card_writable() {
     probe=$1/.pcm4-write-probe
-    if : > "$probe" 2>/dev/null; then rm -f "$probe"; return 0; fi
+    # 0.6.16: probe in a subshell; a failed redirection on the ':' special builtin
+    # ends a POSIX shell (dash), which would stop the watcher on a read-only card.
+    if (: > "$probe") 2>/dev/null; then rm -f "$probe"; return 0; fi
     case " $slots " in *" $1 "*) ;; *) return 1 ;; esac
     remount_card "$1" >/dev/null 2>&1 || return 1
-    : > "$probe" 2>/dev/null || return 1
+    (: > "$probe") 2>/dev/null || return 1
     rm -f "$probe"
 }
 
@@ -284,7 +286,7 @@ addon_identity() {
         jar_digest=$(digest_of "$addon_jar")
         echo "HMI add-on jar sha256 $jar_digest"
         expected=$(sed -n 's/^pcm4-cluster-addon\.jar|[^|]*|[^|]*|\([0-9a-f]*\)|.*$/\1/p' \
-            "$home/restore-kit/pcm4-tests/stage7/full/manifest" 2>/dev/null | sed -n 1p)
+            "$home/restore-kit/pcm4ac-kit/wired/full/manifest" 2>/dev/null | sed -n 1p)
         if [ -z "$expected" ]; then echo 'HMI add-on jar: no installed manifest to compare'
         elif [ "$jar_digest" = "$expected" ]; then echo 'HMI add-on jar: this version (with the settings page)'
         else echo 'HMI add-on jar: differs from this version'
@@ -293,7 +295,7 @@ addon_identity() {
         echo 'HMI add-on jar: absent'
     fi
     if [ -d "$root" ]; then
-        for marker in cn-hmi-callback identity.manifest; do
+        for marker in pcm4ac-hmi-callback identity.manifest; do
             if [ -e "$root/$marker" ]; then echo "present $marker"; else echo "absent $marker"; fi
         done
     else
@@ -338,7 +340,7 @@ status_snapshot() {
     else
         echo 'wireless CarPlay: not installed'
     fi
-    presence "$projection" enabled autostart stage6-db-enabled stage7-page-enabled initialize-settings
+    presence "$projection" enabled autostart settings-enabled page-enabled initialize-settings
     presence "$tmp" pcm4-cluster-disable pcm4-renderer-stop
     echo '== boot decision and stock service hold times'
     if plain_file "$ram/runtime.log"; then
@@ -346,7 +348,7 @@ status_snapshot() {
     fi
     echo '== HMI status files'
     tmp_copy pcm4-hmi-health.txt 40
-    tmp_copy pcm4-stage7-health 10
+    tmp_copy pcm4ac-page-health 10
     tmp_copy pcm4-db-health 20
     tmp_copy pcm4-flags-state 20
     tmp_copy pcm4-cluster-ready 10
@@ -394,10 +396,14 @@ write_logs() {
     if plain_file "$ram/iap2-align.log"; then
         tail -n 300 "$ram/iap2-align.log" | redact > "$dir/iap2-align.txt" 2>/dev/null || :
     fi
+    if plain_file "$ram/wifi-ap.log"; then
+        tail -n 600 "$ram/wifi-ap.log" | redact > "$dir/wifi-ap.txt" 2>/dev/null || :
+    fi
     tmp_copy pcm4-hmi.log 300 > "$dir/hmi-log.txt" 2>/dev/null || :
     {
         log_copy pcm4-smi-callback.log 800
         log_copy pcm4-boot-audio.log 100
+        log_copy pcm4-pair-window.log 100
         log_copy pcm4-bt-callback.log 500
         log_copy carplay_hook.log 600
         log_copy pcm4-hook.log 300
@@ -412,12 +418,12 @@ write_logs() {
 
 # Card folder for this boot: counter, rotation to the last $keep_boots.
 open_boot_dir() {
-    base=$1/pcm4-tests/bootlogs
-    mkdir -p "$base" 2>/dev/null || { say 'cannot create pcm4-tests/bootlogs'; return 1; }
+    base=$1/pcm4ac-kit/bootlogs
+    mkdir -p "$base" 2>/dev/null || { say 'cannot create pcm4ac-kit/bootlogs'; return 1; }
     number=$(next_number "$base/counter" "$base" boot)
     dir=$base/boot-$number
     mkdir "$dir" 2>/dev/null || { say "cannot create boot-$number"; return 1; }
-    say "logging to pcm4-tests/bootlogs/boot-$number"
+    say "logging to pcm4ac-kit/bootlogs/boot-$number"
     # Keep the last $keep_boots boot folders.
     ls "$base" 2>/dev/null | sed -n 's/^boot-\([0-9][0-9]*\)$/\1/p' | sort -n > "$gate/boots" 2>/dev/null
     total=$(wc -l < "$gate/boots" 2>/dev/null | awk '{ print $1 + 0 }')
@@ -510,7 +516,7 @@ kit_file() {
 build_kit() {
     kit=$1
     rm -rf "$kit"
-    mkdir -p "$kit/pcm4-wireless" "$kit/pcm4-tests" || return 1
+    mkdir -p "$kit/pcm4-wireless" "$kit/pcm4ac-kit" || return 1
     plain_file "$home/payload.sha256" || { echo 'restore kit: payload.sha256 missing'; return 1; }
     for rel in qnx-tools.sh pcm4-verify region.conf dispatch/btstack dispatch/smartphone_integrator; do
         kit_file "$rel" "$kit/pcm4-wireless/$rel" || return 1
@@ -524,9 +530,9 @@ build_kit() {
             kit_file "$rel" "$kit/pcm4-wireless/$rel" || return 1
         done < "$kit/pcm4-wireless/saved-pf.sha256"
     fi
-    for rel in stage6/action.sh stage6/complete.sh stage6/known-variants.manifest stage7/full/manifest \
+    for rel in wired/action.sh wired/complete.sh wired/known-variants.manifest wired/full/manifest \
         integration/install.sh integration/pcm4-verify pcm4tools.exe; do
-        kit_file "restore-kit/pcm4-tests/$rel" "$kit/pcm4-tests/$rel" || return 1
+        kit_file "restore-kit/pcm4ac-kit/$rel" "$kit/pcm4ac-kit/$rel" || return 1
     done
     cp "$home/payload.sha256" "$kit/pcm4-wireless/payload.sha256"
 }
@@ -568,11 +574,11 @@ boot_restore() {
         return 0
     fi
     sync
-    logs=$sd/pcm4-tests/logs
-    mkdir -p "$logs" 2>/dev/null || { say 'cannot create pcm4-tests/logs'; return 0; }
+    logs=$sd/pcm4ac-kit/logs
+    mkdir -p "$logs" 2>/dev/null || { say 'cannot create pcm4ac-kit/logs'; return 0; }
     number=$(next_number "$logs/restore-at-boot.counter" "$logs" restore-at-boot)
     log=$logs/restore-at-boot-$number.txt
-    say "restore requested; log pcm4-tests/logs/restore-at-boot-$number.txt"
+    say "restore requested; log pcm4ac-kit/logs/restore-at-boot-$number.txt"
     {
         echo 'PCM4 restore requested by pcm4-restore.txt at boot (renamed to pcm4-restore-done.txt).'
         echo "Installed: $(installed_text). The restore runs on the running system (as GEM Restore stock, from the $copy copy's files); stock takes effect at the next restart."

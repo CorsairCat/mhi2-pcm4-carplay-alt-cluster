@@ -6,6 +6,7 @@ Runs the real boot.sh and identity-check.sh against a fixture unit root
 (PCM4_WIRELESS_ROOT_PREFIX; identity-check.sh then uses shasum)."""
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -101,8 +102,78 @@ def main():
         out, log = boot()
         assert "hash skipped" not in log, log
 
-        # Wireless off: no identity work at all.
         (lsd / "lsd.jxe").rmdir()
+        (lsd / "development_activated").unlink()
+
+        # 0.6.17: the installer records the identity, so the first boot skips the hash.
+        manage = (HERE / "manage.sh").read_text()
+        record = re.search(r"^record_identity\(\) \{\n.*?^\}\n", manage, re.S | re.M).group(0)
+        select = (HERE / "region-select.sh").read_text()
+        handoff = re.search(r"^passed=\$ident_prefix/tmp/pcm4-identity\.passed\n.*?^fi\n", select,
+                            re.S | re.M).group(0)
+        (unit / "tmp").mkdir(exist_ok=True)
+        passed = unit / "tmp/pcm4-identity.passed"
+
+        card = Path(tmp) / "sd/pcm4-wireless"
+        card.mkdir(parents=True)
+        card_log = Path(tmp) / "sd/pcm4ac-kit/logs/identity-install.txt"
+        run_dir = unit / "ramdisk/var/run"
+
+        def install():
+            card_log.unlink(missing_ok=True)
+            script = (f"set -eu\nprefix={unit}\nroot={root}\nstate={state}\ncard={card}\n"
+                      f"run={run_dir}\nverify=/nonexistent\n{record}record_identity || :\n")
+            out = subprocess.run(["sh", "-c", script], text=True, capture_output=True, check=True).stdout
+            leftovers = [p.name for p in run_dir.glob(".pcm4-identity*")] + \
+                [p.name for p in state.glob("identity.digests*")]
+            assert not leftovers, leftovers
+            return out
+
+        def select_run():
+            profiles = Path(tmp) / "profiles"
+            (profiles / "m").mkdir(parents=True, exist_ok=True)
+            shutil.copy(manifest, profiles / "m/identity.manifest")
+            script = (f"set -eu\nident_prefix={unit}\nprofiles={profiles}\nmatched=m\n"
+                      f". {root}/identity-check.sh\n{handoff}")
+            subprocess.run(["sh", "-c", script], check=True)
+
+        # Region card: no record from select; the installer checks every file itself.
+        saved.unlink(missing_ok=True)
+        out = install()
+        assert "Firmware identity holds; recorded for the first boot." in out and saved.is_file(), out
+        rows = card_log.read_text()
+        assert "match need /eso/lib/libutil.so" in rows and "MISMATCH" not in rows, rows
+        out, log = boot()
+        assert out == "wireless BT" and "hash skipped" in log and "all firmware files match" not in log, (out, log)
+
+        # Universal card: select checked every file on this boot; the installer only compares sizes.
+        saved.unlink()
+        select_run()
+        assert passed.is_file() and "need /eso/lib/libutil.so" in passed.read_text()
+        out = install()
+        assert "checked by this card on this boot" in out and saved.is_file(), out
+        assert not card_log.exists(), "select route: select.sh already reports on the card"
+        out, log = boot()
+        assert "hash skipped" in log, log
+
+        # A stale or foreign select record is not trusted: full check.
+        saved.unlink()
+        passed.write_text("stale\n")
+        out = install()
+        assert "Firmware identity holds" in out and "checked by this card" not in out, out
+
+        # Firmware differs at install: nothing recorded, the first boot checks and stays wired.
+        saved.unlink()
+        passed.unlink()
+        lib.write_bytes(b"library-333")
+        out = install()
+        assert "WARNING: firmware files differ" in out and not saved.exists(), out
+        assert "MISMATCH need /eso/lib/libutil.so" in card_log.read_text(), card_log.read_text()
+        out, log = boot()
+        assert out == "wired BT" and "firmware files differ" in log, (out, log)
+        lib.write_bytes(b"library-1")
+
+        # Wireless off: no identity work at all.
         (state / "enabled").unlink()
         out, log_text = subprocess.run(["true"]), None
         shutil.rmtree(ram, ignore_errors=True)
@@ -110,7 +181,9 @@ def main():
                                 capture_output=True, timeout=30)
         assert result.stdout.strip() == "wired BT", result
     print("PASS identity fast path: full check saves sizes, unchanged sizes skip the hash, "
-          "size/manifest/development switch rehash, mismatch drops the cache and stays wired")
+          "size/manifest/development switch rehash, mismatch drops the cache and stays wired; "
+          "0.6.17 install record (select or installer check) skips the first-boot hash, "
+          "stale record rechecked, mismatch at install records nothing")
 
 
 if __name__ == "__main__":

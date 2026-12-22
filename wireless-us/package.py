@@ -49,8 +49,11 @@ def digest(data):
 def package(build, wired, output, profile="us-mu1476"):
     factory, stock_dio, wired_dio, readme = PROFILES[profile]
     payload = {name: (build / name).read_bytes() for name in PAYLOAD}
-    for name in ("boot.sh", "carplay-child.sh", "filter.awk", "runtime.sh", "qnx-tools.sh"):
+    for name in ("boot.sh", "carplay-child.sh", "qnx-tools.sh"):
         payload[name] = (HERE / name).read_bytes()
+    # The first US candidate's own runtime and filter (history/legacy-us/).
+    for name in ("filter.awk", "runtime.sh"):
+        payload[name] = (HERE / "history/legacy-us" / name).read_bytes()
     for name in ("btstack", "smartphone_integrator"):
         payload[f"dispatch/{name}"] = (
             "#!/bin/sh\n"

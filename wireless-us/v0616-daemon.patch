@@ -1,0 +1,157 @@
+diff -ru repro/daemon/src/lib.rs build/daemon/src/lib.rs
+--- repro/daemon/src/lib.rs	2026-12-19 16:03:38.246698473 -0800
++++ build/daemon/src/lib.rs	2026-12-20 19:40:24.590770571 -0800
+@@ -2687,7 +2687,30 @@
+             {
+                 stream.write_all(&cancel.encode()?)?;
+             }
+-            if let Some(peer) = new_probe.and_then(|w| w.peer) {
++            let new_probe = new_probe.and_then(|w| w.peer.map(|peer| (peer, w.pair)));
++            // 0.6.16: a phone that is not yet a CarPlay phone is dialled only when it
++            // bonded inside the pairing window (voice key long press or the settings
++            // page); known phones keep reconnecting on their own.
++            let new_probe = match new_probe {
++                Some((peer, pair)) if !recovery::new_peer_probe_allowed(&policy_path, peer, pair) => {
++                    eprintln!(
++                        "[wireless-bt] not dialling new phone {}: bonded outside the pairing window",
++                        receiver_control::PeerIdentity::from_sdk_address(peer).key
++                    );
++                    None
++                }
++                Some((peer, pair)) => {
++                    if pair {
++                        eprintln!(
++                            "[wireless-bt] pairing-window probe for {}",
++                            receiver_control::PeerIdentity::from_sdk_address(peer).key
++                        );
++                    }
++                    Some(peer)
++                }
++                None => None,
++            };
++            if let Some(peer) = new_probe {
+                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
+                 // Deleted earlier this trip and back in the bonded list: paired again.
+                 if let Some(i) = deleted_this_trip.iter().position(|p| *p == peer) {
+diff -ru repro/daemon/src/recovery.rs build/daemon/src/recovery.rs
+--- repro/daemon/src/recovery.rs	2026-12-16 07:10:02.597437450 -0800
++++ build/daemon/src/recovery.rs	2026-12-20 19:40:24.590770571 -0800
+@@ -896,6 +896,37 @@
+         .any(|d| d.eq_ignore_ascii_case(&key))
+ }
+ 
++/// 0.6.16: true iff `sdk_addr` (either byte order: the probe file and the policy
++/// keys differ by a reversal on some paths) is SI's `last_used` or a `known=` phone,
++/// i.e. a phone that has already used wireless CarPlay with this car.
++pub fn is_known_peer(path: &Path, sdk_addr: [u8; 6]) -> bool {
++    let Some(policy) = read_policy(path) else {
++        return false;
++    };
++    let mut reversed = sdk_addr;
++    reversed.reverse();
++    [sdk_addr, reversed].iter().any(|a| {
++        let key = format!(
++            "bt:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
++            a[0], a[1], a[2], a[3], a[4], a[5]
++        );
++        policy.last_used.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(&key))
++            || policy.known.iter().any(|k| k.eq_ignore_ascii_case(&key))
++    })
++}
++
++/// 0.6.16: the pairing gate. A new-peer probe for `peer` may dial when the phone is
++/// known, when the HMI tagged it as bonded inside the pairing window, or when the
++/// switch `pair-window.disabled` sits next to the policy store (pre-0.6.16 behaviour).
++pub fn new_peer_probe_allowed(path: &Path, peer: [u8; 6], pair: bool) -> bool {
++    pair || is_known_peer(path, peer) || pair_window_disabled(path)
++}
++
++/// 0.6.16 kill switch: `pair-window.disabled` next to `wireless_policy.conf`.
++pub fn pair_window_disabled(path: &Path) -> bool {
++    path.parent().is_some_and(|dir| dir.join("pair-window.disabled").exists())
++}
++
+ /// Read all eligible persisted peers (`last_used` first, followed by other
+ /// `known=` peers, excluding `denied=`) for multi-phone cold-start and `uap0`
+ /// presence discovery.
+@@ -1475,6 +1506,33 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn v0616_pairing_gate() {
++        let dir = std::env::temp_dir().join(format!("pcm4-pairgate-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("wireless_policy.conf");
++        let known = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
++        let last = [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6];
++        let fresh = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
++        // No policy yet: nothing is known; only a pairing-window bond dials.
++        assert!(!super::new_peer_probe_allowed(&path, fresh, false));
++        assert!(super::new_peer_probe_allowed(&path, fresh, true));
++        std::fs::write(
++            &path,
++            "wireless=1\nknown=bt:11:22:33:44:55:66\nlast_used=bt:A6:A5:A4:A3:A2:A1\n",
++        )
++        .unwrap();
++        assert!(super::is_known_peer(&path, known));
++        assert!(super::is_known_peer(&path, last), "reversed byte order counts");
++        assert!(!super::is_known_peer(&path, fresh));
++        assert!(super::new_peer_probe_allowed(&path, known, false));
++        assert!(!super::new_peer_probe_allowed(&path, fresh, false));
++        std::fs::write(dir.join("pair-window.disabled"), "").unwrap();
++        assert!(super::new_peer_probe_allowed(&path, fresh, false), "kill switch");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
+     use super::*;
+ 
+     #[test]
+diff -ru repro/daemon/src/uap_watch.rs build/daemon/src/uap_watch.rs
+--- repro/daemon/src/uap_watch.rs	2026-12-16 17:38:50.266426724 -0800
++++ build/daemon/src/uap_watch.rs	2026-12-20 19:40:24.590770571 -0800
+@@ -98,7 +98,11 @@
+             address.reverse();
+             Some(address)
+         });
+-        Some(BtWake { peer })
++        let pair = self
++            .last_content
++            .as_deref()
++            .is_some_and(|text| text.split_whitespace().nth(3) == Some("pair"));
++        Some(BtWake { peer, pair })
+     }
+ }
+ 
+@@ -161,6 +165,9 @@
+ 
+ pub(crate) struct BtWake {
+     pub peer: Option<[u8; 6]>,
++    /// 0.6.16: the HMI saw this phone bond inside the pairing window (fourth
++    /// token `pair`); only such a probe may dial a phone that is not yet known.
++    pub pair: bool,
+ }
+ 
+ #[cfg(target_os = "nto")]
+@@ -389,6 +396,20 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn v0616_probe_pair_token() {
++        let path = std::env::temp_dir().join(format!("pcm4-probe-{}", std::process::id()));
++        let _ = std::fs::remove_file(&path);
++        let mut watcher = super::BtWakeWatcher::new(path.clone());
++        std::fs::write(&path, "AA:BB:CC:DD:EE:FF 100 1\n").unwrap();
++        let wake = watcher.poll(10_000).expect("first probe");
++        assert!(wake.peer.is_some() && !wake.pair);
++        std::fs::write(&path, "AA:BB:CC:DD:EE:FF 200 2 pair\n").unwrap();
++        let wake = watcher.poll(20_000).expect("pair probe");
++        assert!(wake.peer.is_some() && wake.pair);
++        let _ = std::fs::remove_file(&path);
++    }
++
+     use super::*;
+ 
+     #[test]

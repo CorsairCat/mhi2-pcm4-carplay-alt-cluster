@@ -70,6 +70,14 @@ verify_factory() {
                 if [ -d "$root/wired" ]; then
                     target=$root/wired/${rel##*/}
                 fi
+                # 0.7.4: a profile may list one known non-stock SI (a binary
+                # FEC patch) as the alternate; si_patch_note warns about it.
+                if [ -n "$alternate" ] && [ "$rel" = eso/bin/apps/smartphone_integrator ]; then
+                    [ "${#alternate}" -eq 64 ] || return 1
+                    digest_matches "$target" "$digest" >/dev/null 2>&1 ||
+                        digest_matches "$target" "$alternate" || return 1
+                    continue
+                fi
                 ;;
             eso/bin/apps/dio_manager)
                 if [ -n "$alternate" ]; then
@@ -111,12 +119,35 @@ verify_services() {
 verify_saved_services() {
     [ -d "$root/wired" ] && [ ! -L "$root/wired" ] || return 1
     for service in $services; do
-        digest=$(awk -v path="eso/bin/apps/$service" '
-            $2 == path && NF == 2 && length($1) == 64 { print $1; n++ }
+        digests=$(awk -v path="eso/bin/apps/$service" '
+            $2 == path && length($1) == 64 && (NF == 2 ||
+                (NF == 3 && length($3) == 64 && path ~ /smartphone_integrator$/)) { print $1, $3; n++ }
             END { if (n != 1) exit 1 }
         ' "$card/factory.sha256") || return 1
-        digest_matches "$root/wired/$service" "$digest" || return 1
+        digest=${digests%% *}
+        alternate=${digests#* }
+        digest_matches "$root/wired/$service" "$digest" >/dev/null 2>&1 && continue
+        [ -n "$alternate" ] && digest_matches "$root/wired/$service" "$alternate" || return 1
     done
+}
+
+# 0.7.4: the factory SI is the profile's known FEC-patched variant (factory.sha256
+# alternate column). Wireless runs our SI built from the stock file, without
+# that patch; the user's own SI stays the wired copy. Warning only.
+si_patch_note() {
+    alternate=$(awk '$2 == "eso/bin/apps/smartphone_integrator" && NF == 3 { print $3 }' "$card/factory.sha256" 2>/dev/null) || alternate=
+    [ "${#alternate}" -eq 64 ] || return 0
+    target=$apps/smartphone_integrator
+    [ ! -d "$root/wired" ] || target=$root/wired/smartphone_integrator
+    digest_matches "$target" "$alternate" >/dev/null 2>&1 || return 0
+    echo 'NOTE: this smartphone_integrator is not the stock file. It carries a'
+    echo 'binary FEC patch (feature codes forced on). Wireless CarPlay runs our'
+    echo 'own SI built from the stock file, without that patch, so if your'
+    echo 'CarPlay depends on the patch, wireless CarPlay may be refused.'
+    echo 'Wired CarPlay keeps your file, and Restore stock puts it back.'
+    echo 'Please code CarPlay properly with M.I.B. + FEC (GEM > m.i.b. >'
+    echo 'add FECs / CP/AA coding) and restore the stock smartphone_integrator.'
+    echo 'Guide: https://stormeye818.github.io/porsche-carplay-tool/'
 }
 
 writable_app() {
@@ -155,12 +186,12 @@ fi
 if [ "$action" = backup ]; then
     verify_tree "$card" && verify_factory || fail 'The SD payload or target firmware identity differs.'
     sd=$card/..
-    wired=$sd/pcm4-tests/stage7/full/install.sh
+    wired=$sd/pcm4ac-kit/wired/full/install.sh
     [ -f "$wired" ] || fail 'The wired recovery tools are missing from this card.'
     if [ -n "$prefix" ]; then
         export PCM4_INSTALL_TEST=1 PCM4_INSTALL_ROOT="$prefix"
     fi
-    backups=$sd/pcm4-tests/backups
+    backups=$sd/pcm4ac-kit/backups
     mkdir -p "$backups" || fail 'Cannot write to SD1.'
     name=carplay-$(card_stamp)-$$
     mkdir "$backups/.$name" || fail 'Cannot create the recovery directory.'
@@ -183,15 +214,17 @@ if [ "$action" = backup ]; then
         service=${rel##*/}
         original=$apps/$service
         [ ! -d "$root/wired" ] || original=$root/wired/$service
-        cp -p "$original" "$draft/wireless/$service" &&
-            digest_matches "$draft/wireless/$service" "$digest" || fail "Backup verification failed for $service."
+        cp -p "$original" "$draft/wireless/$service" || fail "Backup verification failed for $service."
+        digest_matches "$draft/wireless/$service" "$digest" >/dev/null 2>&1 ||
+            { [ -n "$alternate" ] && digest_matches "$draft/wireless/$service" "$alternate"; } ||
+            fail "Backup verification failed for $service."
     done < "$card/factory.sha256"
     sync
     [ ! -e "$backups/$name" ] || fail 'That backup directory already exists.'
     mv "$draft" "$backups/$name"
     draft=
     sync
-    echo "Verified CarPlay recovery backup. pcm4-tests/backups/$name"
+    echo "Verified CarPlay recovery backup. pcm4ac-kit/backups/$name"
     exit 0
 fi
 
@@ -217,8 +250,9 @@ stop_wireless() {
         elapsed=$((elapsed + 1))
     done
     [ ! -f "$ram/runtime.pid" ] || fail "The wireless runtime is stopping. Restart PCM and select $1 again."
-    if [ -f "$root/cn-firewall.sh" ] && [ -f "$ram/filter.wired" ]; then
-        sh "$root/cn-firewall.sh" close || fail "Restart PCM to reload the stock firewall, then select $1 again."
+    firewall=$(installed_file firewall.sh)
+    if [ -f "$firewall" ] && [ -f "$ram/filter.wired" ]; then
+        sh "$firewall" close || fail "Restart PCM to reload the stock firewall, then select $1 again."
     fi
 }
 
@@ -281,6 +315,7 @@ fi
 
 echo 'Checking SD payload and firmware identity.'
 verify_tree "$card" && verify_factory || fail 'The SD payload or target firmware identity differs.'
+si_patch_note
 [ ! -L "$root" ] && [ ! -L "$state" ] || fail 'Unexpected wireless storage path.'
 
 # Upgrade (carplay.sh, v0.6.1): replace an installed wireless build with this
@@ -305,9 +340,10 @@ if [ "$action" = upgrade ] || [ "$action" = upgrade-check ]; then
         exit 0
     fi
     if [ -f "$root/saved-readback.sh" ]; then
-        [ -f "$card/saved-profiles.sh" ] && [ -f "$root/cn-firewall.rules" ] ||
+        rules=$(installed_file firewall.rules)
+        [ -f "$card/saved-profiles.sh" ] && [ -f "$rules" ] ||
             fail 'The saved firewall cannot be carried to this build. Use Restore stock.'
-        saved_firewall_upgrade upgrade-check "$root/cn-firewall.rules" ||
+        saved_firewall_upgrade upgrade-check "$rules" ||
             fail 'The saved firewall differs from the installed build. Use Restore stock.'
     fi
     if [ "$action" = upgrade-check ]; then
@@ -341,7 +377,7 @@ if [ "$action" = upgrade ] || [ "$action" = upgrade-check ]; then
     sync
     drop_mm_ipod_link 'Install or upgrade'
     if [ -f "$root/saved-readback.sh" ]; then
-        saved_firewall_upgrade upgrade "$root/cn-firewall.rules" ||
+        saved_firewall_upgrade upgrade "$rules" ||
             fail 'Could not update the saved firewall. Wired CarPlay works; select Install or upgrade again, or Restore stock.'
     fi
     echo 'Replacing the wireless build.'
@@ -374,7 +410,7 @@ fi
 
 session_receipt() {
     kill -0 "$pid" 2>/dev/null || return 1
-    if [ ! -f "$card/cn-media-receipt" ]; then
+    if [ ! -f "$card/pcm4ac-media-receipt" ]; then
         [ "$(cat "$ram/session.verified" 2>/dev/null)" = 1 ] || return 1
         echo 1
         return
@@ -398,7 +434,7 @@ if [ "$action" = install ]; then
     [ -f "$state/trial.consumed" ] && [ -f "$ram/active" ] &&
         [ -f "$ram/filter.applied" ] && [ -S "$prefix/tmp/carplay_si_control.sock" ] &&
         [ ! -f "$state/resetting" ] || fail 'Complete the trial before installing.'
-    if [ -f "$card/cn-firewall.sh" ]; then
+    if [ -f "$card/pcm4ac-firewall.sh" ]; then
         pid=$(cat "$ram/runtime.pid" 2>/dev/null) || fail 'Wireless is no longer running.'
         case $pid in ''|0|1|*[!0-9]*) fail 'Wireless is no longer running.' ;; esac
         receipt=$(session_receipt) ||
@@ -408,7 +444,7 @@ if [ "$action" = install ]; then
             [ -s "$ram/filter.applied" ] && [ "$(session_receipt)" = "$receipt" ] ||
                 fail 'The verified session ended during the firewall check. Wireless was not promoted.'
         else
-            sh "$root/cn-firewall.sh" check || fail 'Connect wireless CarPlay and complete a session before installing.'
+            sh "$root/pcm4ac-firewall.sh" check || fail 'Connect wireless CarPlay and complete a session before installing.'
         fi
     fi
     if [ -f "$card/cn-firewall-saved.sh" ]; then
@@ -464,7 +500,7 @@ if [ ! -d "$root" ]; then
     scratch=
 fi
 # umask 077 made the payload directory root-only. The HMI JVM checks the
-# cn-hmi-callback flag here, so keep the directory searchable. Pairing and
+# pcm4ac-hmi-callback flag here, so keep the directory searchable. Pairing and
 # trial state stay private under $state.
 chmod 755 "$root" || fail 'Could not set the payload directory mode.'
 
@@ -479,6 +515,49 @@ sync
 if [ -f "$card/saved-profiles.sh" ] && [ ! -f "$card/cn-firewall-saved.sh" ]; then
     saved_profiles apply || fail 'Could not stage the saved firewall. Reset can restore the factory profiles.'
 fi
+# 0.6.17: record the firmware identity now, so the first wireless boot skips
+# the 9-11 s hash (boot.sh reads $state/identity.sizes, the same record it
+# saves after a full check that held). The universal card checked every file
+# on this boot (select.sh, record in /tmp); a region card checks them here.
+# The record holds the installed manifest and every file size; boot.sh still
+# hashes everything when anything differs. A failed check records nothing.
+# The check's scratch files are in RAM (gone at restart if Install is cut
+# off); its per-file result is also copied to the card as
+# pcm4ac-kit/logs/identity-install.txt (paths and digests only).
+record_identity() {
+    [ -f "$root/identity.manifest" ] && [ -f "$root/identity-check.sh" ] || return 0
+    ident_prefix=$prefix
+    ident_cache=$run/.pcm4-identity.$$
+    ident_log=$card/../pcm4ac-kit/logs/identity-install.txt
+    . "$root/identity-check.sh"
+    rm -f "$state/identity.sizes"
+    ident_now=$(ident_sizes "$root/identity.manifest" 2>/dev/null) || ident_now=
+    if [ -z "$ident_now" ]; then
+        echo 'Firmware identity sizes could not be read; the first boot checks every file.'
+        return 0
+    fi
+    passed=$prefix/tmp/pcm4-identity.passed
+    if [ -f "$passed" ] && [ ! -L "$passed" ] && [ "$(cat "$passed" 2>/dev/null)" = "$ident_now" ]; then
+        echo 'Firmware identity checked by this card on this boot; recorded for the first boot.'
+    else
+        echo 'Checking the firmware identity for the first boot.'
+        : > "$ident_cache"
+        ident_result=0
+        ident_profile "$root/identity.manifest" > "$ident_cache.rows" 2>&1 || ident_result=1
+        { mkdir -p "${ident_log%/*}" && cp "$ident_cache.rows" "$ident_log"; } 2>/dev/null ||
+            echo 'Could not copy the identity result to the card.'
+        rm -f "$ident_cache" "$ident_cache.rows"
+        if [ "$ident_result" != 0 ]; then
+            echo 'WARNING: firmware files differ from this card. The trial boot will stay wired.'
+            return 0
+        fi
+        echo 'Firmware identity holds; recorded for the first boot.'
+    fi
+    { echo "$ident_now" > "$state/identity.sizes.tmp" &&
+        mv -f "$state/identity.sizes.tmp" "$state/identity.sizes"; } 2>/dev/null ||
+        rm -f "$state/identity.sizes.tmp" 2>/dev/null || :
+}
+record_identity || :
 : > "$state/trial.new"
 mv -f "$state/trial.new" "$state/trial.pending"
 sync

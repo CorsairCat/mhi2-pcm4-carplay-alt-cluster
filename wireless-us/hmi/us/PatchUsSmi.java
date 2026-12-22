@@ -3,21 +3,21 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * US K5186_1 / MU1476 driver for PatchCnSmi: the same hooks, the same helper
+ * US K5186_1 / MU1476 driver for PatchSmi: the same hooks, the same helper
  * classes and the same output layout, pinned to the US stock classes.
  *
- * Of the 16 classes PatchCnSmi hooks, 10 are byte-identical in the US and CN
+ * Of the 17 classes PatchSmi hooks, 11 are byte-identical in the US and CN
  * JXE conversions. The other 6 differ only in code that no hook touches (the
  * US terminalmode passes an IDSISmartphoneManager$ISmartphoneProperties into
  * TMDeviceControl, BTDSIController, StartService and StopService, and the
  * synthetic access$NNNN accessors are renumbered by one). Every hooked method
  * is bytecode-equivalent once each accessor is compared by what it does; see
- * wireless-us/hmi/us/MethodCmp.java. PatchCnSmi's own checks (accessor
+ * wireless-us/hmi/us/MethodCmp.java. PatchSmi's own checks (accessor
  * chain, one activation timeout, one deactivateDevice per listener, ASM
  * verification) run unchanged on the US classes.
  *
  * The CN pin of each replaced class is checked first, so a change to
- * PatchCnSmi's table stops this build instead of being overwritten.
+ * PatchSmi's table stops this build instead of being overwritten.
  *
  * Usage: PatchUsSmi us-stock.jar input-addon.jar probe-classes-dir output.jar
  */
@@ -25,7 +25,7 @@ public final class PatchUsSmi {
     private static final String TM = "de/audi/app/terminalmode/";
     private static final String STATE = TM + "device/TMDeviceControl$SM$BaseState$";
 
-    /** class, CN pin (as in PatchCnSmi), US pin (US JXE 1eccb000…, stock.jar f85ce460…). */
+    /** class, CN pin (as in PatchSmi), US pin (US JXE 1eccb000…, stock.jar f85ce460…). */
     static final String[][] US_PINS = {
         { TM + "device/TMDeviceControl",
           "86c4f9e4fa425690f6463f2ea9d73f528cbdc3c09402a22341270910ba90b310",
@@ -47,26 +47,27 @@ public final class PatchUsSmi {
           "ce301d629a64cd13fc9dd8891e84278869aec6a05d795bad6b385e9fb175a29f" },
     };
 
-    /** The 10 classes whose US stock bytes equal CN (pins used as they are;
-     *  0.6.12 added CurrentPlayingTrackHandler and TerminalModeBapCombi$AudioStateListener). */
-    static final int SAME_AS_CN = 10;
+    /** The 11 classes whose US stock bytes equal CN (pins used as they are;
+     *  0.6.12 added CurrentPlayingTrackHandler and TerminalModeBapCombi$AudioStateListener;
+     *  0.6.16 added sdsmanager SDSHMIListener, cd8d70f1 in both). */
+    static final int SAME_AS_CN = 11;
 
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
         if (args.length != 4) throw new IllegalArgumentException("usage: PatchUsSmi STOCK IN CLASSES OUT");
-        Field field = PatchCnSmi.class.getDeclaredField("STOCK");
+        Field field = PatchSmi.class.getDeclaredField("STOCK");
         field.setAccessible(true);
         Map<String, String> stock = (Map<String, String>) field.get(null);
         if (!(stock instanceof LinkedHashMap) || stock.size() != US_PINS.length + SAME_AS_CN) {
-            throw new IllegalStateException("PatchCnSmi pin table changed: " + stock.size() + " classes");
+            throw new IllegalStateException("PatchSmi pin table changed: " + stock.size() + " classes");
         }
         for (String[] pin : US_PINS) {
             if (!pin[1].equals(stock.get(pin[0]))) {
-                throw new IllegalStateException("PatchCnSmi CN pin changed for " + pin[0] + ": " + stock.get(pin[0]));
+                throw new IllegalStateException("PatchSmi CN pin changed for " + pin[0] + ": " + stock.get(pin[0]));
             }
             stock.put(pin[0], pin[2]); // same key: hook order is kept
         }
         System.out.println("US pins: " + US_PINS.length + " replaced, " + SAME_AS_CN + " shared with CN");
-        PatchCnSmi.main(args);
+        PatchSmi.main(args);
     }
 }

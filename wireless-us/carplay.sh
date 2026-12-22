@@ -5,7 +5,7 @@
 #   carplay.sh restore    everything back to stock
 #   carplay.sh status     what is installed and the next step
 # It only runs the verified installers in order: manage.sh (wireless) and
-# pcm4-tests/stage6/action.sh (wired). Each checks the files it changes
+# pcm4ac-kit/wired/action.sh (wired). Each checks the files it changes
 # against their records before it changes anything. Runs on MMX from the card.
 set -eu
 umask 077
@@ -15,7 +15,7 @@ unset LD_PRELOAD 2>/dev/null || :
 action=${1-}
 card=${2:-${0%/*}}
 prefix=${PCM4_WIRELESS_ROOT_PREFIX:-}
-tests=${card%/*}/pcm4-tests
+tests=${card%/*}/pcm4ac-kit
 app=$prefix/mnt/app
 root=$app/root/pcm4-wireless
 state=$prefix/mnt/persist/pcm4-wireless
@@ -24,6 +24,9 @@ projection=$app/root/pcm4-projection
 records=$prefix/mnt/persist/pcm4-carplay
 watcher=$app/root/pcm4-bootcard
 record=$records/installed
+# 0.7.0: one note at a fixed path that tells anyone looking at the unit what
+# this project placed or replaced. Install writes it, Restore stock removes it.
+note=$app/root/pcm4ac-INSTALLED.txt
 verify=$card/pcm4-verify
 . "$card/qnx-tools.sh"
 case $action in install|alt-only|restore|status) ;; *) echo 'Unknown CarPlay action.' >&2; exit 2 ;; esac
@@ -74,14 +77,14 @@ same_wireless() {
 # The wired install of this card: its receipt, its backup holding this card's
 # manifest, and every installed file with the manifest's digest.
 wired_current() {
-    [ -f "$projection/backup-path" ] && [ -f "$tests/stage7/full/manifest" ] || return 1
+    [ -f "$projection/backup-path" ] && [ -f "$tests/wired/full/manifest" ] || return 1
     backup=$(cat "$projection/backup-path")
     case $backup in "$app"/root/pcm4-backup-*) ;; *) return 1 ;; esac
-    files_match "$backup/manifest" "$tests/stage7/full/manifest" || return 1
-    [ "$(cat "$projection/complete-install" 2>/dev/null)" = stage7 ] || return 1
+    files_match "$backup/manifest" "$tests/wired/full/manifest" || return 1
+    [ "$(cat "$projection/complete-install" 2>/dev/null)" = wired ] || return 1
     while IFS='|' read -r source target mode expected original; do
         digest_matches "$prefix$target" "$expected" || return 1
-    done < "$tests/stage7/full/manifest"
+    done < "$tests/wired/full/manifest"
 }
 
 wired_state() {
@@ -98,11 +101,20 @@ manage() {
     sh "$card/manage.sh" "$1"
 }
 
+# 0.6.17: every install or upgrade also leaves a verified copy of the stock
+# recovery files on the SD card (pcm4ac-kit/backups/, as the GEM backup item).
+# The restore itself uses the copies on the unit; this one is for emergencies,
+# so a failure is reported and the install goes on.
+sd_backup() {
+    echo 'Copying the stock recovery files to the SD card (pcm4ac-kit/backups/).'
+    manage backup || echo 'WARNING: the SD card copy failed; the copy on the unit is kept. Continuing.'
+}
+
 # The wired installer refuses while wireless files exist unless it runs from
 # here with the wireless runtime stopped for this boot.
 wired() {
     echo "Wired step: $2"
-    PCM4_CARPLAY_ONE_PRESS=1 sh "$tests/stage6/action.sh" "$1"
+    PCM4_CARPLAY_ONE_PRESS=1 sh "$tests/wired/action.sh" "$1"
 }
 
 write_record() {
@@ -115,6 +127,66 @@ write_record() {
     } > "$record.new"
     mv -f "$record.new" "$record"
     sync
+    write_note "$1"
+}
+
+# Paths in the note are the unit's own (no test prefix).
+note_path() { echo "${1#"$prefix"}"; }
+
+note_body() {
+    echo '# pcm4ac - Porsche PCM4 CarPlay Alt Cluster (wired and wireless CarPlay add-on)'
+    echo '# https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster'
+    echo '# Written by the install card (carplay.sh); removed by "Restore stock".'
+    echo '# Every file or folder below was added or replaced by this project.'
+    echo '# Older names start with pcm4-; names from 0.7.0 start with pcm4ac-.'
+    echo 'project=pcm4ac'
+    echo "version=$version"
+    echo "profile=$region"
+    echo "package=$1"
+    echo '[wired]'
+    if [ -f "$tests/wired/full/manifest" ]; then
+        awk -F'|' 'NF >= 5 && $2 ~ /^\// { print ($5 == "NEW" ? "added " : "replaced ") $2 }' \
+            "$tests/wired/full/manifest"
+    fi
+    [ ! -d "$watcher" ] || echo "added $(note_path "$watcher")/ (boot-time SD card check: log and restore cards)"
+    echo "added $(note_path "$record") (install record)"
+    [ -d "$root" ] || return 0
+    echo '[wireless]'
+    echo "added $(note_path "$root")/ (wireless build; stock btstack and smartphone_integrator kept in wired/)"
+    echo "replaced $(note_path "$app")/eso/bin/apps/btstack (boot dispatcher)"
+    echo "replaced $(note_path "$app")/eso/bin/apps/smartphone_integrator (boot dispatcher)"
+    echo "added $(note_path "$state")/ (settings and pairing)"
+    if [ -f "$root/saved-readback.sh" ]; then
+        for profile in "$card"/saved-pf/modified/*; do
+            [ -f "$profile" ] && echo "replaced /mnt/system/etc/${profile##*/} (firewall profile)"
+        done
+        echo 'added /mnt/system/etc/pcm4-carplay-pf.conf (CarPlay firewall rules)'
+        echo 'added /mnt/persist/pcm4-cn-pf-originals/ (factory firewall profiles, used by Restore)'
+    fi
+}
+
+# Informational only: a failure is reported and never stops an install.
+write_note() {
+    if [ -z "$prefix" ] && ! mount -uw /mnt/app; then
+        echo "WARNING: could not write $(note_path "$note")."
+        return 0
+    fi
+    if note_body "$1" > "$note.new" 2>/dev/null && mv -f "$note.new" "$note"; then
+        sync
+    else
+        rm -f "$note.new" 2>/dev/null || :
+        echo "WARNING: could not write $(note_path "$note")."
+    fi
+    [ -n "$prefix" ] || mount -ur /mnt/app || :
+}
+
+remove_note() {
+    [ -e "$note" ] || [ -e "$note.new" ] || return 0
+    [ -n "$prefix" ] || mount -uw /mnt/app || return 1
+    rm -f "$note" "$note.new"
+    sync
+    [ -n "$prefix" ] || mount -ur /mnt/app || :
+    [ ! -e "$note" ]
 }
 
 # v0.6.7: the boot-time SD card check (pcm4-restore.txt / pcm4-log.txt) also
@@ -179,13 +251,14 @@ wired_install() {
         watcher_install
         return 0
     fi
-    wired stage7-install-all 'wired CarPlay, Alt Screen and CarPlay settings page' ||
+    wired wired-install 'wired CarPlay, Alt Screen and CarPlay settings page' ||
         fail 'The wired step failed. Its own recovery ran; wired CarPlay works. See the lines above.'
     watcher_install
 }
 
 first_step() {
     [ ! -f "$ram/active" ] || fail 'Wireless ran on this boot. Restart PCM, then select Install or upgrade again.'
+    sd_backup
     wired_install
     echo 'Wireless step: staging one wireless trial for the next boot.'
     manage test || fail 'The wireless trial could not be staged. See the lines above.'
@@ -207,12 +280,20 @@ install() {
             fi
             if same_wireless; then
                 manage pause || fail 'Nothing was changed. See the lines above.'
+                wired_install
             else
+                # 0.7.0: wired first, then wireless. A failed wired step leaves the
+                # older wired and wireless builds together, as they were; a failed
+                # wireless step leaves the new add-on, which also reads the older
+                # build's switch files (cn-*). Selecting Install again finishes.
                 echo "Upgrading wireless CarPlay from v$(installed_version) to v$version."
                 manage upgrade-check || fail 'Nothing was changed. See the lines above.'
-                manage upgrade || fail 'The wireless upgrade stopped. See the lines above.'
+                sd_backup
+                manage pause || fail 'Nothing was changed. See the lines above.'
+                wired_install
+                manage upgrade ||
+                    fail 'The wireless upgrade stopped. Wired CarPlay works; select Install or upgrade again. See the lines above.'
             fi
-            wired_install
             write_record full
             echo "DONE: CarPlay v$version installed. Restart PCM once."
             echo 'Wireless stays enabled and paired.'
@@ -269,10 +350,11 @@ restore() {
     if [ "$(wired_state)" = stock ]; then
         echo 'The wired files are already stock.'
     else
-        wired stage7-revert-stock 'restoring the stock wired files' ||
+        wired wired-restore 'restoring the stock wired files' ||
             fail 'The wired restore stopped. See the lines above.'
     fi
     watcher_remove || fail 'The boot-time SD card check could not be removed. See the lines above.'
+    remove_note || fail "Could not remove $(note_path "$note")."
     rm -rf "$records"
     sync
     echo 'DONE: CarPlay files are back to stock. Restart PCM once.'

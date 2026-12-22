@@ -1,7 +1,21 @@
 # Shared by the GEM actions and the on-unit wireless scripts.
+# cn-firewall-saved.sh: a pre-0.5 install-only layout; no current card or
+# install has it, so the second test is true on every current unit.
 saved_firewall_active() {
     [ -f "$root/saved-readback.sh" ] &&
         { [ ! -f "$root/cn-firewall-saved.sh" ] || [ -f "$ram/firewall.saved" ]; }
+}
+
+# 0.7.0 renamed the installed files from cn-* to pcm4ac-*. A card meeting an
+# install made by an older card (upgrade, reset, Collect logs) reads that
+# install's own name: installed_file firewall.sh -> $root/pcm4ac-firewall.sh,
+# or $root/cn-firewall.sh when only that one exists.
+installed_file() {
+    if [ ! -f "$root/pcm4ac-$1" ] && [ -f "$root/cn-$1" ]; then
+        echo "$root/cn-$1"
+    else
+        echo "$root/pcm4ac-$1"
+    fi
 }
 
 files_match() {
@@ -25,7 +39,7 @@ card_stamp() {
     if [ -n "${PCM4_WIRELESS_ROOT_PREFIX:-}" ]; then
         echo test
     else
-        stamp=$("$card/../pcm4-tests/pcm4tools.exe" stamp 2>/dev/null) || stamp=
+        stamp=$("$card/../pcm4ac-kit/pcm4tools.exe" stamp 2>/dev/null) || stamp=
         case $stamp in ''|*[!0-9-]*) stamp=boot ;; esac
         echo "$stamp"
     fi

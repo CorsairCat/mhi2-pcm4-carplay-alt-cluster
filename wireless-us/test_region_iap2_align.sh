@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs test_cn_iap2_align.sh against each region's real stock /etc/mm/iap2.cfg
+# Runs test_iap2_align.sh against each region's real stock /etc/mm/iap2.cfg
 # (extracted from the efs-system image into private/analysis/region-iap2 and
 # pinned by iap2_cfg_stock_sha256 in regions/<region>.conf). Skips a region
 # whose extract is not in this checkout.
@@ -16,7 +16,7 @@ for conf in "$here"/regions/*.conf; do
     [ -f "$cfg" ] || { echo "$region: no stock extract, skipped"; continue; }
     got=$(shasum -a 256 "$cfg" 2>/dev/null || sha256sum "$cfg")
     [ "${got%% *}" = "$want" ] || { echo "FAIL: $region stock iap2.cfg is not $want"; exit 1; }
-    out=$(IAP2_STOCK_FIXTURE=$cfg sh "$here/test_cn_iap2_align.sh") || { echo "$out"; echo "FAIL: $region"; exit 1; }
+    out=$(IAP2_STOCK_FIXTURE=$cfg sh "$here/test_iap2_align.sh") || { echo "$out"; echo "FAIL: $region"; exit 1; }
     echo "$region (stock ${want%"${want#????????}"}): $out"
     ran=$((ran + 1))
 done

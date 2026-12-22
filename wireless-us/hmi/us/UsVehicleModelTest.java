@@ -7,7 +7,7 @@ import java.lang.reflect.Proxy;
 /**
  * Runs the stock com.elektrobit.hmi.widgets.core.CarModelAndTypeMapper.init
  * of the stock.jar on the class path over a grid of sys consts 466 (class),
- * 467 (derivate) and 468 (supplement), and checks that CnVehicleData.modelName
+ * 467 (derivate) and 468 (supplement), and checks that Pcm4acVehicleData.modelName
  * names every car type the stock mapper picks. Region-neutral: run it with the
  * CN classes on the CN stock.jar and with the US classes on the US stock.jar.
  *
@@ -16,10 +16,10 @@ import java.lang.reflect.Proxy;
  * MAX_TYPE is the highest CAR_TYPE_* the stock mapper may return (CN 15, US 20).
  * Combinations the mapper leaves at its default 0 are skipped (except 4/4,
  * where 0 is the explicit Cayman), and so is the Panamera (class 6, derivate
- * 2 or 3), which the mapper files under the 911 and CnVehicleData names itself.
+ * 2 or 3), which the mapper files under the 911 and Pcm4acVehicleData names itself.
  */
 public final class UsVehicleModelTest {
-    /** Name CnVehicleData must give for each stock CAR_TYPE_* value. */
+    /** Name Pcm4acVehicleData must give for each stock CAR_TYPE_* value. */
     static final String[] NAMES = {
         "Cayman", "Boxster", "Macan", "Macan", "911 Cabriolet", "911", "911 Turbo Cabriolet", "911 Turbo",
         "911 Targa", "Cayenne", "Cayenne Turbo", "911 GT3", "911 GT2 RS", "911 GT3 RS", "Cayman GT4",
@@ -87,11 +87,11 @@ public final class UsVehicleModelTest {
             if (type < 0 || type > maxType) throw new AssertionError("type " + type + " for " + cls + "/" + der + "/" + sup);
             if (type == 0 && !(cls == 4 && der == 4)) continue;
             if (cls == 6 && (der == 2 || der == 3)) continue;
-            String got = CnVehicleData.modelName(cls, 0, der, sup);
+            String got = Pcm4acVehicleData.modelName(cls, 0, der, sup);
             if (!NAMES[type].equals(got)) {
-                throw new AssertionError(cls + "/" + der + "/" + sup + ": stock " + CONSTANTS[type] + ", CnVehicleData " + got);
+                throw new AssertionError(cls + "/" + der + "/" + sup + ": stock " + CONSTANTS[type] + ", Pcm4acVehicleData " + got);
             }
-            if ((got + " 1A2B").length() > CnVehicleData.NAME_MAX_CHARS) throw new AssertionError("long " + got);
+            if ((got + " 1A2B").length() > Pcm4acVehicleData.NAME_MAX_CHARS) throw new AssertionError("long " + got);
             seen[type] = true;
             checked++;
         }

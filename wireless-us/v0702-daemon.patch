@@ -1,0 +1,283 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index b68c11f..1f3f47c 100755
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,6 +4,7 @@
+ mod bt_reconnect;
+ mod stall_watch;
+ mod handover;
++mod wifi_settle;
+ mod np_keepalive;
+ /// 0.6.12: NowPlaying frames seen on the RFCOMM link (log rate only).
+ static NP_RFCOMM_RX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+@@ -1049,7 +1050,9 @@ fn step_control<
+         || receiver.is_media_active()
+         || receiver.cleanup_pending()
+         || waiting_for_bss
+-        || waiting_for_hmi;
++        || waiting_for_hmi
++        // 0.7.2: the phone's Wi-Fi link must be 15 s old (wifi_settle.rs).
++        || (!replies.is_empty() && link.generation().is_some_and(|g| wifi_settle::hold(g, now_ms)));
+     let mut accepted_replies = Vec::new();
+     for reply in replies {
+         if let Some(g) = link.generation() {
+@@ -1937,6 +1940,7 @@ fn serve_stream_inner<
+             }
+         }
+         let now_ms = time_ms();
++        wifi_settle::observe(now_ms);
+         let prev_tunnel_gen = tunnel.generation();
+         tunnel.poll(tunnel_listener, now_ms, config, &mut auth_factory, receiver);
+         if tunnel.generation().is_some() || tunnel.generation() != prev_tunnel_gen {
+@@ -2478,6 +2482,7 @@ fn serve_stream_inner<
+                 && !lost_link.is_busy()
+                 && !lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
+                 && pending_starts.is_empty()
++                && !(recovery.has_deferred(gen_id) && wifi_settle::hold(gen_id, now_ms))
+             {
+                 if let Some(reply) = recovery.resume_deferred(gen_id, available) {
+                     eprintln!(
+diff --git a/src/recovery.rs b/src/recovery.rs
+index 1ee7c87..f657477 100755
+--- a/src/recovery.rs
++++ b/src/recovery.rs
+@@ -1257,6 +1257,12 @@ impl Recovery {
+         self.deferred = true;
+         true
+     }
++    /// 0.7.2: an offer of `generation` is waiting in the deferral path.
++    pub fn has_deferred(&self, generation: u32) -> bool {
++        self.generation == Some(generation)
++            && self.deferred
++            && matches!(self.stage, Stage::Blocked | Stage::AwaitPeer)
++    }
+     /// Auto-resume an RFCOMM offer that was deferred while a synthetic session
+     /// owned the receiver or uap0 BSS was stopped. Never bypasses an explicit
+     /// policy denial or wired-active block.
+diff --git a/src/wifi_settle.rs b/src/wifi_settle.rs
+new file mode 100644
+index 0000000..07dc407
+--- /dev/null
++++ b/src/wifi_settle.rs
+@@ -0,0 +1,221 @@
++//! 0.7.2: Wi-Fi settle hold before a CarPlay session starts.
++//!
++//! On the CN car (0.7.0/0.7.1 logs, 6 cold boots) the phone joined the car's
++//! Wi-Fi about 0.7 s after the 0x5703 Wi-Fi details and the first session
++//! started about 6 s after that join: 5 of those 6 first sessions stopped
++//! within seconds. Every session that started 22 s or more after the join
++//! worked. Now an RFCOMM CarPlay offer waits until a station has been on the
++//! car's Wi-Fi for `SETTLE_MS` (seen by the 2 s `uap0 sta_list` sampler, so the
++//! real age is up to 2 s more), at most `MAX_HOLD_MS` from the first check.
++//! The offer goes through the existing deferral path (defer_offer /
++//! resume_deferred), so the receiver is not started while it waits.
++//!
++//! A redial (the phone already on the Wi-Fi) or a car without station data
++//! (`CP_STA_MONITOR=0`) is not held. The hold is per RFCOMM generation.
++//!
++//! Logged (no identifiers): when a station joins and leaves the car Wi-Fi with
++//! how long it stayed, and for every CarPlay start how long the phone had
++//! been on the Wi-Fi.
++
++use std::sync::Mutex;
++
++pub(crate) const SETTLE_MS: u64 = 15_000;
++pub(crate) const MAX_HOLD_MS: u64 = 25_000;
++
++#[derive(Debug, Default, Clone, PartialEq, Eq)]
++pub(crate) struct WifiSettle {
++    /// When the sampler first reported a station after reporting none.
++    joined_at: Option<u64>,
++    /// Generation being held, when the hold began and whether it was logged.
++    held: Option<(u32, u64)>,
++    /// Generation already released (no further holds or logs for it).
++    released: Option<u32>,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) enum Change {
++    None,
++    Joined,
++    /// Left after this many ms on the Wi-Fi.
++    Left(u64),
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) enum Verdict {
++    /// Start now without a hold (phone Wi-Fi age, if known).
++    Go(Option<u64>),
++    /// Already started for this generation: go, log nothing.
++    Done,
++    /// Hold; log once when the hold begins (age_ms of the join, if any).
++    HoldBegan(Option<u64>),
++    Holding,
++    /// Released after holding: phone Wi-Fi age, or None when the cap ended it.
++    Released { held_ms: u64, age_ms: Option<u64> },
++}
++
++impl WifiSettle {
++    /// `stations`: last sampler count (None = no data).
++    pub fn observe(&mut self, stations: Option<usize>, now: u64) -> Change {
++        match (stations, self.joined_at) {
++            (Some(0) | None, Some(at)) => {
++                self.joined_at = None;
++                Change::Left(now.saturating_sub(at))
++            }
++            (Some(n), None) if n > 0 => {
++                self.joined_at = Some(now);
++                Change::Joined
++            }
++            _ => Change::None,
++        }
++    }
++
++    pub fn check(&mut self, generation: u32, stations: Option<usize>, now: u64) -> Verdict {
++        self.observe(stations, now);
++        let age = self.joined_at.map(|at| now.saturating_sub(at));
++        if self.released == Some(generation) {
++            return Verdict::Done;
++        }
++        if stations.is_none() {
++            self.released = Some(generation);
++            return Verdict::Go(age);
++        }
++        let (began, fresh) = match self.held {
++            Some((g, at)) if g == generation => (at, false),
++            _ => (now, true),
++        };
++        if age.is_some_and(|a| a >= SETTLE_MS) || now.saturating_sub(began) >= MAX_HOLD_MS {
++            self.released = Some(generation);
++            self.held = None;
++            if fresh {
++                return Verdict::Go(age);
++            }
++            return Verdict::Released {
++                held_ms: now.saturating_sub(began),
++                age_ms: age.filter(|a| *a >= SETTLE_MS),
++            };
++        }
++        self.held = Some((generation, began));
++        if fresh { Verdict::HoldBegan(age) } else { Verdict::Holding }
++    }
++}
++
++static SETTLE: Mutex<WifiSettle> = Mutex::new(WifiSettle {
++    joined_at: None,
++    held: None,
++    released: None,
++});
++
++/// Called once per loop pass so the join time is taken when the sampler
++/// first reports the phone, not when an offer arrives.
++pub(crate) fn observe(now: u64) {
++    let stations = crate::wifi_ie::ap_station_count();
++    let change = match SETTLE.lock() {
++        Ok(mut s) => s.observe(stations, now),
++        Err(_) => return,
++    };
++    match change {
++        Change::Joined => eprintln!(
++            "[wifi-settle] phone on the car Wi-Fi (stations={}); CarPlay may start {} s after this",
++            stations.unwrap_or(0),
++            SETTLE_MS / 1000
++        ),
++        Change::Left(ms) => eprintln!("[wifi-settle] car Wi-Fi now empty; the phone was connected {ms} ms"),
++        Change::None => {}
++    }
++}
++
++/// True while the offer of `generation` must wait. Logs the hold and release.
++pub(crate) fn hold(generation: u32, now: u64) -> bool {
++    let Ok(mut s) = SETTLE.lock() else {
++        return false;
++    };
++    match s.check(generation, crate::wifi_ie::ap_station_count(), now) {
++        Verdict::Go(age) => {
++            match age {
++                Some(a) => eprintln!(
++                    "[wifi-settle] generation {generation}: CarPlay start, phone on the car Wi-Fi {a} ms"
++                ),
++                None => eprintln!(
++                    "[wifi-settle] generation {generation}: CarPlay start, phone Wi-Fi time unknown"
++                ),
++            }
++            false
++        }
++        Verdict::Done => false,
++        Verdict::Holding => true,
++        Verdict::HoldBegan(age) => {
++            match age {
++                Some(a) => eprintln!(
++                    "[wifi-settle] generation {generation}: holding the CarPlay start until the phone has been on the car Wi-Fi {} s (now {a} ms)",
++                    SETTLE_MS / 1000
++                ),
++                None => eprintln!(
++                    "[wifi-settle] generation {generation}: holding the CarPlay start; phone not on the car Wi-Fi yet (need {} s, at most {} s)",
++                    SETTLE_MS / 1000,
++                    MAX_HOLD_MS / 1000
++                ),
++            }
++            true
++        }
++        Verdict::Released { held_ms, age_ms } => {
++            match age_ms {
++                Some(a) => eprintln!(
++                    "[wifi-settle] generation {generation}: CarPlay start after holding {held_ms} ms, phone on the car Wi-Fi {a} ms"
++                ),
++                None => eprintln!(
++                    "[wifi-settle] generation {generation}: CarPlay start after holding {held_ms} ms (limit reached; phone Wi-Fi not settled)"
++                ),
++            }
++            false
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn fresh_join_is_held_until_settled() {
++        let mut s = WifiSettle::default();
++        s.observe(Some(0), 0);
++        s.observe(Some(1), 44_000); // phone joins
++        assert_eq!(s.check(1, Some(1), 50_000), Verdict::HoldBegan(Some(6_000)));
++        assert_eq!(s.check(1, Some(1), 58_999), Verdict::Holding);
++        assert_eq!(
++            s.check(1, Some(1), 59_000),
++            Verdict::Released { held_ms: 9_000, age_ms: Some(15_000) }
++        );
++        assert_eq!(s.check(1, Some(1), 59_100), Verdict::Done, "released once per generation");
++    }
++
++    #[test]
++    fn settled_phone_and_unknown_station_data_go_at_once() {
++        let mut s = WifiSettle::default();
++        s.observe(Some(1), 10_000);
++        assert_eq!(s.check(1, Some(1), 30_000), Verdict::Go(Some(20_000)), "redial: already 20 s on Wi-Fi");
++        let mut s = WifiSettle::default();
++        assert_eq!(s.check(1, None, 30_000), Verdict::Go(None), "no sampler data");
++        assert_eq!(s.check(1, None, 30_050), Verdict::Done, "logged once");
++    }
++
++    #[test]
++    fn hold_is_capped_when_the_phone_never_joins() {
++        let mut s = WifiSettle::default();
++        assert_eq!(s.check(2, Some(0), 40_000), Verdict::HoldBegan(None));
++        assert_eq!(s.check(2, Some(0), 64_999), Verdict::Holding);
++        assert_eq!(s.check(2, Some(0), 65_000), Verdict::Released { held_ms: 25_000, age_ms: None });
++    }
++
++    #[test]
++    fn rejoin_restarts_the_age_and_new_generation_is_held_again() {
++        let mut s = WifiSettle::default();
++        s.observe(Some(1), 0);
++        assert_eq!(s.check(1, Some(1), 20_000), Verdict::Go(Some(20_000)));
++        assert_eq!(s.observe(Some(0), 30_000), Change::Left(30_000)); // phone left
++        assert_eq!(s.observe(Some(1), 40_000), Change::Joined); // and came back
++        assert_eq!(s.observe(Some(1), 41_000), Change::None);
++        assert_eq!(s.check(2, Some(1), 42_000), Verdict::HoldBegan(Some(2_000)));
++        assert_eq!(s.check(2, Some(1), 55_000), Verdict::Released { held_ms: 13_000, age_ms: Some(15_000) });
++    }
++}

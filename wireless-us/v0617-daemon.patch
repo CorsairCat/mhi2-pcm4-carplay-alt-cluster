@@ -1,0 +1,1133 @@
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/src/control.rs pcm4-v0617/daemon/src/control.rs
+--- pcm4-v0616/build/daemon/src/control.rs	2026-12-19 16:03:38.246698473 -0800
++++ pcm4-v0617/daemon/src/control.rs	2026-12-21 09:21:11.394933765 -0800
+@@ -336,6 +336,9 @@
+     pending_peer_name: Option<String>,
+     wireless_available: bool,
+     wireless_refused: bool,
++    /// 0.6.17: 0x4E0D seen on this link / 0x4300 said available=false (kept).
++    wireless_status_seen: bool,
++    wireless_declined: bool,
+     metadata: std::collections::VecDeque<Vec<u8>>,
+     semantic: std::collections::VecDeque<Vec<u8>>,
+     identification_published: bool,
+@@ -359,6 +362,8 @@
+             pending_peer_name: None,
+             wireless_available: false,
+             wireless_refused: false,
++            wireless_status_seen: false,
++            wireless_declined: false,
+             metadata: std::collections::VecDeque::new(),
+             semantic: std::collections::VecDeque::new(),
+             identification_published: false,
+@@ -374,6 +379,19 @@
+     pub fn wireless_available(&self) -> bool {
+         self.phase == Phase::Authenticated && self.wireless_available
+     }
++    /// 0.6.17 stall watchdog: None until the phone sent 0x4E0D, Some(false) once
++    /// it reports Unavailable or declines in 0x4300.
++    pub fn wireless_status(&self) -> Option<bool> {
++        if self.wireless_declined {
++            return Some(false);
++        }
++        self.wireless_status_seen.then(|| self.wireless_available())
++    }
++    /// 0.6.17: the 0x4301 reply depends only on the car's own Wi-Fi settings, so
++    /// the car can offer it when the phone reported Available but never sent 0x4300.
++    pub fn car_start_session(&self) -> Option<Vec<u8>> {
++        (self.wireless_available() && !self.wireless_declined).then(|| self.start_session())
++    }
+     /// Returns true once after iOS explicitly reported wireless_available=false
+     /// in 0x4300 (user declined or disabled Wireless CarPlay on the phone).
+     pub fn take_wireless_refused(&mut self) -> bool {
+@@ -712,6 +730,7 @@
+                 );
+                 if !self.wireless_available {
+                     self.wireless_refused = true;
++                    self.wireless_declined = true;
+                     return Ok(None);
+                 }
+                 self.wireless_refused = false;
+@@ -722,6 +741,7 @@
+                     .map_err(|e| e.to_string())?
+                     .status;
+                 self.wireless_available = status == WirelessCarPlayStatus::Available;
++                self.wireless_status_seen = true;
+                 eprintln!(
+                     "[iap2] 0x4E0D WirelessCarPlayUpdate status={status:?} available={}",
+                     self.wireless_available
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/src/lib.rs pcm4-v0617/daemon/src/lib.rs
+--- pcm4-v0616/build/daemon/src/lib.rs	2026-12-20 19:40:24.590770571 -0800
++++ pcm4-v0617/daemon/src/lib.rs	2026-12-21 09:27:09.161640074 -0800
+@@ -2,7 +2,7 @@
+ //! This crate is an offline prototype; authentication and CarPlay control follow.
+ 
+ mod bt_reconnect;
+-mod phone_dial;
++mod stall_watch;
+ mod np_keepalive;
+ /// 0.6.12: NowPlaying frames seen on the RFCOMM link (log rate only).
+ static NP_RFCOMM_RX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+@@ -173,6 +173,14 @@
+                 "iAP2 not negotiated",
+             ));
+         }
++        // 0.6.17: every car-sent control message on the BT link (id, length).
++        if frame.len() >= 6 {
++            eprintln!(
++                "[iap2-tx] rfcomm 0x{:04X} len={}",
++                u16::from_be_bytes([frame[4], frame[5]]),
++                frame.len()
++            );
++        }
+         engine.send(CONTROL_SESSION_ID, frame, now_ms);
+         self.drain_engine();
+         Ok(())
+@@ -1689,6 +1697,10 @@
+ 
+ const RFCOMM_DISCONNECT_RETRY_MS: u64 = 5_000;
+ 
++/// 0.6.17: a "pair" tag makes the phone's next links eligible for the stall
++/// watchdog for this long (its first session normally starts well within it).
++const PAIR_TAG_MS: u64 = 10 * 60_000;
++
+ fn rfcomm_disconnect_due(sent: Option<(u32, u64)>, generation: u32, now_ms: u64) -> bool {
+     match sent {
+         None => true,
+@@ -1732,8 +1744,13 @@
+     let mut bt_forget = uap_watch::BtForgetWatcher::new("/tmp/carplay_bt_forget".into());
+     let mut pending_new_probe = PendingNewProbe::default();
+     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
+-    // 0.6.12: phone-dialled RFCOMM is closed and dialled by the car (phone_dial.rs).
+-    let mut phone_dial = phone_dial::PhoneDial::default();
++    // 0.6.17: stall watchdog on every RFCOMM link (stall_watch.rs; was phone_dial.rs).
++    let mut stall = stall_watch::StallWatch::default();
++    // 0.6.17: phones tagged "pair" by the HMI (new bond or pairing window) this drive.
++    let mut pair_tagged: Vec<([u8; 6], u64)> = Vec::new();
++    // 0.6.17: phones that said Unavailable or declined (0x4300 available=false)
++    // this drive: the car never calls them again on its own (they still may).
++    let mut declined_this_drive: Vec<[u8; 6]> = Vec::new();
+     // 0.6.12: phones deleted from the PCM list this trip. SI blocks them until
+     // reboot; one that is paired again is a new phone and gets that lifted.
+     let mut deleted_this_trip: Vec<[u8; 6]> = Vec::new();
+@@ -1819,12 +1836,27 @@
+                     }
+                     link.handle(frame, time_ms());
+                     if link.generation() != old_generation {
+-                        let car_busy = lost_link.is_busy() || lost_link.has_manual_priority();
+                         let new_peer = peer
+                             .as_ref()
+                             .and_then(|p| bt_reconnect::sdk_address(&p.key));
+                         if let Some(generation) = link.generation() {
+-                            if phone_dial.connected(generation, new_peer, time_ms(), car_busy) {
++                            let now = time_ms();
++                            pair_tagged.retain(|(_, at)| now.saturating_sub(*at) <= PAIR_TAG_MS);
++                            let tagged = new_peer.is_some_and(|a| pair_tagged.iter().any(|(p, _)| *p == a));
++                            let known = new_peer.is_some_and(|a| recovery::is_known_peer(&policy_path, a));
++                            let eligible = new_peer.is_some_and(|a| {
++                                !declined_this_drive.contains(&a)
++                                    && recovery::is_wireless_enabled_and_not_denied(&policy_path, a)
++                                    && (known || tagged || recovery::pair_window_disabled(&policy_path))
++                            });
++                            if stall.connected(
++                                generation,
++                                new_peer,
++                                now,
++                                eligible,
++                                tagged && !known,
++                                wifi_ie::ap_station_count(),
++                            ) {
+                                 eprintln!("[wireless-bt] RFCOMM gen={generation} was dialled by the phone");
+                             }
+                         }
+@@ -1923,7 +1955,9 @@
+             lost_link.forget_peer(&key);
+             pending_new_probe.forget_peer(&key);
+             if let Some(addr) = bt_reconnect::sdk_address(&key) {
+-                phone_dial.forget_peer(addr);
++                stall.forget_peer(addr);
++                pair_tagged.retain(|(p, _)| *p != addr);
++                declined_this_drive.retain(|p| *p != addr);
+                 if !deleted_this_trip.contains(&addr) && deleted_this_trip.len() < 32 {
+                     deleted_this_trip.push(addr);
+                 }
+@@ -1985,12 +2019,58 @@
+             || !pending_starts.is_empty()
+             || media_active
+             || tunnel.generation().is_some();
+-        if let phone_dial::Action::Close { generation, peer, why } =
+-            phone_dial.step(link.generation(), now_ms, waiting_for_hmi, available, dial_started)
++        let stall_view = stall_watch::View {
++            generation: link.generation(),
++            hmi_waiting: waiting_for_hmi,
++            status: match machine.as_ref().and_then(|m| m.wireless_status()) {
++                None => stall_watch::Status::Unknown,
++                Some(true) => stall_watch::Status::Available,
++                Some(false) => stall_watch::Status::Unavailable,
++            },
++            started: dial_started,
++            busy: lost_link.is_busy()
++                || lost_link.has_manual_priority()
++                || wired_active
++                || receiver.cleanup_pending(),
++            stations: wifi_ie::ap_station_count(),
++        };
++        if stall_view.status == stall_watch::Status::Unavailable
++            && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
++            && !declined_this_drive.contains(&addr)
++        {
++            eprintln!(
++                "[wireless-stall] {}: unavailable or declined; the car will not call it again this drive",
++                receiver_control::PeerIdentity::from_sdk_address(addr).key
++            );
++            if declined_this_drive.len() < 32 {
++                declined_this_drive.push(addr);
++            }
++            pair_tagged.retain(|(p, _)| *p != addr);
++        }
++        let stall_action = stall.step(now_ms, stall_view);
++        if let stall_watch::Action::WifiProbe { generation, peer, attempt } = stall_action {
++            let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
++            let armed = machine
++                .as_ref()
++                .and_then(|m| m.car_start_session())
++                .is_some_and(|reply| recovery.arm_stall_probe(generation, reply, now_ms));
++            match armed {
++                true => eprintln!(
++                    "[wireless-stall] gen={generation} {key}: attempt {attempt}: looking for CarPlay Control on the car Wi-Fi (car-made 0x4301)"
++                ),
++                false => {
++                    eprintln!(
++                        "[wireless-stall] gen={generation} {key}: attempt {attempt}: Wi-Fi step not possible on this link; closing BT next"
++                    );
++                    stall.wifi_probe_skipped(now_ms);
++                }
++            }
++        }
++        if let stall_watch::Action::Close { generation, peer, why } = stall_action
+             && rfcomm_disconnect_due(rfcomm_disconnect_sent, generation, now_ms)
+         {
+             eprintln!(
+-                "[wireless-bt] closing phone-dialled RFCOMM gen={generation} peer={} ({why}); the car dials it",
++                "[wireless-bt] closing RFCOMM gen={generation} peer={} ({why}); the car dials it",
+                 receiver_control::PeerIdentity::from_sdk_address(peer).key
+             );
+             let frame = BridgeFrame {
+@@ -2701,6 +2781,10 @@
+                 }
+                 Some((peer, pair)) => {
+                     if pair {
++                        pair_tagged.retain(|(p, _)| *p != peer);
++                        pair_tagged.push((peer, now_ms));
++                        // The user asked for this phone (window or menu): try again.
++                        declined_this_drive.retain(|p| *p != peer);
+                         eprintln!(
+                             "[wireless-bt] pairing-window probe for {}",
+                             receiver_control::PeerIdentity::from_sdk_address(peer).key
+@@ -2761,11 +2845,13 @@
+             }
+         }
+         if bt_reconnect.is_supported()
+-            && let Some(peer) = phone_dial.due_redial(now_ms, waiting_for_hmi || waiting_for_bss, occupied)
++            && let Some(peer) = stall.due_redial(now_ms, waiting_for_hmi || waiting_for_bss, occupied)
+         {
+             let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
+-            if recovery::is_wireless_enabled_and_not_denied(&policy_path, peer) {
+-                eprintln!("[wireless-bt] car dialling {key} after closing its phone-dialled RFCOMM");
++            if !declined_this_drive.contains(&peer)
++                && recovery::is_wireless_enabled_and_not_denied(&policy_path, peer)
++            {
++                eprintln!("[wireless-bt] car dialling {key} after closing its stalled RFCOMM");
+                 if let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path) {
+                     stream.write_all(&cancel.encode()?)?;
+                 }
+@@ -2780,7 +2866,7 @@
+         {
+             if frame.kind == TYPE_CONNECT_REQUEST {
+                 let addr: [u8; 6] = frame.data.as_slice().try_into().unwrap();
+-                phone_dial.requested(addr, now_ms);
++                stall.requested(addr, now_ms);
+                 let peer = receiver_control::PeerIdentity::from_sdk_address(addr);
+                 eprintln!("[wireless-bt] requesting outbound iAP2 for {} elapsed_ms={now_ms}", peer.key);
+             }
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/src/phone_dial.rs pcm4-v0617/daemon/src/phone_dial.rs
+--- pcm4-v0616/build/daemon/src/phone_dial.rs	2026-12-19 15:29:47.033088814 -0800
++++ pcm4-v0617/daemon/src/phone_dial.rs	1969-12-31 16:00:00.000000000 -0800
+@@ -1,218 +0,0 @@
+-//! 0.6.12: the car dials the CarPlay iAP2 RFCOMM link itself.
+-//!
+-//! US 0.6.11 logs: every wireless session that reached 0x4300 CarPlayAvailability
+-//! was car-dialled (graft `outbound RF_OPEN`). A phone-dialled link at 33 s, with
+-//! the HMI ready at 48.7 s, got identification, the Wi-Fi credentials (0x5703) and
+-//! 0x4E0D Available, but iOS never sent 0x4300, so there was no START and no
+-//! popup. Nothing dialled the phone again; the user had to reconnect Bluetooth
+-//! by hand until the car happened to dial first.
+-//!
+-//!  - A phone-dialled link that opens while the HMI gate is closed is closed,
+-//!    and the car dials the phone once the gate opens.
+-//!  - A phone-dialled link whose phone reports Available but sends no 0x4300
+-//!    within `SILENT_MS` is closed and dialled by the car, once per phone per
+-//!    boot, so a phone that keeps failing is never cycled.
+-//!
+-//! The dial is a bounded new-peer probe (`BtReconnect::trigger_new_peer_probe`):
+-//! a `denied=` phone or `wireless=0` is never dialled, and a phone deleted from
+-//! the PCM device list is dropped through `forget_peer`.
+-
+-/// A connect within this long of our own dial request for that phone is car-dialled.
+-pub(crate) const RECENT_REQUEST_MS: u64 = 30_000;
+-/// 0x4300 follows 0x4E0D Available within about 1 s in every working log.
+-pub(crate) const SILENT_MS: u64 = 8_000;
+-/// A redial not dispatched by then (gates never opened, car kept busy) is dropped.
+-pub(crate) const REDIAL_EXPIRE_MS: u64 = 120_000;
+-const MAX_RETRIED: usize = 16;
+-
+-#[derive(Debug, PartialEq, Eq)]
+-pub(crate) enum Action {
+-    None,
+-    /// Close this phone-dialled RFCOMM generation; the car dials `peer` afterwards.
+-    Close {
+-        generation: u32,
+-        peer: [u8; 6],
+-        why: &'static str,
+-    },
+-}
+-
+-struct Inbound {
+-    generation: u32,
+-    peer: [u8; 6],
+-    available_since: Option<u64>,
+-    closing: bool,
+-}
+-
+-#[derive(Default)]
+-pub(crate) struct PhoneDial {
+-    last_request: Option<([u8; 6], u64)>,
+-    inbound: Option<Inbound>,
+-    redial: Option<([u8; 6], u64)>,
+-    retried: Vec<[u8; 6]>,
+-}
+-
+-impl PhoneDial {
+-    /// The car asked the graft to dial `peer`.
+-    pub fn requested(&mut self, peer: [u8; 6], now: u64) {
+-        self.last_request = Some((peer, now));
+-    }
+-
+-    /// A new RFCOMM generation is up. `car_busy`: a lost-link or manual probe of
+-    /// the car may own it. Returns true when the phone dialled it.
+-    pub fn connected(&mut self, generation: u32, peer: Option<[u8; 6]>, now: u64, car_busy: bool) -> bool {
+-        self.inbound = None;
+-        let Some(peer) = peer else { return false };
+-        let ours = matches!(self.last_request,
+-            Some((p, at)) if p == peer && now.saturating_sub(at) <= RECENT_REQUEST_MS);
+-        if ours || car_busy {
+-            return false;
+-        }
+-        self.inbound = Some(Inbound { generation, peer, available_since: None, closing: false });
+-        true
+-    }
+-
+-    /// Once per loop. `started`: 0x4300 led to a session (START queued, receiver,
+-    /// Wi-Fi tunnel); the link is then left alone for good.
+-    pub fn step(
+-        &mut self,
+-        generation: Option<u32>,
+-        now: u64,
+-        hmi_waiting: bool,
+-        available: bool,
+-        started: bool,
+-    ) -> Action {
+-        let Some(link) = self.inbound.as_mut() else { return Action::None };
+-        if generation != Some(link.generation) || started {
+-            self.inbound = None;
+-            return Action::None;
+-        }
+-        if link.closing {
+-            return Action::None;
+-        }
+-        let why = if hmi_waiting {
+-            "opened before the HMI was ready"
+-        } else if available {
+-            let since = *link.available_since.get_or_insert(now);
+-            if now.saturating_sub(since) < SILENT_MS || self.retried.contains(&link.peer) {
+-                return Action::None;
+-            }
+-            if self.retried.len() < MAX_RETRIED {
+-                self.retried.push(link.peer);
+-            }
+-            "Available but no 0x4300"
+-        } else {
+-            link.available_since = None;
+-            return Action::None;
+-        };
+-        link.closing = true;
+-        self.redial = Some((link.peer, now.saturating_add(REDIAL_EXPIRE_MS)));
+-        Action::Close { generation: link.generation, peer: link.peer, why }
+-    }
+-
+-    /// The phone to dial now, once the gates are open and the bridge is free.
+-    pub fn due_redial(&mut self, now: u64, gates_waiting: bool, occupied: bool) -> Option<[u8; 6]> {
+-        let (peer, expires) = self.redial?;
+-        if now > expires {
+-            self.redial = None;
+-            return None;
+-        }
+-        if gates_waiting || occupied {
+-            return None;
+-        }
+-        self.redial = None;
+-        Some(peer)
+-    }
+-
+-    /// A phone deleted from the PCM device list is never dialled.
+-    pub fn forget_peer(&mut self, peer: [u8; 6]) {
+-        if self.redial.is_some_and(|(p, _)| p == peer) {
+-            self.redial = None;
+-        }
+-        self.retried.retain(|p| *p != peer);
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    const A: [u8; 6] = [0x10, 1, 2, 3, 4, 5];
+-    const B: [u8; 6] = [0x20, 1, 2, 3, 4, 5];
+-
+-    #[test]
+-    fn car_dialled_links_are_left_alone() {
+-        let mut d = PhoneDial::default();
+-        d.requested(A, 80_000);
+-        assert!(!d.connected(1, Some(A), 81_000, false));
+-        assert_eq!(d.step(Some(1), 81_000, true, false, false), Action::None);
+-        assert_eq!(d.step(Some(1), 99_000, false, true, false), Action::None);
+-        // A lost-link or manual probe may own a link to another phone.
+-        assert!(!d.connected(2, Some(B), 82_000, true));
+-        // An old request does not make a later phone-dialled link ours.
+-        assert!(d.connected(3, Some(A), 200_000, false));
+-        assert!(!d.connected(4, None, 200_000, false));
+-    }
+-
+-    #[test]
+-    fn phone_dialled_before_hmi_ready_is_closed_and_redialled_after() {
+-        let mut d = PhoneDial::default();
+-        assert!(d.connected(1, Some(A), 33_400, false));
+-        assert_eq!(
+-            d.step(Some(1), 33_400, true, false, false),
+-            Action::Close { generation: 1, peer: A, why: "opened before the HMI was ready" }
+-        );
+-        assert_eq!(d.step(Some(1), 33_500, true, true, false), Action::None, "closed once");
+-        assert_eq!(d.due_redial(40_000, true, false), None, "HMI still starting");
+-        assert_eq!(d.due_redial(48_800, false, true), None, "link still closing");
+-        assert_eq!(d.step(None, 48_800, false, false, false), Action::None);
+-        assert_eq!(d.due_redial(48_900, false, false), Some(A));
+-        assert_eq!(d.due_redial(49_000, false, false), None, "dialled once");
+-    }
+-
+-    #[test]
+-    fn silent_phone_is_closed_once_per_boot() {
+-        let mut d = PhoneDial::default();
+-        assert!(d.connected(1, Some(A), 100_000, false));
+-        assert_eq!(d.step(Some(1), 100_000, false, false, false), Action::None);
+-        assert_eq!(d.step(Some(1), 103_000, false, true, false), Action::None);
+-        assert_eq!(d.step(Some(1), 110_000, false, true, false), Action::None, "7 s silent");
+-        assert_eq!(
+-            d.step(Some(1), 111_000, false, true, false),
+-            Action::Close { generation: 1, peer: A, why: "Available but no 0x4300" }
+-        );
+-        assert_eq!(d.due_redial(112_000, false, false), Some(A));
+-        // The phone dials in again and stays silent: left alone this time.
+-        assert!(d.connected(2, Some(A), 130_000, false));
+-        assert_eq!(d.step(Some(2), 130_000, false, true, false), Action::None);
+-        assert_eq!(d.step(Some(2), 150_000, false, true, false), Action::None);
+-        assert_eq!(d.due_redial(151_000, false, false), None);
+-    }
+-
+-    #[test]
+-    fn started_or_unavailable_phones_are_never_closed() {
+-        let mut d = PhoneDial::default();
+-        assert!(d.connected(1, Some(A), 100_000, false));
+-        assert_eq!(d.step(Some(1), 100_000, false, true, false), Action::None);
+-        assert_eq!(d.step(Some(1), 101_000, false, true, true), Action::None, "0x4300 started a session");
+-        assert_eq!(d.step(Some(1), 120_000, false, true, false), Action::None, "no longer watched");
+-        // A phone that reports Unavailable (or refused in 0x4300) is never cycled.
+-        assert!(d.connected(2, Some(B), 200_000, false));
+-        assert_eq!(d.step(Some(2), 200_000, false, false, false), Action::None);
+-        assert_eq!(d.step(Some(2), 260_000, false, false, false), Action::None);
+-        // Available only after a pause: the 8 s count starts at Available.
+-        assert_eq!(d.step(Some(2), 261_000, false, true, false), Action::None);
+-        assert_eq!(d.step(Some(2), 268_000, false, true, false), Action::None);
+-        assert!(matches!(d.step(Some(2), 269_100, false, true, false), Action::Close { .. }));
+-    }
+-
+-    #[test]
+-    fn deleted_phone_and_stale_redial_are_dropped() {
+-        let mut d = PhoneDial::default();
+-        assert!(d.connected(1, Some(A), 30_000, false));
+-        assert!(matches!(d.step(Some(1), 30_000, true, false, false), Action::Close { .. }));
+-        d.forget_peer(A);
+-        assert_eq!(d.due_redial(50_000, false, false), None, "deleted from the PCM list");
+-        assert!(d.connected(2, Some(B), 30_000, false));
+-        assert!(matches!(d.step(Some(2), 30_000, true, false, false), Action::Close { .. }));
+-        assert_eq!(d.due_redial(30_000 + REDIAL_EXPIRE_MS + 1, false, false), None, "expired");
+-    }
+-}
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/src/recovery.rs pcm4-v0617/daemon/src/recovery.rs
+--- pcm4-v0616/build/daemon/src/recovery.rs	2026-12-20 19:40:24.590770571 -0800
++++ pcm4-v0617/daemon/src/recovery.rs	2026-12-21 09:25:17.663551695 -0800
+@@ -1410,6 +1410,24 @@
+     pub fn is_probing(&self) -> bool {
+         self.probing
+     }
++    /// 0.6.17 stall watchdog: the phone reported Available on this link but sent
++    /// no 0x4300. Hold the car-made 0x4301 reply and look for the phone's CarPlay
++    /// Control service on the car Wi-Fi now (Apple: the head unit starts the
++    /// session through CarPlay Control); a reachable phone is started exactly as
++    /// after 0x4300. Only for a link that has not offered or started anything.
++    pub fn arm_stall_probe(&mut self, generation: u32, reply: Vec<u8>, now: u64) -> bool {
++        if self.generation != Some(generation)
++            || self.stage != Stage::Dormant
++            || self.template.is_some()
++            || self.probing
++        {
++            return false;
++        }
++        self.template = Some(reply);
++        self.stage = Stage::AwaitPeer;
++        self.due = now;
++        true
++    }
+     #[cfg(any(test, target_os = "nto"))]
+     pub fn probe_due(&mut self, now: u64, available: bool) -> Option<u32> {
+         if !available
+@@ -2029,4 +2047,25 @@
+             ConnectRetryAction::RetryConnect(_)
+         ));
+     }
++
++    /// 0.6.17 stall watchdog: Available, no 0x4300. The car-made 0x4301 goes
++    /// through the same probe -> reachable -> START path as a 0x4300 offer.
++    #[test]
++    fn stall_probe_hands_the_car_made_reply_to_a_reachable_phone() {
++        let mut r = Recovery::default();
++        r.reset(Some(7));
++        assert!(!r.arm_stall_probe(6, vec![0x43, 0x01], 1_000), "other generation");
++        assert!(r.arm_stall_probe(7, vec![0x43, 0x01], 1_000));
++        assert!(!r.arm_stall_probe(7, vec![0x43, 0x01], 1_000), "once per link");
++        assert_eq!(r.probe_due(1_000, false), None, "only while Available");
++        assert_eq!(r.probe_due(1_000, true), Some(7));
++        assert_eq!(r.reachable(7, true), Some(vec![0x43, 0x01]));
++        assert!(r.is_session_active());
++
++        // A link that already offered (0x4300 came) is never re-armed.
++        let mut r = Recovery::default();
++        r.reset(Some(8));
++        assert!(r.offer(8, vec![1]));
++        assert!(!r.arm_stall_probe(8, vec![2], 0));
++    }
+ }
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/src/stall_watch.rs pcm4-v0617/daemon/src/stall_watch.rs
+--- pcm4-v0616/build/daemon/src/stall_watch.rs	1969-12-31 16:00:00.000000000 -0800
++++ pcm4-v0617/daemon/src/stall_watch.rs	2026-12-21 09:24:54.963126355 -0800
+@@ -0,0 +1,516 @@
++//! 0.6.17: stall watchdog on every CarPlay iAP2 RFCOMM link (replaces the 0.6.12
++//! phone_dial.rs, which watched phone-dialled links only).
++//!
++//! In every working session the phone sends 0x4300 CarPlayAvailability within
++//! about 1 s of 0x4E0D Available, and was already on the car Wi-Fi when its
++//! Bluetooth link came up. In the failures it reported Available, joined the
++//! car Wi-Fi, and then sent nothing. 0.6.15 reports showed the same on
++//! car-dialled links, which 0.6.12 never watched.
++//!
++//! Per link, until a session starts:
++//!  - A phone-dialled link opened while the HMI gate is closed is closed, and
++//!    the car dials the phone once the gate opens (0.6.12 rule, no attempt used).
++//!  - Stalled = Available, no 0x4300, and either the phone joined the car Wi-Fi
++//!    `JOINED_QUIET_MS` ago or Available is `SILENT_MS` old; or no 0x4E0D at
++//!    all `NO_STATUS_MS` after the link opened.
++//!  - Recovery 1 (Wi-Fi, Apple's documented route): look for the phone's
++//!    CarPlay Control service on the car Wi-Fi and connect it, with the
++//!    car-made 0x4301 (`Recovery::arm_stall_probe`). Skipped when no 0x4E0D.
++//!  - Recovery 2 (Bluetooth): `WIFI_GRACE_MS` later, still nothing: close the
++//!    link and the car dials the phone. A phone pairing for the first time
++//!    keeps its link at least `NEW_PHONE_HOLD_MS`, so an iOS prompt on screen
++//!    is not cut off.
++//!  - At most `MAX_ATTEMPTS` per phone per drive, spaced by `ATTEMPT_GAP_MS`;
++//!    a session start resets the count. No action while the phone reports
++//!    Unavailable or declined, while the car is busy with another recovery or
++//!    session, or for a phone that is not eligible (unknown phone outside a new
++//!    bond or the pairing window, denied phone, wireless off).
++
++/// A connect within this long of our own dial request for that phone is car-dialled.
++pub(crate) const RECENT_REQUEST_MS: u64 = 30_000;
++/// The phone is on the car Wi-Fi and Available; 0x4300 is overdue after this.
++pub(crate) const JOINED_QUIET_MS: u64 = 2_000;
++/// Available but not (seen) on the car Wi-Fi.
++pub(crate) const SILENT_MS: u64 = 8_000;
++/// Link up, identification done or not, but never any 0x4E0D.
++pub(crate) const NO_STATUS_MS: u64 = 20_000;
++/// The Wi-Fi CarPlay Control attempt gets this long before the BT link is cycled.
++pub(crate) const WIFI_GRACE_MS: u64 = 10_000;
++/// A phone pairing for the first time keeps its link at least this long.
++pub(crate) const NEW_PHONE_HOLD_MS: u64 = 45_000;
++pub(crate) const MAX_ATTEMPTS: u8 = 3;
++/// Earliest start of attempt N after attempt N-1 ended (first: 2 s after trigger
++/// conditions, which `JOINED_QUIET_MS` already covers).
++pub(crate) const ATTEMPT_GAP_MS: [u64; 3] = [0, 10_000, 30_000];
++/// A redial not dispatched by then (gates never opened, car kept busy) is dropped.
++pub(crate) const REDIAL_EXPIRE_MS: u64 = 120_000;
++const MAX_PEERS: usize = 16;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum Status {
++    /// No 0x4E0D yet.
++    Unknown,
++    Available,
++    /// 0x4E0D Unavailable or 0x4300 available=false.
++    Unavailable,
++}
++
++/// What the loop knows this turn.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct View {
++    pub generation: Option<u32>,
++    pub hmi_waiting: bool,
++    pub status: Status,
++    /// A session started or is starting (START queued, receiver, tunnel).
++    pub started: bool,
++    /// Lost-link, manual or other recovery owns the car right now.
++    pub busy: bool,
++    /// `uap0` station count, if sampled.
++    pub stations: Option<usize>,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) enum Action {
++    None,
++    /// Recovery 1: CarPlay Control on the car Wi-Fi with the car-made 0x4301.
++    WifiProbe { generation: u32, peer: [u8; 6], attempt: u8 },
++    /// Recovery 2, or the HMI-not-ready rule: close; the car dials `peer`.
++    Close { generation: u32, peer: [u8; 6], why: &'static str },
++}
++
++struct Watched {
++    generation: u32,
++    peer: [u8; 6],
++    phone_dialled: bool,
++    new_phone: bool,
++    opened: u64,
++    stations_at_open: Option<usize>,
++    joined_at: Option<u64>,
++    available_since: Option<u64>,
++    probed_at: Option<u64>,
++    wifi_skipped: bool,
++    closing: bool,
++    gave_up_logged: bool,
++}
++
++#[derive(Clone, Copy)]
++struct Budget {
++    peer: [u8; 6],
++    used: u8,
++    next_allowed: u64,
++}
++
++#[derive(Default)]
++pub(crate) struct StallWatch {
++    last_request: Option<([u8; 6], u64)>,
++    watched: Option<Watched>,
++    redial: Option<([u8; 6], u64)>,
++    budgets: Vec<Budget>,
++}
++
++fn key(peer: [u8; 6]) -> String {
++    crate::receiver_control::PeerIdentity::from_sdk_address(peer).key
++}
++
++impl StallWatch {
++    /// The car asked the graft to dial `peer`.
++    pub fn requested(&mut self, peer: [u8; 6], now: u64) {
++        self.last_request = Some((peer, now));
++    }
++
++    /// A new RFCOMM generation is up. `eligible`: wireless on, not denied, and a
++    /// known CarPlay phone or one tagged pair (new bond / pairing window).
++    /// Returns true when the phone dialled it.
++    pub fn connected(
++        &mut self,
++        generation: u32,
++        peer: Option<[u8; 6]>,
++        now: u64,
++        eligible: bool,
++        new_phone: bool,
++        stations: Option<usize>,
++    ) -> bool {
++        self.watched = None;
++        let Some(peer) = peer else { return false };
++        let ours = matches!(self.last_request,
++            Some((p, at)) if p == peer && now.saturating_sub(at) <= RECENT_REQUEST_MS);
++        let who = if ours { "car" } else { "phone" };
++        if !eligible {
++            eprintln!(
++                "[wireless-stall] gen={generation} {} dialled by the {who}: not a CarPlay phone here (unknown outside pairing, denied or wireless off); not watched",
++                key(peer)
++            );
++            return !ours;
++        }
++        eprintln!(
++            "[wireless-stall] watching gen={generation} {} dialled by the {who}{} stations={}",
++            key(peer),
++            if new_phone { " (new phone)" } else { "" },
++            stations.map_or("?".into(), |n| n.to_string())
++        );
++        self.watched = Some(Watched {
++            generation,
++            peer,
++            phone_dialled: !ours,
++            new_phone,
++            opened: now,
++            stations_at_open: stations,
++            // Already on the car Wi-Fi when the link opened (the working pattern).
++            joined_at: stations.filter(|n| *n > 0).map(|_| now),
++            available_since: None,
++            probed_at: None,
++            wifi_skipped: false,
++            closing: false,
++            gave_up_logged: false,
++        });
++        !ours
++    }
++
++    fn budget(&mut self, peer: [u8; 6]) -> &mut Budget {
++        if let Some(i) = self.budgets.iter().position(|b| b.peer == peer) {
++            return &mut self.budgets[i];
++        }
++        if self.budgets.len() >= MAX_PEERS {
++            self.budgets.remove(0);
++        }
++        self.budgets.push(Budget { peer, used: 0, next_allowed: 0 });
++        self.budgets.last_mut().unwrap()
++    }
++
++    fn close(&mut self, now: u64, why: &'static str, spend: bool) -> Action {
++        let (generation, peer) = {
++            let w = self.watched.as_mut().unwrap();
++            w.closing = true;
++            (w.generation, w.peer)
++        };
++        if spend {
++            let budget = self.budget(peer);
++            let gap = ATTEMPT_GAP_MS.get(budget.used as usize).copied().unwrap_or(0);
++            budget.next_allowed = now.saturating_add(gap);
++        }
++        self.redial = Some((peer, now.saturating_add(REDIAL_EXPIRE_MS)));
++        Action::Close { generation, peer, why }
++    }
++
++    /// Once per loop.
++    pub fn step(&mut self, now: u64, view: View) -> Action {
++        let Some(w) = self.watched.as_mut() else { return Action::None };
++        if view.generation != Some(w.generation) {
++            self.watched = None;
++            return Action::None;
++        }
++        if view.started {
++            let peer = w.peer;
++            eprintln!("[wireless-stall] gen={} {}: session started; watch ended", w.generation, key(peer));
++            self.watched = None;
++            self.budgets.retain(|b| b.peer != peer);
++            return Action::None;
++        }
++        if w.closing {
++            return Action::None;
++        }
++        if view.hmi_waiting {
++            if w.phone_dialled {
++                eprintln!("[wireless-stall] gen={} {}: opened before the HMI was ready", w.generation, key(w.peer));
++                return self.close(now, "opened before the HMI was ready", false);
++            }
++            return Action::None;
++        }
++        if let Some(n) = view.stations {
++            if w.joined_at.is_none() && n > w.stations_at_open.unwrap_or(0) {
++                w.joined_at = Some(now);
++                eprintln!(
++                    "[wireless-stall] gen={} {}: a station joined the car Wi-Fi {} ms after the link (stations={n})",
++                    w.generation,
++                    key(w.peer),
++                    now.saturating_sub(w.opened)
++                );
++            }
++        }
++        match view.status {
++            Status::Unavailable => {
++                eprintln!(
++                    "[wireless-stall] gen={} {}: phone reports CarPlay unavailable or declined; left alone",
++                    w.generation,
++                    key(w.peer)
++                );
++                self.watched = None;
++                return Action::None;
++            }
++            Status::Available => {
++                if w.available_since.is_none() {
++                    w.available_since = Some(now);
++                }
++            }
++            Status::Unknown => w.available_since = None,
++        }
++        if view.busy {
++            return Action::None;
++        }
++        // Recovery 2 after an unanswered Wi-Fi attempt.
++        if let Some(at) = w.probed_at {
++            let hold = !w.new_phone || now.saturating_sub(w.opened) >= NEW_PHONE_HOLD_MS;
++            if (w.wifi_skipped || now.saturating_sub(at) >= WIFI_GRACE_MS) && hold {
++                eprintln!(
++                    "[wireless-stall] gen={} {}: no session {} ms after the Wi-Fi attempt; closing BT, the car dials",
++                    w.generation,
++                    key(w.peer),
++                    now.saturating_sub(at)
++                );
++                return self.close(now, "no session after the Wi-Fi CarPlay Control attempt", true);
++            }
++            return Action::None;
++        }
++        let (stalled, why) = match (view.status, w.available_since) {
++            (Status::Available, Some(since)) => match w.joined_at {
++                Some(joined) if now.saturating_sub(since.max(joined)) >= JOINED_QUIET_MS => {
++                    (true, "on the car Wi-Fi and Available, no 0x4300")
++                }
++                _ if now.saturating_sub(since) >= SILENT_MS => (true, "Available, no 0x4300"),
++                _ => (false, ""),
++            },
++            (Status::Unknown, _) if now.saturating_sub(w.opened) >= NO_STATUS_MS => {
++                (true, "no 0x4E0D WirelessCarPlayUpdate")
++            }
++            _ => (false, ""),
++        };
++        if !stalled {
++            return Action::None;
++        }
++        let (generation, peer, status) = (w.generation, w.peer, view.status);
++        let budget = *self.budget(peer);
++        if budget.used >= MAX_ATTEMPTS {
++            let w = self.watched.as_mut().unwrap();
++            if !w.gave_up_logged {
++                w.gave_up_logged = true;
++                eprintln!(
++                    "[wireless-stall] gen={generation} {}: stalled ({why}) but {MAX_ATTEMPTS} attempts used this drive; left alone",
++                    key(peer)
++                );
++            }
++            return Action::None;
++        }
++        if now < budget.next_allowed {
++            return Action::None;
++        }
++        let attempt = budget.used + 1;
++        self.budget(peer).used = attempt;
++        eprintln!("[wireless-stall] gen={generation} {}: stalled ({why}); attempt {attempt}/{MAX_ATTEMPTS}", key(peer));
++        if status == Status::Available {
++            self.watched.as_mut().unwrap().probed_at = Some(now);
++            return Action::WifiProbe { generation, peer, attempt };
++        }
++        self.close(now, "no 0x4E0D WirelessCarPlayUpdate", true)
++    }
++
++    /// The Wi-Fi attempt could not be armed (link offered or deferred already):
++    /// go straight to the Bluetooth step on the next turn.
++    pub fn wifi_probe_skipped(&mut self, now: u64) {
++        if let Some(w) = self.watched.as_mut() {
++            w.probed_at = Some(now);
++            w.wifi_skipped = true;
++        }
++    }
++
++    /// The phone to dial now, once the gates are open and the bridge is free.
++    pub fn due_redial(&mut self, now: u64, gates_waiting: bool, occupied: bool) -> Option<[u8; 6]> {
++        let (peer, expires) = self.redial?;
++        if now > expires {
++            self.redial = None;
++            return None;
++        }
++        if gates_waiting || occupied {
++            return None;
++        }
++        self.redial = None;
++        Some(peer)
++    }
++
++    /// A phone deleted from the PCM device list is never dialled.
++    pub fn forget_peer(&mut self, peer: [u8; 6]) {
++        if self.redial.is_some_and(|(p, _)| p == peer) {
++            self.redial = None;
++        }
++        self.budgets.retain(|b| b.peer != peer);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const A: [u8; 6] = [0x10, 1, 2, 3, 4, 5];
++    const B: [u8; 6] = [0x20, 1, 2, 3, 4, 5];
++
++    fn view(generation: Option<u32>, status: Status, stations: Option<usize>) -> View {
++        View { generation, hmi_waiting: false, status, started: false, busy: false, stations }
++    }
++
++    #[test]
++    fn phone_dialled_before_hmi_ready_is_closed_and_redialled_after() {
++        let mut d = StallWatch::default();
++        assert!(d.connected(1, Some(A), 33_400, true, false, Some(0)));
++        let mut v = view(Some(1), Status::Unknown, Some(0));
++        v.hmi_waiting = true;
++        assert_eq!(
++            d.step(33_400, v),
++            Action::Close { generation: 1, peer: A, why: "opened before the HMI was ready" }
++        );
++        assert_eq!(d.step(33_500, v), Action::None, "closed once");
++        assert_eq!(d.due_redial(40_000, true, false), None, "HMI still starting");
++        assert_eq!(d.due_redial(48_800, false, true), None, "link still closing");
++        assert_eq!(d.due_redial(48_900, false, false), Some(A));
++        assert_eq!(d.due_redial(49_000, false, false), None, "dialled once");
++    }
++
++    #[test]
++    fn car_dialled_link_before_hmi_ready_is_left_open() {
++        let mut d = StallWatch::default();
++        d.requested(A, 80_000);
++        assert!(!d.connected(1, Some(A), 81_000, true, false, Some(0)));
++        let mut v = view(Some(1), Status::Unknown, Some(0));
++        v.hmi_waiting = true;
++        assert_eq!(d.step(81_000, v), Action::None);
++    }
++
++    /// US 0.6.11 failed log: Available at 36.74 s, phone on the car Wi-Fi at
++    /// 42.47 s, never a 0x4300. Car-dialled here (the 0.6.15 reports).
++    #[test]
++    fn replay_failed_log_wifi_join_then_silence() {
++        let mut d = StallWatch::default();
++        d.requested(A, 48_000);
++        assert!(!d.connected(2, Some(A), 48_900, true, false, Some(0)));
++        assert_eq!(d.step(49_000, view(Some(2), Status::Unknown, Some(0))), Action::None);
++        assert_eq!(d.step(52_240, view(Some(2), Status::Available, Some(0))), Action::None);
++        assert_eq!(d.step(57_970, view(Some(2), Status::Available, Some(1))), Action::None, "joined just now");
++        assert_eq!(d.step(59_900, view(Some(2), Status::Available, Some(1))), Action::None);
++        assert_eq!(
++            d.step(59_980, view(Some(2), Status::Available, Some(1))),
++            Action::WifiProbe { generation: 2, peer: A, attempt: 1 },
++            "2 s after the join, not 8 s after Available"
++        );
++        assert_eq!(d.step(65_000, view(Some(2), Status::Available, Some(1))), Action::None, "Wi-Fi grace");
++        assert!(matches!(
++            d.step(69_980, view(Some(2), Status::Available, Some(1))),
++            Action::Close { generation: 2, peer: A, .. }
++        ));
++        assert_eq!(d.due_redial(70_500, false, false), Some(A));
++    }
++
++    /// Working sessions: on the car Wi-Fi before the link, 0x4300 within 1.02 s.
++    #[test]
++    fn replay_working_logs_are_never_touched() {
++        for delay in [0u64, 0, 20, 1_020] {
++            let mut d = StallWatch::default();
++            d.requested(A, 10_000);
++            d.connected(1, Some(A), 10_500, true, false, Some(1));
++            assert_eq!(d.step(11_000, view(Some(1), Status::Available, Some(1))), Action::None);
++            let mut v = view(Some(1), Status::Available, Some(1));
++            assert_eq!(d.step(11_000 + delay.min(1_900), v), Action::None);
++            v.started = true;
++            assert_eq!(d.step(11_000 + delay, v), Action::None);
++            assert_eq!(d.step(60_000, view(Some(1), Status::Available, Some(1))), Action::None);
++        }
++    }
++
++    #[test]
++    fn available_without_wifi_join_waits_eight_seconds() {
++        let mut d = StallWatch::default();
++        d.connected(1, Some(A), 100_000, true, false, Some(0));
++        assert_eq!(d.step(101_000, view(Some(1), Status::Available, Some(0))), Action::None);
++        assert_eq!(d.step(108_900, view(Some(1), Status::Available, Some(0))), Action::None);
++        assert!(matches!(d.step(109_000, view(Some(1), Status::Available, None)), Action::WifiProbe { .. }));
++    }
++
++    #[test]
++    fn no_status_closes_without_wifi_step() {
++        let mut d = StallWatch::default();
++        d.connected(1, Some(A), 0, true, false, Some(0));
++        assert_eq!(d.step(19_000, view(Some(1), Status::Unknown, Some(0))), Action::None);
++        assert_eq!(
++            d.step(20_000, view(Some(1), Status::Unknown, Some(0))),
++            Action::Close { generation: 1, peer: A, why: "no 0x4E0D WirelessCarPlayUpdate" }
++        );
++    }
++
++    #[test]
++    fn unavailable_declined_busy_and_ineligible_are_left_alone() {
++        let mut d = StallWatch::default();
++        d.connected(1, Some(A), 0, true, false, Some(1));
++        assert_eq!(d.step(1_000, view(Some(1), Status::Unavailable, Some(1))), Action::None);
++        assert_eq!(d.step(60_000, view(Some(1), Status::Available, Some(1))), Action::None, "no longer watched");
++
++        d.connected(2, Some(A), 100_000, true, false, Some(1));
++        let mut v = view(Some(2), Status::Available, Some(1));
++        v.busy = true;
++        assert_eq!(d.step(100_000, v), Action::None);
++        assert_eq!(d.step(140_000, v), Action::None, "car busy");
++        v.busy = false;
++        assert!(matches!(d.step(140_100, v), Action::WifiProbe { .. }));
++
++        // Unknown phone that dialled in outside a new bond or the window.
++        assert!(d.connected(3, Some(B), 200_000, false, false, Some(1)));
++        assert_eq!(d.step(260_000, view(Some(3), Status::Available, Some(1))), Action::None);
++        assert_eq!(d.due_redial(260_000, false, false), None);
++    }
++
++    #[test]
++    fn three_attempts_per_drive_spaced_and_reset_by_a_session() {
++        let mut d = StallWatch::default();
++        let mut now = 0;
++        let mut closes = Vec::new();
++        for generation in 1..=5u32 {
++            d.requested(A, now);
++            d.connected(generation, Some(A), now, true, false, Some(1));
++            for _ in 0..200 {
++                now += 500;
++                match d.step(now, view(Some(generation), Status::Available, Some(1))) {
++                    Action::Close { .. } => {
++                        closes.push(now);
++                        break;
++                    }
++                    _ => {}
++                }
++            }
++            d.due_redial(now, false, false);
++        }
++        assert_eq!(closes.len(), 3, "gave up after three");
++        assert!(closes[1] - closes[0] >= 10_000 + WIFI_GRACE_MS, "{closes:?}");
++        assert!(closes[2] - closes[1] >= 30_000 + WIFI_GRACE_MS, "{closes:?}");
++
++        // A session resets the budget.
++        let g = 9;
++        d.connected(g, Some(A), now, true, false, Some(1));
++        let mut v = view(Some(g), Status::Available, Some(1));
++        v.started = true;
++        d.step(now + 100, v);
++        d.connected(g + 1, Some(A), now + 1_000, true, false, Some(1));
++        assert_eq!(d.step(now + 1_500, view(Some(g + 1), Status::Available, Some(1))), Action::None);
++        assert!(matches!(
++            d.step(now + 4_000, view(Some(g + 1), Status::Available, Some(1))),
++            Action::WifiProbe { attempt: 1, .. }
++        ));
++    }
++
++    #[test]
++    fn new_phone_keeps_its_link_for_the_ios_prompt() {
++        let mut d = StallWatch::default();
++        d.requested(A, 0);
++        d.connected(1, Some(A), 0, true, true, Some(1));
++        assert_eq!(d.step(500, view(Some(1), Status::Available, Some(1))), Action::None);
++        assert!(matches!(d.step(3_000, view(Some(1), Status::Available, Some(1))), Action::WifiProbe { .. }));
++        assert_eq!(d.step(20_000, view(Some(1), Status::Available, Some(1))), Action::None, "prompt may be up");
++        assert!(matches!(d.step(45_000, view(Some(1), Status::Available, Some(1))), Action::Close { .. }));
++    }
++
++    #[test]
++    fn skipped_wifi_step_goes_to_bluetooth_and_deleted_phone_is_dropped() {
++        let mut d = StallWatch::default();
++        d.connected(1, Some(A), 0, true, false, Some(1));
++        assert_eq!(d.step(500, view(Some(1), Status::Available, Some(1))), Action::None);
++        assert!(matches!(d.step(3_000, view(Some(1), Status::Available, Some(1))), Action::WifiProbe { .. }));
++        d.wifi_probe_skipped(3_000);
++        assert!(matches!(d.step(3_500, view(Some(1), Status::Available, Some(1))), Action::Close { .. }));
++        d.forget_peer(A);
++        assert_eq!(d.due_redial(4_000, false, false), None, "deleted from the PCM list");
++    }
++}
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/src/wifi_ie.rs pcm4-v0617/daemon/src/wifi_ie.rs
+--- pcm4-v0616/build/daemon/src/wifi_ie.rs	2026-12-16 17:39:32.587271934 -0800
++++ pcm4-v0617/daemon/src/wifi_ie.rs	2026-12-21 09:21:26.639219883 -0800
+@@ -243,6 +243,17 @@
+ 
+ /// In-memory live value pushed by `settings_client` over TCP :19811:
+ /// 0 = not yet received from Java (fall back to persistent cache), 1 = false, 2 = true.
++/// 0.6.17: last `uap0` station count (usize::MAX = not sampled yet), read by the
++/// stall watchdog to see a phone join the car Wi-Fi while its BT link waits.
++static AP_STATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
++
++pub fn ap_station_count() -> Option<usize> {
++    match AP_STATIONS.load(std::sync::atomic::Ordering::Acquire) {
++        usize::MAX => None,
++        n => Some(n),
++    }
++}
++
+ static LIVE_WIFI_INTERNET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+ /// Tracks whether the active `uap0` Device IE currently advertises `0x8032`.
+ static APPLIED_INTERNET_IE: std::sync::atomic::AtomicBool =
+@@ -1134,9 +1145,11 @@
+                 Err(_) => {}
+             }
+         }
+-        if sta_monitor && ticks % 8 == 0 {
++        // 0.6.17: every 2 s (was 4 s) so the stall watchdog sees a join promptly.
++        if sta_monitor && ticks % 4 == 0 {
+             if let Ok(output) = run_uaputl_command(&cfg.binary, &["-i", "uap0", "sta_list"]) {
+                 let sample = StaSample::parse(&output);
++                AP_STATIONS.store(sample.stations, Ordering::Release);
+                 if last_sta.as_ref().is_none_or(|last| last.differs(&sample)) {
+                     eprintln!("[wifi-sta] {}", sample.describe());
+                     last_sta = Some(sample);
+diff -ruN '--exclude=target' pcm4-v0616/build/daemon/vendor/iap2-link/src/lib.rs pcm4-v0617/daemon/vendor/iap2-link/src/lib.rs
+--- pcm4-v0616/build/daemon/vendor/iap2-link/src/lib.rs	2026-12-12 16:39:23.776706309 -0800
++++ pcm4-v0617/daemon/vendor/iap2-link/src/lib.rs	2026-12-21 09:23:28.397503810 -0800
+@@ -347,6 +347,8 @@
+                     let header_bytes: [u8; 9] = self.rx_buf[..9].try_into().unwrap();
+                     self.rx_buf.drain(..9);
+                     let Some(header) = LinkPacketHeader::parse(&header_bytes) else {
++                        // 0.6.17: every discard is logged (stall evidence).
++                        eprintln!("[iap2-link] discarded packet: bad header");
+                         continue;
+                     };
+                     if header.length > 9 {
+@@ -367,6 +369,10 @@
+                     let payload_with_checksum: Vec<u8> = self.rx_buf.drain(..need).collect();
+                     self.rx_state = RxState::Header;
+                     if !check_checksum(&payload_with_checksum) {
++                        eprintln!(
++                            "[iap2-link] discarded packet psn={} session={}: bad payload checksum",
++                            header.seq, header.session_id
++                        );
+                         continue;
+                     }
+                     let payload = &payload_with_checksum[..payload_with_checksum.len() - 1];
+@@ -622,6 +628,7 @@
+             self.bailout(Some(format!("unacknowledged packet psn={psn}")));
+             return;
+         }
++        eprintln!("[iap2-link] retransmit psn={psn} session={session_id} try={counter}");
+         self.send_data(psn, session_id, &data);
+         self.recv_ack_deadline = Some(second_timeout.unwrap_or(timeout));
+     }
+@@ -653,6 +660,11 @@
+     fn handle_data(&mut self, p: Packet, now: u64) {
+         let d = distance(p.psn, Some(self.last_received_in_sequence_psn));
+         if d > self.lsp.max_outgoing as u16 + 10 || d == 0 {
++            eprintln!(
++                "[iap2-link] ignored {} psn={} session={} (last in sequence {})",
++                if d == 0 { "duplicate" } else { "out-of-window" },
++                p.psn, p.session_id, self.last_received_in_sequence_psn
++            );
+             self.send_ack();
+             return;
+         }
+@@ -665,6 +677,7 @@
+                 .any(|existing| existing.psn == p.psn)
+             {
+                 if self.received_out_of_sequence.len() >= MAX_OUT_OF_SEQ {
++                    eprintln!("[iap2-link] dropped psn={}: out-of-sequence buffer full", p.psn);
+                     self.send_ack();
+                     return;
+                 }

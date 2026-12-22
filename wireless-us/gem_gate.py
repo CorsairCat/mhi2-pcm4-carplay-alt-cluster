@@ -52,6 +52,22 @@ exec /bin/sh "${0%/*}/../pcm4-wireless/entry.sh" "$2"
 """
 
 
+# Release rule (0.6.16 r3 on, docs/REGION_PORTING.md -> Versions): every card
+# carries the log request and the two WLAN coding Advanced items.
+RELEASE_RULE_FILES = (
+    "pcm4-log.txt",
+    "esd/scripts/pcm4-wlan-coding-status.sh",
+    "esd/scripts/pcm4-wlan-coding-enable.sh",
+    "pcm4-wireless/wlan-coding.sh",
+)
+
+
+def gate_release_rule(names):
+    missing = [name for name in RELEASE_RULE_FILES if name not in names]
+    if missing:
+        raise ValueError(f"release rule: card lacks {', '.join(missing)}")
+
+
 def gate_wireless_release(files, sd_mount):
     # Run against the bytes about to be archived, including inherited scripts.
     for name, body in files.items():
@@ -100,7 +116,7 @@ def gem_sandbox(files, sd_mount, sd, wrappers):
     """The card's entry.sh under a QNX-like shell, mock MMX scripts, wrappers."""
     card = sd / "pcm4-wireless"
     card.mkdir()
-    logs = sd / "pcm4-tests/logs"
+    logs = sd / "pcm4ac-kit/logs"
     logs.mkdir(parents=True)
     # Model an absent preload variable and an existing, read-only log directory.
     _, _, entry = files[ENTRY].partition(b"\n")
@@ -177,7 +193,7 @@ def exercise_gem(files, sd_mount):
         sd = Path(temporary)
         card = sd / "pcm4-wireless"
         card.mkdir()
-        logs = sd / "pcm4-tests/logs"
+        logs = sd / "pcm4ac-kit/logs"
         logs.mkdir(parents=True)
         # Model an absent preload variable and an existing, read-only log directory.
         _, _, entry = files[ENTRY].partition(b"\n")
@@ -242,7 +258,7 @@ def exercise_gem(files, sd_mount):
 
 
 if __name__ == "__main__":
-    from combine_cn import checked_card
+    from card_zip import checked_card
     from package import SD
 
     parser = argparse.ArgumentParser(description=__doc__)

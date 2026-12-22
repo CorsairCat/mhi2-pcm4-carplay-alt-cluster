@@ -10,7 +10,7 @@ umask 077
 
 card=${0%/*}
 . "$card/qnx-tools.sh"
-logs=$card/../pcm4-tests/logs
+logs=$card/../pcm4ac-kit/logs
 latest=$logs/wireless-install-latest.txt
 action=${1-}
 case "$action" in
@@ -20,7 +20,7 @@ case "$action" in
             case "$name" in
                 ''|*[!a-zA-Z0-9.-]*) echo 'Invalid wireless log name.'; exit 2 ;;
             esac
-            echo "SD1: pcm4-tests/logs/$name"
+            echo "SD1: pcm4ac-kit/logs/$name"
             tail -n 25 "$logs/$name"
             # The action runs in the background; without its last line it is
             # still working, not stuck.
@@ -32,6 +32,7 @@ case "$action" in
         exit 0
         ;;
     backup|test|install|reset|firewall-restore|collect) ;;
+    wlan-status|wlan-enable) ;;
     carplay-install|carplay-alt-only|carplay-restore|carplay-status) ;;
     *) exit 2 ;;
 esac
@@ -51,6 +52,8 @@ dispatch() {
         echo 'Starting wireless action on MMX.'
         if [ "$action" = collect ]; then
             /bin/sh "$card/collect-evidence.sh"
+        elif [ "${action#wlan-}" != "$action" ]; then
+            /bin/sh "$card/wlan-coding.sh" "${action#wlan-}"
         elif [ "${action#carplay-}" != "$action" ]; then
             /bin/sh "$card/carplay.sh" "${action#carplay-}"
         else
@@ -107,11 +110,11 @@ if [ "$background" = 1 ]; then
     cat "$log"
     grep -q 'finished (exit=' "$log" 2>/dev/null ||
         echo 'STILL RUNNING: open Advanced, Last action result in a minute.'
-    echo "SD1: pcm4-tests/logs/$name"
+    echo "SD1: pcm4ac-kit/logs/$name"
 else
     result=0
     run_action </dev/null >> "$log" 2>&1 || result=$?
     cat "$log"
-    echo "SD1: pcm4-tests/logs/$name"
+    echo "SD1: pcm4ac-kit/logs/$name"
     exit "$result"
 fi

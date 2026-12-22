@@ -101,7 +101,7 @@ require_rules() {
         boot_attempt=${2:-first}
         case "$boot_attempt" in first|retry) ;; *) return 2 ;; esac
         capture_readback "$1" "$ram/filter.boot.$boot_attempt" || return 75
-    elif [ "$mode" = open ] && [ -f "$root/cn-native-pf-order" ]; then
+    elif [ "$mode" = open ] && [ -f "$root/pcm4ac-native-pf-order" ]; then
         capture_readback "$1" "$ram/filter.boot.open-$1" || return 75
     else
         read_rules "$1" || return 75
@@ -123,9 +123,9 @@ case "$mode" in
         [ "$root_status" = 0 ] || exit "$root_status"
         if [ ! -s "$work/root" ]; then
             echo 'GEM-time PF root readback is empty.'
-        elif awk -v mode=attach -f "${0%/*}/cn-firewall.awk" "$work/root" >/dev/null; then
+        elif awk -v mode=attach -f "${0%/*}/pcm4ac-firewall.awk" "$work/root" >/dev/null; then
             echo 'GEM-time PF root contains the expected stock safeguards.'
-        elif awk -v mode=strip -f "${0%/*}/cn-firewall.awk" "$work/root" >/dev/null; then
+        elif awk -v mode=strip -f "${0%/*}/pcm4ac-firewall.awk" "$work/root" >/dev/null; then
             echo 'GEM-time PF root contains the expected safeguards and CarPlay anchor.'
         else
             echo 'GEM-time PF root is nonempty and differs from the expected rule layout.'
@@ -135,10 +135,10 @@ case "$mode" in
     *) exit 2 ;;
 esac
 require_rules root "${2:-first}"
-awk -v mode=strip -f "$root/cn-firewall.awk" "$work/root" > "$work/normalized" || {
+awk -v mode=strip -f "$root/pcm4ac-firewall.awk" "$work/root" > "$work/normalized" || {
     echo 'Could not verify the CarPlay anchor attachment in the PF root rules.' >&2
     if [ "$mode" = prepare ] &&
-        awk -v mode=attach -f "$root/cn-firewall.awk" "$work/root" >/dev/null; then
+        awk -v mode=attach -f "$root/pcm4ac-firewall.awk" "$work/root" >/dev/null; then
         exit 76
     fi
     exit 1

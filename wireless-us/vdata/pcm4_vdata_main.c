@@ -4,7 +4,7 @@
  * Transports (same protocol on all, pcm4_vdata.c):
  *  - TCP on the car's Wi-Fi (wireless CarPlay network, uap0), port 28510 by default.
  *    A plain app socket: no External Accessory entitlement, no MFi on the app side.
- *    PF admits it on uap0 only (cn-firewall.rules). A21: a request starting "GET " gets
+ *    PF admits it on uap0 only (pcm4ac-firewall.rules). A21: a request starting "GET " gets
  *    the web dashboard instead (pcm4_vdata_http.c; same key and HMAC).
  *  - A21: a Unix socket (--unix PATH) for the wireless daemon, which relays the iAP2
  *    External Accessory sessions for local.pcm4.vdata it gets on the Wi-Fi CarPlay link.
@@ -12,7 +12,7 @@
  *  - iAP2 External Accessory sessions for protocol local.pcm4.vdata on the wired link,
  *    through the stock mm-ipod driver and libiap2client (iap2_eap_open/send/recv/close),
  *    the way stock dio_manager serves the EXLAP protocols. The iap2.cfg overlay
- *    (cn-iap2-align.sh) declares the protocol.
+ *    (pcm4ac-iap2-align.sh) declares the protocol.
  *
  * Pairing: a random 32-byte key in STATE/vdata.key. The cable may always receive it; Wi-Fi
  * only before the first pairing, or within 10 minutes of STATE/vdata-pair.open being touched.

@@ -23,7 +23,7 @@ import tempfile
 from zipfile import ZipFile
 
 from package_region import REGIONS, UNIVERSAL, activate, load_conf, REGION_KEYS
-from combine_cn import checked_card
+from card_zip import checked_card
 
 SELECT = "pcm4-select"
 
@@ -67,7 +67,7 @@ class Unit:
 
 def snapshot(sd):
     state = {}
-    for tree in ("pcm4-tests", "pcm4-wireless"):
+    for tree in ("pcm4ac-kit", "pcm4-wireless"):
         for path in sorted((sd / tree).rglob("*")):
             if path.is_file():
                 state[str(path.relative_to(sd))] = sha(path.read_bytes())
@@ -169,7 +169,7 @@ def main():
             labels[profile] = text.split("label=", 1)[1].splitlines()[0]
 
         # Detection picks each profile on its own fixture; activation equals the
-        # region card (pcm4-tests/, pcm4-wireless/) and the host model; switching
+        # region card (pcm4ac-kit/, pcm4-wireless/) and the host model; switching
         # the same SD to the other car leaves none of the first profile's files.
         for order in (UNIVERSAL, tuple(reversed(UNIVERSAL))):
             for profile in order:
@@ -177,10 +177,10 @@ def main():
                 assert "no other profile matches" in output
                 region = checked_card(Path(cards[profile]))
                 expected = {name: sha(data) for name, (data, _) in region.items()
-                            if name.startswith(("pcm4-tests/", "pcm4-wireless/"))}
+                            if name.startswith(("pcm4ac-kit/", "pcm4-wireless/"))}
                 assert snapshot(sd) == expected, f"{profile}: activated trees differ from the region card"
                 model = activate(universal, profile)
-                assert {n: sha(d) for n, (d, _) in model.items() if n.startswith(("pcm4-tests/", "pcm4-wireless/"))} \
+                assert {n: sha(d) for n, (d, _) in model.items() if n.startswith(("pcm4ac-kit/", "pcm4-wireless/"))} \
                     == expected
                 foreign = {line.split(" ")[0] for other in UNIVERSAL if other != profile for line in
                            (sd / SELECT / "profiles" / other / "overlay.sha256").read_text().splitlines()}
@@ -264,12 +264,12 @@ def main():
         for profile in UNIVERSAL:
             unit = units[profile]
             card = checked_card(Path(cards[profile]))
-            for line in card["pcm4-tests/stage7/full/manifest"][0].decode().splitlines():
+            for line in card["pcm4ac-kit/wired/full/manifest"][0].decode().splitlines():
                 name, destination = line.split("|")[:2]
                 target = unit.path(destination)
                 saved = target.read_bytes() if target.exists() else None
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(card[f"pcm4-tests/stage7/full/{name}"][0])
+                target.write_bytes(card[f"pcm4ac-kit/wired/full/{name}"][0])
                 expect_match(sd, unit.root, profile, labels[profile])
                 if saved is None:
                     target.unlink()
