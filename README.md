@@ -1,4 +1,4 @@
-# Porsche PCM4 CarPlay Cluster Projection
+# Porsche PCM4 Wireless CarPlay and Cluster Projection
 
 [![Latest release](https://img.shields.io/github/v/release/CorsairCat/mhi2-pcm4-carplay-alt-cluster?sort=date&label=latest%20release)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest)
 [![Latest pre-release](https://img.shields.io/github/v/release/CorsairCat/mhi2-pcm4-carplay-alt-cluster?include_prereleases&sort=date&label=pre-release&color=orange)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases)
