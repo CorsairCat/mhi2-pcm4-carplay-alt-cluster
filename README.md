@@ -7,6 +7,13 @@
 Wireless CarPlay and a CarPlay map in the instrument cluster for Porsche PCM4: Macan, 718, Cayenne, 911.
 Firmware not supported? Export it with the export tool and upload it to [Issues](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/issues): see the [step-by-step guide below](#firmware-not-listed).
 
+> [!CAUTION]
+> **CarPlay enabled by a patched `smartphone_integrator`? Read this first.**
+> Some cars, mostly CN, had CarPlay switched on by a third-party tool that modifies the PCM's `smartphone_integrator` executable to force every feature code (FEC) on, instead of proper M.I.B. FEC coding.
+> - This project does not support that patch. Wireless CarPlay runs our own service built from the stock file, so a car whose CarPlay only works because of the patch may have wireless CarPlay refused.
+> - The one known patched file on CN P1502 installs with a warning; any other modified file is refused and nothing is changed.
+> - Before installing, enable CarPlay properly with M.I.B. + FEC coding (GEM > m.i.b. > add FECs / CP/AA coding; [guide](https://stormeye818.github.io/porsche-carplay-tool/)) and restore the stock `smartphone_integrator`.
+
 ## Contents
 
 - [Features](#features)
