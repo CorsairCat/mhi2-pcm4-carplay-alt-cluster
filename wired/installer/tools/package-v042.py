@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "wireless-us"))
 from combine_cn import checked_card, refresh_wired_cleanup, write_card
 from package import digest

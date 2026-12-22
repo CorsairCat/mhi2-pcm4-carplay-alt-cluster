@@ -1,7 +1,7 @@
 """Real complete install/restore scripts on an isolated filesystem; no vehicle I/O."""
 import hashlib,os,shutil,subprocess,tempfile,threading,time
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 SOURCE=Path(os.environ.get('PCM4_COMPLETE_TEST_SOURCE',str(ROOT/'private/releases/pcm4-gem-r17-larger-text-sd/pcm4-tests')))
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 with tempfile.TemporaryDirectory(prefix='pcm4-complete-') as temp:

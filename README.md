@@ -197,8 +197,8 @@ Cluster video: 448×448 at up to 30 fps, default safe area 240×360 at (104,44),
 | `native/` | Receiver hooks, crypto adapter, ARM guards, renderer and readiness protocol |
 | `hmi/` | Porsche Java hand-over bridge, class patcher and tests |
 | `profiles/` | MU1476 development profile |
-| `stage6/` | Complete install/restore, preferences, GEM options and safe-area configuration |
-| `stage7/` | Optional PCM CAR settings page |
+| `wired/installer/` | Wired install/restore, preferences, GEM options, safe-area configuration and wired card packers (was `stage6/`) |
+| `wired/settings-page/` | CAR > CarPlay settings page (was `stage7/`) |
 | `wireless-us/` | Wireless test-card scripts, packagers, build patches and host checks |
 | `controlled-test/`, `integration/` | Earlier test kit and low-level installer |
 | `tests/` | Host fixtures and isolated integration tests |
@@ -212,7 +212,7 @@ python3 tools/generate_pcm4_profile.py
 sh tools/test_pcm4_projection.sh
 sh tools/test_pcm4_runtime.sh
 sh tools/test_controlled_kit.sh
-sh stage6/tools/test-native.sh
+sh wired/installer/tools/test-native.sh
 ```
 
 The runtime tests use localhost sockets and synthetic graphics functions. Target

@@ -2,7 +2,7 @@
 """Private clean Stage6/7 SD release. Never changes mounted media or vehicle."""
 import hashlib,json,re,shutil,subprocess,zipfile
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 REV='r17-larger-text'
 BASE=ROOT/'private/releases/pcm4-gem-r11-hybrid-db-test-sd'
 OUT=ROOT/'private/releases'/('pcm4-gem-'+REV+'-sd')
@@ -62,9 +62,9 @@ def main():
             p=OUT/'esd/scripts'/('pcm4-'+action+'.sh')
             p.write_text('#!/bin/sh\n/bin/sh /net/mmx/fs/sda0/pcm4-tests/stage6/entry.sh '+action+'\n');p.chmod(0o755)
     for name in ['action.sh','entry.sh','dispatch.sh','complete.sh','collect.sh']:
-        shutil.copy2(ROOT/'stage6'/name,project/'stage6'/name)
-    shutil.copy2(ROOT/'stage6/current-action.sh',project/'stage6/action.sh')
-    shutil.copy2(ROOT/'stage6/safe-area/action.sh',project/'stage6/safe-area/action.sh')
+        shutil.copy2(ROOT/'wired/installer'/name,project/'stage6'/name)
+    shutil.copy2(ROOT/'wired/installer/current-action.sh',project/'stage6/action.sh')
+    shutil.copy2(ROOT/'wired/installer/safe-area/action.sh',project/'stage6/safe-area/action.sh')
     shutil.copy2(ROOT/'integration/install.sh',project/'integration/install.sh')
     for stage in ['stage6','stage7']:
         shutil.copy2(CAND/('pcm4-cluster-addon-'+stage+'.jar'),project/stage/('pcm4-cluster-addon-'+stage+'.jar'))
@@ -80,7 +80,7 @@ def main():
             row=line.split('|');row[3]=sha(full/row[0]);rows.append('|'.join(row))
         (full/'manifest').write_text('\n'.join(rows)+'\n')
         (full/'SHA256SUMS').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in sorted(full.iterdir()) if p.is_file() and p.name!='SHA256SUMS'))
-    shutil.copy2(ROOT/'stage7/wireless-baseline.sh',project/'stage7/wireless-baseline.sh')
+    shutil.copy2(ROOT/'wired/settings-page/wireless-baseline.sh',project/'stage7/wireless-baseline.sh')
     common=project/'integration'
     (common/'SHA256SUMS').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in sorted(common.iterdir()) if p.is_file() and p.name!='SHA256SUMS'))
     # Compatibility overlay actions and their status checks also get new payload hashes.
@@ -120,8 +120,8 @@ def main():
     project_docs=archive_docs/'project';project_docs.mkdir()
     for p in project.glob('*.md'):shutil.move(str(p),project_docs/p.name)
     (project/'README.md').write_text('Use ../README-INSTALL.md for the complete Stage6/Stage7 workflow. Older guides are archived under ../docs/legacy/.\n')
-    shutil.copy2(ROOT/'stage6/COMPLETE_INSTALL.md',OUT/'README-INSTALL.md')
-    shutil.copy2(ROOT/'stage6/COMPLETE_INSTALL.md',project/'stage6/COMPLETE_INSTALL.md')
+    shutil.copy2(ROOT/'wired/installer/COMPLETE_INSTALL.md',OUT/'README-INSTALL.md')
+    shutil.copy2(ROOT/'wired/installer/COMPLETE_INSTALL.md',project/'stage6/COMPLETE_INSTALL.md')
     record={'revision':REV,'vehicle_tested':False,'menus':[x[0] for x in GROUPS],
             'native_hook_sha256':sha(HOOK),'cluster_input_default':'passive; optional independent OEM-generated knob advertisement + features=2',
             'video_forwarding':'combined header/body sendmsg; TCP_NODELAY; writable wait only on EAGAIN',

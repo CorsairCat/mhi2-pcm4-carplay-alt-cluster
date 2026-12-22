@@ -47,7 +47,7 @@ and `out/class-hashes.json`. Use CN classes and the CN settings JAR
 base for subsequent CAR page builds.
 
 Build the page with UTF-8 Java sources targeting Java 1.4 class files for
-PCM's J9 runtime. [Stage7Page.java](../stage7/java/local/pcm4/Stage7Page.java)
+PCM's J9 runtime. [Stage7Page.java](../wired/settings-page/java/local/pcm4/Stage7Page.java)
 reads the OEM `LANG_COMPONENT_HMI` locale, falling back to the JVM locale
 if unavailable. Chinese uses Simplified by default and Traditional for
 TW, HK and MO. Other locales use English. The page recalculates its row

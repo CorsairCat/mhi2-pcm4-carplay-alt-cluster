@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 BASELINE = ROOT / 'private/releases/pcm4-mu1476-integration-r8-menu20-cluster-options'
 
 def digest(p):
@@ -20,8 +20,8 @@ with tempfile.TemporaryDirectory(prefix='pcm4-stage6-install-') as temporary:
     shutil.copytree(BASELINE, bundle / 'integration')
     stage = bundle / 'stage6'
     stage.mkdir()
-    shutil.copy2(ROOT / 'stage6/action.sh', stage / 'action.sh')
-    shutil.copytree(ROOT / 'stage6/safe-area', stage / 'safe-area')
+    shutil.copy2(ROOT / 'wired/installer/action.sh', stage / 'action.sh')
+    shutil.copytree(ROOT / 'wired/installer/safe-area', stage / 'safe-area')
     (stage / 'pcm4-cluster-addon-stage6.jar').write_bytes(b'stage6-java-fixture')
     (stage / 'libpcm4-carplay-stage6.so').write_bytes(b'stage6-native-fixture')
     (stage / 'payload.manifest').write_text(''.join(

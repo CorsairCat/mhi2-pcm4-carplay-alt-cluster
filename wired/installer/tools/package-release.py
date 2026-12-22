@@ -7,7 +7,8 @@ import shutil
 import subprocess
 import zipfile
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
+SRC={'stage6':ROOT/'wired/installer','stage7':ROOT/'wired/settings-page'}
 BUILD=ROOT/'private/releases/stage6-db-build'
 BASE=ROOT/'private/releases/pcm4-gem-r8-menu20-cluster-options-sd'
 REV='r9-stage6-stage7'
@@ -65,9 +66,9 @@ def main():
  shutil.copytree(BASE,SD);project=SD/'pcm4-tests'
  for stage in ['stage6','stage7']:
   dest=project/stage;dest.mkdir()
-  shutil.copy2(ROOT/stage/'README.md',dest/'README.md')
+  shutil.copy2(SRC[stage]/'README.md',dest/'README.md')
  for name in ['action.sh','entry.sh','dispatch.sh']:
-  shutil.copy2(ROOT/'stage6'/name,project/'stage6'/name);(project/'stage6'/name).chmod(0o755)
+  shutil.copy2(ROOT/'wired/installer'/name,project/'stage6'/name);(project/'stage6'/name).chmod(0o755)
  shutil.copy2(BUILD/'pcm4-cluster-addon-stage6.jar',project/'stage6/pcm4-cluster-addon-stage6.jar')
  shutil.copy2(BUILD/'native/libpcm4-carplay-stage6.so',project/'stage6/libpcm4-carplay-stage6.so')
  shutil.copy2(BUILD/'pcm4-cluster-addon-stage7.jar',project/'stage7/pcm4-cluster-addon-stage7.jar')
@@ -116,8 +117,8 @@ def main():
  shutil.copy2(SD/'README-STAGE6-STAGE7.md',override/'README.md')
  p=ROOT/'private/releases/pcm4-stage6-stage7-binary-override.zip';zip_tree(override,p);archives.append(p)
  source=BUILD/'pcm4-stage6-stage7-source';source.mkdir()
- for folder in ['stage6','stage7','native','hmi']:
-  shutil.copytree(ROOT/folder,source/folder,ignore=shutil.ignore_patterns('__pycache__','*.jar','*.class'))
+ for folder,src in [('stage6',SRC['stage6']),('stage7',SRC['stage7']),('native',ROOT/'native'),('hmi',ROOT/'hmi')]:
+  shutil.copytree(src,source/folder,ignore=shutil.ignore_patterns('__pycache__','*.jar','*.class'))
  for p in (ROOT/'tests').glob('test_pcm4_hook.c'):
   (source/'tests').mkdir(exist_ok=True);shutil.copy2(p,source/'tests'/p.name)
  p=ROOT/'private/releases/pcm4-stage6-stage7-source.zip';zip_tree(source,p);archives.append(p)

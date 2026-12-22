@@ -25,7 +25,7 @@
 #   -> PatchClusterTbt   (A21 r4 cluster turn-by-turn: that CombiBAPListener's
 #                         setCombiService wraps the navigation BAP service in
 #                         ClusterTbt/TbtGate; same stock body in CN and US)
-#   -> 0.6.9: Pcm4acSettings* from stage6/java/local/pcm4/Stage6Settings.java, renamed
+#   -> 0.6.9: Pcm4acSettings* from wired/installer/java/local/pcm4/Stage6Settings.java, renamed
 #      (cluster display key; S6_SRC overrides), compiled against the wired jar
 #   -> 0.6.16: PatchSmi/PatchUsSmi also hook the voice-key long press
 #      (sdsmanager SDSHMIListener.keyPressed) and BTDSIController's accessible
@@ -80,7 +80,7 @@ $R eclipse-temurin:17-jdk sh -c "javac -nowarn -d tools -cp $CP $TOOLS && java -
 echo "== Java 1.4 helpers"
 $R eclipse-temurin:8-jdk-jammy sh -c "javac -nowarn -encoding UTF-8 -source 1.4 -target 1.4 -cp classes:stock.jar -d classes $HELPERS14" 2>&1 | grep -v "warning\|^Note" || true
 echo "== 0.6.9 Java 1.4 Pcm4acSettings (cluster display key)"
-python3 "$SRC/../wired_names.py" source "${S6_SRC:-$SRC/../../stage6/java/local/pcm4/Stage6Settings.java}" src/Pcm4acSettings.java
+python3 "$SRC/../wired_names.py" source "${S6_SRC:-$SRC/../../wired/installer/java/local/pcm4/Stage6Settings.java}" src/Pcm4acSettings.java
 mkdir -p s6classes
 $R eclipse-temurin:8-jdk-jammy sh -c "javac -nowarn -encoding UTF-8 -source 1.4 -target 1.4 -cp in/addon.jar:stock.jar -d s6classes src/Pcm4acSettings.java" 2>&1 | grep -v "warning\|^Note" || true
 test -s s6classes/local/pcm4/Pcm4acSettings.class

@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 BUILD=ROOT/'private/releases/stage6-db-build'
 SOURCE=ROOT/'private/releases/pcm4-gem-r9-stage6-stage7-sd'
 BASE=ROOT/'private/releases/pcm4-gem-r8-menu20-cluster-options-sd'

@@ -30,8 +30,8 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef PCM4_STAGE6_DB
-#include "../stage6/native/pcm4_db_snapshot.h"
-#include "../stage6/native/pcm4_safe_area.h"
+#include "pcm4_db_snapshot.h"
+#include "pcm4_safe_area.h"
 #endif
 
 typedef const void *CF;

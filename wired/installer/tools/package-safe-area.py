@@ -7,7 +7,7 @@ import shutil
 import zipfile
 import argparse
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 BASE=ROOT/'private/releases/pcm4-gem-r9-stage6-stage7-sd'
 BUILD=ROOT/'private/releases/safe-area-build'
 OUT=ROOT/'private/releases/pcm4-gem-r10-safe-area-sd'
@@ -20,11 +20,11 @@ def main():
     assert not OUT.exists(),'Release already exists; inspect before replacing'
     shutil.copytree(BASE,OUT)
     project=OUT/'pcm4-tests';stage=project/'stage6'
-    shutil.copy2(ROOT/'stage6/action.sh',stage/'action.sh')
-    shutil.copytree(ROOT/'stage6/safe-area',stage/'safe-area')
-    shutil.copy2(ROOT/'stage6/SAFE_AREA.md',stage/'SAFE_AREA.md')
-    shutil.copy2(ROOT/'stage6/README.md',stage/'README.md')
-    shutil.copy2(ROOT/'stage6/HYBRID_TEST.md',stage/'HYBRID_TEST.md')
+    shutil.copy2(ROOT/'wired/installer/action.sh',stage/'action.sh')
+    shutil.copytree(ROOT/'wired/installer/safe-area',stage/'safe-area')
+    shutil.copy2(ROOT/'wired/installer/SAFE_AREA.md',stage/'SAFE_AREA.md')
+    shutil.copy2(ROOT/'wired/installer/README.md',stage/'README.md')
+    shutil.copy2(ROOT/'wired/installer/HYBRID_TEST.md',stage/'HYBRID_TEST.md')
     shutil.copy2(ROOT/'private/releases/stage6-db-build/native/libpcm4-carplay-stage6.so',stage/'libpcm4-carplay-stage6.so')
     (stage/'payload.manifest').write_text(''.join(n+'|'+sha(stage/n)+'\n' for n in ['pcm4-cluster-addon-stage6.jar','libpcm4-carplay-stage6.so']))
     items=[('stage6-safe-status','Safe area - STATUS'),('stage6-safe-default','Safe area - DEFAULT 300x300'),
@@ -58,8 +58,8 @@ def main():
     archives=[]
     targets=[(OUT,ROOT/'private/releases'/(OUT.name+'.zip'))]
     source=BUILD/('pcm4-'+revision+'-source');source.mkdir()
-    for name in ['native','stage6','stage7']:
-        shutil.copytree(ROOT/name,source/name,ignore=shutil.ignore_patterns('__pycache__','*.jar','*.class'))
+    for name,src in [('native','native'),('stage6','wired/installer'),('stage7','wired/settings-page')]:
+        shutil.copytree(ROOT/src,source/name,ignore=shutil.ignore_patterns('__pycache__','*.jar','*.class'))
     (source/'tests').mkdir();shutil.copy2(ROOT/'tests/test_pcm4_hook.c',source/'tests/test_pcm4_hook.c')
     targets.append((source,ROOT/'private/releases'/('pcm4-'+revision+'-source.zip')))
     for folder,path in targets:

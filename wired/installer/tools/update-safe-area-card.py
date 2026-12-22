@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import argparse
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 CARD=Path('/Volumes/PATCH')
 OLD=ROOT/'private/releases/pcm4-gem-r9-stage6-stage7-sd'
 NEW=ROOT/'private/releases/pcm4-gem-r10-safe-area-sd'

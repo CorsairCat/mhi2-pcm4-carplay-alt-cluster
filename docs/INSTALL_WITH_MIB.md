@@ -117,7 +117,7 @@ missing, collect logs rather than treating install PASS as proof of UI rendering
 
 The tall preset is **240 × 360 at (104,44)** on the 448 × 448 video canvas.
 Existing geometry preferences survive upgrades. For calibration and custom
-settings, read [safe-area configuration](../stage6/SAFE_AREA.md). Menu coordinates
+settings, read [safe-area configuration](../wired/installer/SAFE_AREA.md). Menu coordinates
 are video pixels, not millimetres or the center screen's touch coordinates.
 
 Once installed and restarted, automatic projection uses files on PCM, so the SD
@@ -164,4 +164,4 @@ originals or unknown binary edits cause refusal rather than guessed recovery.
 
 This restores this project's changes. It does not downgrade firmware, uninstall
 M.I.B./the AIO, or reverse other modifications. For exact installed paths and
-recovery behavior, see the [complete installer reference](../stage6/COMPLETE_INSTALL.md).
+recovery behavior, see the [complete installer reference](../wired/installer/COMPLETE_INSTALL.md).

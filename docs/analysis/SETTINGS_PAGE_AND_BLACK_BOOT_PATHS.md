@@ -38,14 +38,14 @@ Scripts: `lsd.sh`, `stage6/action.sh`, `supervisor.sh` identical in all cards. `
 |---|---|---|---|
 | installed add-on jar (stage7 vs stage6) | `/mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar` | J9 bootclasspath (lsd.sh `find jars/`, `-noverify`) | stage6 jar has no `CarScreenFactory`/`ScreenWidget`/`Stage7Page` classes → no hook, no page, **no status file at all** |
 | `stage7-page-enabled` | `/mnt/app/root/pcm4-projection/` | `Stage7Page.mode()` (`wireless-us/hmi/Stage7Page.java:43`) | must be exactly `add\n` (or `test\n` = build only, never attach). Written only by `complete.sh stage7-install-all` (`stage6/complete.sh:151`). No shipped card action removes it (card `action.sh` has no page-off; only restore/re-install replace the directory) |
-| `stage6-db-enabled` | same dir | `Stage6Settings.attach` (`stage6/java/local/pcm4/Stage6Settings.java:42-53`), re-read every 200 ms (`:83`) | must be `full\n` (or `java-test\n`). Otherwise no worker: page still shows, first row "Settings not loaded", every save refused |
+| `stage6-db-enabled` | same dir | `Stage6Settings.attach` (`wired/installer/java/local/pcm4/Stage6Settings.java:42-53`), re-read every 200 ms (`:83`) | must be `full\n` (or `java-test\n`). Otherwise no worker: page still shows, first row "Settings not loaded", every save refused |
 | `initialize-settings` | same dir | worker boot (`Stage6Settings.java:140-151`) | only when the DB key is MISSING: write legacy profile (OVERRIDE_ON + bits from files `cluster-view`, `speed-limit`, `arrival-info`, `turn-card-placement`) |
 | `enabled` | same dir | `lsd.sh:20-21`; native hook (`native/pcm4_airplay_hook.c:884`) | absent → no `-Dpcm4.cluster.context` → bridge/watchdog off, hook off. **Page unaffected** |
 | `autostart` | same dir | native hook only (`pcm4_airplay_hook.c:956`) | no effect on page |
 | profile key | stock persistence NS=20547, key 1295253505, value `0x50430000 \| profile` | worker `boot()` | MISSING → not loaded (page: "tap to load" → `migrate`); wrong tag or invalid profile → `db-unavailable`, never loaded; valid → `uiProfile` set |
 | probe key 1295253506 / tag 0x60340000 | same NS | GEM `java-test` only | none on page |
 | `/tmp/pcm4-db-health` | worker | Collect, bootcard | `session`, `full`, `result` (`ready`, `db-unavailable`, …) |
-| `/tmp/pcm4-db-settings-a/-b` | worker `publish()` (`Stage6Settings.java:192-200`) | native hook `pcm4_db_profile` (`stage6/native/pcm4_db_snapshot.h`), bit 256 at session setup (`pcm4_airplay_hook.c:167`) | page does not read them; a missing/invalid pair = cluster override off for the next session |
+| `/tmp/pcm4-db-settings-a/-b` | worker `publish()` (`Stage6Settings.java:192-200`) | native hook `pcm4_db_profile` (`native/pcm4_db_snapshot.h`), bit 256 at session setup (`pcm4_airplay_hook.c:167`) | page does not read them; a missing/invalid pair = cluster override off for the next session |
 | `/tmp/pcm4-flags-state` | root keeper (cn-iap2-align) | `Stage7Page$Flags` | absent → defaults vehicle 1, eap 0, motion 1, zoom 1, tbt 1; flag rows still shown |
 | `/tmp/pcm4-flags-request` | page (`Stage7Page.java:356-376`) | keeper | "QUEUED"/"NOT QUEUED" health line; pending 15 s |
 | `/tmp/pcm4-stage7-health` | page | `action.sh stage7-page-result` (all versions), Collect ≥0.6.3, bootcard 0.6.5 | **written only when the stock CAR-settings screen is built** (lazy: first time the user opens it, or a lastmode restore into it) and on later page events |
@@ -59,7 +59,7 @@ Flag rows write only `/tmp/pcm4-flags-request`. Nothing on the page writes under
 ### A2. Registration path
 
 `CarScreenFactory.createScreen` → `CarScreenBag3.carSettingsCar(...)` → `Stage7Page.decorate(screen)`
-inside a `try/catch Throwable` that discards the exception (`stage7/tools/PatchStage7.java:32`;
+inside a `try/catch Throwable` that discards the exception (`wired/settings-page/tools/PatchStage7.java:32`;
 bytecode offsets 1646-1660). The hook is **inside** the stock builder call site, so "the CAR screen was
 built before our hook" can only happen if the screen object is reused/re-entered (`Widget.inited` true
 or our marker already in the tree) — `carSettingsCar` has exactly one call site in the stock jar

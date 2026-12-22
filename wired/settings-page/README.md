@@ -1,6 +1,6 @@
 # PCM CAR CarPlay settings page
 
-Use [the complete installation workflow](../stage6/COMPLETE_INSTALL.md). Select
+Use [the complete installation workflow](../installer/COMPLETE_INSTALL.md). Select
 **Install with PCM native UI** directly; it contains the whole override. Restart
 PCM after PASS. No separate Stage6 installation is required.
 
@@ -41,7 +41,7 @@ firewall and wired receiver. Collect live management-frame slots during the
 first wireless acceptance session so the vehicle only needs one planned test
 session.
 
-Build both complete Java variants using `bash stage7/tools/build-all-home.sh`.
+Build both complete Java variants using `bash wired/settings-page/tools/build-all-home.sh`.
 It compiles against the exact saved MU1476 stock interfaces, targets Java 1.4,
 checks pinned factory/ScreenWidget hashes and ASM control flow, and runs JVM
 linkage probes. Production Stage6 entries are retained byte-for-byte in Stage7.

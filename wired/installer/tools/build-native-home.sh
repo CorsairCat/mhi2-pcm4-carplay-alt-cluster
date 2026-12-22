@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")/../.."
-tar -cf - native stage6/native | ssh home 'mkdir -p ~/dev/pcm4-qnx-toolchain/pcm4-stage6-project; tar -xf - -C ~/dev/pcm4-qnx-toolchain/pcm4-stage6-project'
+cd "$(dirname "$0")/../../.."
+tar -cf - native | ssh home 'mkdir -p ~/dev/pcm4-qnx-toolchain/pcm4-stage6-project; tar -xf - -C ~/dev/pcm4-qnx-toolchain/pcm4-stage6-project'
 ssh home 'bash -s' <<'REMOTE'
 set -euo pipefail
 cd "$HOME/dev/pcm4-qnx-toolchain"

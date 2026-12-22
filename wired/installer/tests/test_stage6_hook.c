@@ -1,6 +1,6 @@
 #define PCM4_STAGE6_DB 1
 #define main stage5_fixture_main
-#include "../../tests/test_pcm4_hook.c"
+#include "../../../tests/test_pcm4_hook.c"
 #undef main
 
 static void snapshot(const char *prefix,const char *slot,unsigned seq,unsigned p)

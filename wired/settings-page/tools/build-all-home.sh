@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compile both complete Java variants against the saved MU1476 stock classes.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 # Reuse the selected stable runtime classes; never an old remote Stage5 JAR.
 python3 - <<'PYBASE'
 from pathlib import Path
@@ -17,7 +17,8 @@ with zipfile.ZipFile(source) as old,zipfile.ZipFile(base,'w',zipfile.ZIP_DEFLATE
 print('Stable Java base:',source)
 PYBASE
 scp private/releases/complete-build/stage5-stable-base.jar home:dev/pcm4-qnx-toolchain/pcm4-project/stage6/stage5-addon.jar
-tar -cf - stage6/java stage6/tests stage6/tools stage7/java stage7/tests stage7/tools |
+# The build host keeps the historical pcm4-project/stage6 and stage7 folder names.
+tar -s ',^wired/installer,stage6,' -s ',^wired/settings-page,stage7,' -cf - wired/installer/java wired/installer/tests wired/installer/tools wired/settings-page/java wired/settings-page/tests wired/settings-page/tools |
  ssh -o ClearAllForwardings=yes home 'tar -xf - -C ~/dev/pcm4-qnx-toolchain/pcm4-project'
 ssh -o ClearAllForwardings=yes home 'bash -s' <<'REMOTE'
 set -euo pipefail
