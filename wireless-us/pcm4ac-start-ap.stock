@@ -1,0 +1,27 @@
+#!/bin/sh
+# param1 = 0 - disable listen before talk 
+#          1 - enable listen before talk
+# param2 = config file path + name
+
+# if AP is started, then stop it.
+if [[ `/mnt/app/armle/sbin/uaputl sys_cfg_bss_status` = "BSS status = started" ]]; then
+	/mnt/app/armle/sbin/uaputl bss_stop
+fi
+
+# set new configuration.
+/mnt/app/armle/sbin/uaputl sys_config $2
+
+# enable listen before talk (ED-MAC) if needed.
+if [[ $1 != "0" ]]; then
+	/mnt/app/armle/sbin/uaputl hostcmd /eso/telephone/ed_mac_ctrl.conf ed_mac_enable
+fi
+
+# disable deep sleep mode.
+/mnt/app/armle/sbin/uaputl deepsleep 0
+
+# set coexistence configuration.
+/mnt/app/armle/sbin/uaputl coex_config /eso/telephone/coex.cfg
+
+# disable packet aggregation for WMM video streams.
+/mnt/app/armle/sbin/uaputl aggrpriotbl 2 255 0 255 1 255 3 255 255 255 255 255 255 255 255 255
+

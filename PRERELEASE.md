@@ -1,4 +1,4 @@
-> Current SD workflow: [Install with or without PCM native UI](stage6/COMPLETE_INSTALL.md).
+> Current SD workflow: [Install with or without PCM native UI](wired/installer/COMPLETE_INSTALL.md).
 > The staged instructions below document the earlier development workflow.
 
 # Prerelease preparation: v0.1.0-alpha.1
@@ -13,12 +13,12 @@ remain local.
 - Stage5 baseline/recovery payloads remain unchanged.
 - Stage6 JAVA DB TEST can coexist with enabled Stage5 rendering. It replaces
   only the addon JAR; restart PCM to load it. Stage6 ENABLE AUTO accepts that
-  exact hybrid combination. See [the test workflow](stage6/HYBRID_TEST.md).
+  exact hybrid combination. See [the test workflow](wired/installer/HYBRID_TEST.md).
 - Full Stage6 adds database-backed cluster preferences and safe-area calibration;
   native replacement still requires renderer quiescence. See
-  [Stage6](stage6/README.md) and [safe-area settings](stage6/SAFE_AREA.md).
+  [Stage6](wired/installer/README.md) and [safe-area settings](wired/installer/SAFE_AREA.md).
 - Stage7 adds a construction test followed by a CAR settings subpage, using
-  the Stage6 full hook. See [Stage7](stage7/README.md).
+  the Stage6 full hook. See [Stage7](wired/settings-page/README.md).
 - r11 compiled binaries are unchanged from r10. Stage6/7 and configurable geometry
   remain pending vehicle validation; earlier owner-reported Stage5 success does
   not validate those additions.

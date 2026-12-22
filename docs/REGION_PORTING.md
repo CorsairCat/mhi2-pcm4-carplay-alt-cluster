@@ -48,15 +48,15 @@ A CN fix whose US counterpart could not be pinned offline is switched OFF for th
 | `libcarplay_hook.so` | `shared.conf` hook (`b155d1f3`) | AAC is chosen at run time: Cinemo when the firmware exports it, otherwise `libnvmedia_audio.so`. The dio second-finger site is a two-row table (CN and US), and each row is checked word by word before use. |
 | `wireless/libsi_adapter.so` | `shared.conf` si_adapter (`42434ca2`) | It finds the SI by its cave header. The state-18 release is limited to MU0815 by that header. |
 | `pcm4-vdata`, `pcm4-iap2-vehicle`, `pcm4-exlap-probe` | `shared.conf` | They have no firmware addresses. The US `libiap2client` (`e40135a7`) exports the same 65 symbols as CN. |
-| `boot.sh`, `carplay-child.sh`, `cn-crash-evidence.sh`, `cn-firewall.awk`, `cn-firewall.rules`, `collect-evidence.sh`, `qnx-tools.sh`, `saved-profiles.sh`, `cn-iap2-align.sh` | `wireless-us/` | Region values are read from `pcm4-wireless/region.conf`. |
-| `runtime.sh` | `wireless-us/cn-runtime.sh` | Its log label and fallback firmware train come from `region.conf`. Without that file it behaves exactly as CN A21. |
-| `cn-firewall.sh` | `wireless-us/cn-firewall-saved.sh` | Legacy on-card name. |
+| `boot.sh`, `carplay-child.sh`, `pcm4ac-crash-evidence.sh`, `pcm4ac-firewall.awk`, `pcm4ac-firewall.rules`, `collect-evidence.sh`, `qnx-tools.sh`, `saved-profiles.sh`, `pcm4ac-iap2-align.sh` | `wireless-us/` | Region values are read from `pcm4-wireless/region.conf`. |
+| `runtime.sh` | `wireless-us/runtime.sh` | Its log label and fallback firmware train come from `region.conf`. Without that file it behaves exactly as CN A21. |
+| `pcm4ac-firewall.sh` | `wireless-us/pcm4ac-firewall.sh` | Saved-firewall open/close (`cn-firewall-saved.sh` before 0.7.0). |
 | `saved-readback.sh`, `promotion-check.sh` | `wireless-us/promotion-check.sh` | Same script, installed under two names. |
-| `saved-pf/pcm4-carplay-pf.conf` | `wireless-us/cn-firewall.rules` | Saved CarPlay anchor. Every line of `saved-pf.sha256` is recomputed from the card's bytes. |
+| `saved-pf/pcm4-carplay-pf.conf` | `wireless-us/pcm4ac-firewall.rules` | Saved CarPlay anchor. Every line of `saved-pf.sha256` is recomputed from the card's bytes. |
 | `entry.sh`, `manage.sh` | `wireless-us/` | GEM entry and manager. |
 | `carplay.sh` | `wireless-us/` | One-press GEM actions (0.6.1): install or upgrade, Alt Screen only, restore stock, status. Card only. |
 | `identity-check.sh` | `wireless-us/` | Firmware identity check used by `boot.sh` at every boot and by `pcm4-select/select.sh`. |
-| Feature markers | `MARKERS` in `package_region.py` (A21 texts) | `cn-hmi-callback` (the HMI helpers' enable switch) and `cn-media-receipt` are required. The rest are informational. |
+| Feature markers | `MARKERS` in `package_region.py` (A21 texts) | `pcm4ac-hmi-callback` (the HMI helpers' enable switch) and `pcm4ac-media-receipt` are required. The rest are informational. |
 | `dio_owner_exec`, `mdns_probe`, `pcm4-verify`, `si_startup`, `wireless_autoconf`, `wireless_runtime`, `dispatch/*` | Base card | Already identical in the US 12-15, CN 12-15 and A21 cards. |
 
 ### Region config: same file, region values
@@ -84,7 +84,7 @@ A CN fix whose US counterpart could not be pinned offline is switched OFF for th
 ### Generated on the card
 
 - `pcm4-wireless/region.conf` holds only runtime switches and names (`region`, `label`, `train`, `mu`, `si_layout`, `aac`, `si_state18_release`, `touch_second_finger`, `iap2_align`, `alt_screen_wireless`, `hotspot_iface`, `vdata_port`). It contains no identifiers.
-- `pcm4-wireless/region-a21-shared` is the feature marker.
+- `pcm4-wireless/pcm4ac-build` is the feature marker.
 - `pcm4-wireless/identity.manifest` is the profile's firmware identity (below), installed with the payload.
 - `collect-evidence.sh` copies `region.conf` to `region.txt`, plus the `Region:` line of `pcm4-select/detected.txt` on the universal card.
 
@@ -105,6 +105,7 @@ A CN fix whose US counterpart could not be pinned offline is switched OFF for th
 | A20r5 live Wi-Fi stop on RFCOMM handover | ON | Daemon. |
 | A20r6 stale device-gone, PCM delete forgets the phone | ON | Daemon and HMI. |
 | 0.6.15 wireless CarPlay audio boot hand-back | OFF | MU0815 only (`boot_audio_handback=on`, CN HMI add-on). US/P1502/ER keep the 0.6.14 HMI jars unchanged. |
+| 0.6.16 pairing window | ON | Every profile. US/P1502/ER share the US jars: the two newly hooked stock classes (`SDSHMIListener` cd8d70f1, `BTDSIController` ce301d62) and every other stock class the US jars replace are byte-identical in the US, P1502 and ER stock jars (checked 2026-12-20). The daemon gate is region-neutral. |
 | Native PF order | ON | The US and CN startup network/PF sections are identical; they differ only in REGION/supplier, icu, displaymanager and mnand. |
 | Pairing retry | ON | Applies to any PCM4 (no Java settings server). |
 | Media receipt | ON | GEM and runtime logic. |
@@ -139,7 +140,7 @@ against every profile's `identity.manifest`:
   to choose; `profile.conf` holds only the label.
 - With one match, the first line is `Region: <label> (<profile>)`. It checks
   the whole overlay list and every source on the card, copies the files that
-  differ into `pcm4-tests/` and `pcm4-wireless/` (copy, verify, rename),
+  differ into `pcm4ac-kit/` and `pcm4-wireless/` (copy, verify, rename),
   removes files that only another profile has, and then runs the unchanged
   region entry script. On RCC the action goes on only if the MMX check wrote
   "Region files for … in place".
@@ -209,13 +210,13 @@ by `steps` (context `400476`), set auto zoom off (sysconst 4445), then
 
 | Part | What it does |
 |---|---|
-| `wireless-us/hmi/PatchClusterZoom.java` (`build-region-hmi.sh`, after PatchCnVehicle) | Takes the region's stock `CombiBAPListener` (pinned: CN `2573356e`, US `4a74fb1b`; class version 46), compares the whole `setMapScale(I)V` body instruction by instruction, and inserts at its entry: `if (ClusterZoom.scale(steps, autoZoomSetting, autoZoomActive, mapScale == null ? -1 : mapScale.getValue())) { updateMapScale(); return; }`. The stock body follows unchanged. Class version 48 (Java 1.4), BasicVerifier, `-Xverify:all`. `ProjectionBridge` (pinned `ee42bb42`, the same in both regions) gets `public static boolean pcm4ClusterOwned()` = `CONTEXT > 0 && !stopped && ready && latest != null && navigation(latest.mapped)`: Alt Screen configured, its cluster marker fresh, no collision stop, and the cluster showing a navigation page (72..77). |
+| `wireless-us/hmi/PatchClusterZoom.java` (`build-region-hmi.sh`, after PatchVehicle) | Takes the region's stock `CombiBAPListener` (pinned: CN `2573356e`, US `4a74fb1b`; class version 46), compares the whole `setMapScale(I)V` body instruction by instruction, and inserts at its entry: `if (ClusterZoom.scale(steps, autoZoomSetting, autoZoomActive, mapScale == null ? -1 : mapScale.getValue())) { updateMapScale(); return; }`. The stock body follows unchanged. Class version 48 (Java 1.4), BasicVerifier, `-Xverify:all`. `ProjectionBridge` (pinned `ee42bb42`, the same in both regions) gets `public static boolean pcm4ClusterOwned()` = `CONTEXT > 0 && !stopped && ready && latest != null && navigation(latest.mapped)`: Alt Screen configured, its cluster marker fresh, no collision stop, and the cluster showing a navigation page (72..77). |
 | `wireless-us/hmi/ClusterZoom.java` | `scale()` never throws. It takes the steps only when the switch is on (`zoom=0` in `/tmp/pcm4-flags-state` turns it off; default on), `steps != 0`, the cluster owner check holds and the step record was written. Each request: one cumulative record `PCM4ZOOM1\n<epoch> <seq> <total> <step>\nEND1\n` in `/tmp/pcm4-cluster-zoom` (written to `.new`, renamed, in-place fallback; clamped to ±8 per request) and one line in `/tmp/pcm4-cluster-zoom.log` (≤32 KB, restarts when full): time, steps, step, auto-zoom setting and active, old scale, new scale (same when consumed, `stock` otherwise), switch, cluster, consumed, result, seq. Numbers and fixed words only. |
 | `native/pcm4_zoom.h`, `pcm4_command.c` | The command worker reads the record every 50 ms, only while its gate is open: an owner session, Alt Screen shown and acknowledged (`shown_ack`), no STOP pending. The first record after the gate opens is the baseline. New records add their delta (a new epoch, i.e. HMI restart, or a lower seq uses the record's own step). At most 8 pending steps (more are dropped and counted); a reversal clears the queue; one step every 60 ms; unsent steps expire 500 ms after the last input. The queue is cleared on a new owner, hide, cancel or a closed gate. |
 | `native/pcm4_airplay_hook.c` | `dispatch_zoom` sends `changeMapZoomLevel {uuid: <our cluster UUID>, zoomDirection: 1 for steps > 0, 0 for steps < 0}` with `AirPlayReceiverSessionSendCommand` to the retained owner session, i.e. only to our cluster display. `/mnt/app/root/pcm4-projection/cluster-zoom-invert` containing `on` flips the direction. `zoom_configure` turns the feature on only for the reviewed receivers (CN `193a4fd9`, US `bd0fff7f`) and only when the send entry resolved; otherwise it logs `PCM4: cluster map zoom off for <firmware> (receiver not reviewed for changeMapZoomLevel).` and trace `cluster-zoom-off`. EU and any other row stay off. |
 | Wired library (r3; replaced in r4, see "Wired uses the shared library") | The region's wired v0.4.2 tree (US `pcm4-stage6-project` rebuilds `3375cb6a`, CN `cn-k0816-native` rebuilds `8634c088`, both byte for byte) plus only the zoom code (`tools/patch_wired_cluster_zoom.py`, `pcm4_zoom.h`, the zoom worker in `pcm4_command.c`): US `78b7174f`, CN `a8b05d77`. The v0.4.2 libraries stay known variants. |
 | Wireless library | Unified `bea43c9c` (the same tree without the zoom changes rebuilds `0dac43af`). |
-| Switch | CarPlay settings page, "Cluster map zoom" (zh-CN 仪表盘地图缩放, zh-TW 儀錶板地圖縮放), default ON, the fourth switch (11 rows). The keeper (`cn-iap2-align.sh`) applies `zoom=0|1` as `/mnt/persist/pcm4-wireless/cluster-zoom.disabled` and publishes `zoom=` in `/tmp/pcm4-flags-state`. It takes effect at the next zoom request. |
+| Switch | CarPlay settings page, "Cluster map zoom" (zh-CN 仪表盘地图缩放, zh-TW 儀錶板地圖縮放), default ON, the fourth switch (11 rows). The keeper (`pcm4ac-iap2-align.sh`) applies `zoom=0|1` as `/mnt/persist/pcm4-wireless/cluster-zoom.disabled` and publishes `zoom=` in `/tmp/pcm4-flags-state`. It takes effect at the next zoom request. |
 | Evidence | `cluster-zoom.txt` in Collect Wireless Evidence: switch, the last 200 log lines (shape-checked), the last record and the hook's zoom traces (`cluster-zoom-on/off`, `zoom-request`, `zoom-send`, `zoom-cleared`, `zoom-completion`). |
 
 The cluster is never left waiting: a consumed request still runs the stock
@@ -230,7 +231,7 @@ log; `pcm4ClusterOwned`), `Stage7FlagsTest` (fourth switch, 11 rows),
 `tests/test_pcm4_zoom.c` (parser, mapping, invert, pacing, bound, reversal,
 expiry, baseline), `tests/test_pcm4_command.c` (no owner, baseline, queue,
 bound, hide and cancel clearing), `tests/test_pcm4_hook.c` (region refusal,
-EU and missing send off, command content, reader), `test_cn_iap2_align.sh`
+EU and missing send off, command content, reader), `test_iap2_align.sh`
 (keeper `zoom`).
 
 ## Wired uses the shared library (A21 r4)
@@ -262,7 +263,7 @@ The v0.4.2 archives are untouched. `known-variants.manifest` and
 `identity.manifest` accept v0.4.2 (`8634c088`/`3375cb6a`), r3
 (`a8b05d77`/`78b7174f`) and the shared library on the unit.
 
-Tests: `stage6/tools/test-native.sh` (216 profiles), `tools/test_pcm4_runtime.sh`
+Tests: `wired/installer/tools/test-native.sh` (216 profiles), `tools/test_pcm4_runtime.sh`
 (with `tests/test_pcm4_hook.c`), `validate_pcm4_hooks.py` CN and US,
 `tests/test_pcm4_hook_audit.py`.
 
@@ -308,7 +309,7 @@ mm-ipod only, for this boot only; nothing on flash changes.
 
 Launch. usblauncher starts mm-ipod from a fixed path, so there is no script to
 put `LD_PRELOAD` in (as the SI dispatcher does for dio_manager).
-`cn-iap2-align.sh start` copies the stock `/mnt/app/armle/usr/sbin/mm-ipod`
+`pcm4ac-iap2-align.sh start` copies the stock `/mnt/app/armle/usr/sbin/mm-ipod`
 to `/ramdisk/var/run/pcm4-iap2/mm-ipod.stock` and lays a process-manager link
 (`ln -sP`, gone at restart) from the stock path to
 `/mnt/app/root/pcm4-wireless/pcm4-mm-ipod`. At each plug-in that launcher
@@ -368,7 +369,7 @@ units; the patched stock `setCombiService` with a recording service; a real
 socket: foreign and oversized frames, dedupe, route end replay, phone change,
 disconnect, reconnect epochs, newest link wins, bad magic, switch; bounded
 numeric log; r5: an active link is not replaced), `Stage7FlagsTest` (fifth
-switch, 12 rows), `test_cn_iap2_align.sh` (keeper `tbt`; r5 launcher link,
+switch, 12 rows), `test_iap2_align.sh` (keeper `tbt`; r5 launcher link,
 switch, rejection attribution, unknown build, kill switch),
 `wireless-us/iap2/test_pcm4_iap2_rgd.c` (SHA-256 vectors; the plan and patch
 on the real CN and US driver images mapped with their relocations, the other
@@ -416,8 +417,8 @@ installed payload is what differs on the unit):
 | GEM menu, wrappers, `pcm4-select/`, `README*.md` | no (card) | One screen for both profiles; region READMEs moved into the profile directories. |
 
 The US profile differs from `us-a21-shared` in the same files plus
-`libpcm4-carplay.so` and `cn-alt-reconnect` (new: Alt Screen ON),
-`region.conf` and `region-a21-shared` (switch text). Wired payloads are
+`libpcm4-carplay.so` and `pcm4ac-alt-reconnect` (new: Alt Screen ON),
+`region.conf` and `pcm4ac-build` (switch text). Wired payloads are
 identical in both profiles (CN `8634c088`, US `3375cb6a`).
 
 Earlier, the CN card built by `package_region.py` differed from A21 (`e6c1c839`) only in the following files:
@@ -429,8 +430,8 @@ Earlier, the CN card built by `package_region.py` differed from A21 (`e6c1c839`)
 | `runtime.sh` | Region label and train from `region.conf` (CN defaults); updated car-name comment |
 | `boot.sh` | `iap2_align=off` switch |
 | `collect-evidence.sh` | `region.txt`; car-name section (A21 r2) |
-| `cn-iap2-align.sh` | Car-name rule; identical to A21 r2 |
-| `region.conf`, `region-a21-shared` | New |
+| `pcm4ac-iap2-align.sh` | Car-name rule; identical to A21 r2 |
+| `region.conf`, `pcm4ac-build` | New |
 | `README.md`, `payload.sha256`, `SHA256SUMS` | Derived |
 
 All other files, including the wired area, REGISTRY, BUILD_RECORD, both add-ons, btstack, the SI image, the PF profiles and the markers, are byte-identical to A21.
@@ -452,7 +453,7 @@ with this firmware's own files (`regions/cn-p1502-mu1502.conf`, label CN).
 | lsd.jxe `85a37695` | 31089 classes (US 30941) | every class the wired and wireless add-ons patch, hook or link is identical; re-pin finds the US hashes, link probes pass; the US jars are used |
 | iap2.cfg `520081a6` | 4 values | overlaid at run time from the car's own copy; align test runs on it |
 
-The base card comes from `wireless-us/derive_p1502_base.py` (US 12-15 base card
+The base card comes from `wireless-us/history/derive_p1502_base.py` (US 12-15 base card
 in, `6252d57d` out, reproducible). It refuses unless every input hash and the
 build-information-only difference hold, and it rewrites every installer,
 manifest and registry line that names dio_manager.
@@ -479,11 +480,11 @@ every US recipe applies, but most binaries have their own hashes.
 | smartphone_integrator `c2dc3966` | same object layout, other addresses | SI patcher MU1394 mode (`b2666b00`, cave 0x1c9000, controller 0x1c7c30, handler kick 0x1808e0); `libsi_adapter.so` gains the MU1394 cave header (PCM4, not MU0815) |
 | dio_manager `16ce48ea` | relink; every array the receiver bridge reads checked word for word | `dio_symbols.h` gains the ER table (vtable 0x1a6560); second-finger site 0x15a284 in `pinch.c`; wired `e9c9429b` = the EU v0.4.x card's |
 | btstack `cabbefc9` | relink | graft `af01bb78` with the unmodified MU1476 patcher |
-| PF profiles | relink of the same rules | `derive_er_base.py` reads them from the efs-system 50 image (checked against 70) and adds the shared ATTACH |
+| PF profiles | relink of the same rules | `history/derive_er_base.py` reads them from the efs-system 50 image (checked against 70) and adds the shared ATTACH |
 | lsd.jxe `3f565206` | 11 classes fewer | all 27 add-on targets identical; refcheck 0 problems for both wireless jars; the US jars are used |
 | iap2.cfg `50becf48` | ER values | overlaid at run time; align test passes on it |
 
-The base card comes from `wireless-us/derive_er_base.py` (US 12-15 base card
+The base card comes from `wireless-us/history/derive_er_base.py` (US 12-15 base card
 and the EU wired v0.4.2 card in, `8aae3987` out). It takes the EU wired
 renderer and library, refuses unless every input hash holds, and puts every
 EU v0.4.x build (dio_manager, renderer, library, add-on jars) in the known
@@ -499,6 +500,17 @@ pf.conf) on a US unit (and the reverse) and requires a refusal.
 Not yet run on an ER car.
 
 ## Versions
+
+**Every card from 0.6.16 on must carry (release rule):**
+- `pcm4-log.txt` in the card's top folder (source `wireless-us/pcm4-log.txt`, added by `gem_shell` in `package_region.py`, `LOG_REQUEST`), so a boot with the install card left in SD1 writes `pcm4ac-kit/bootlogs/boot-NNNN/`;
+- the two GEM Advanced items "WLAN coding - status" and "Enable WLAN coding" (`GEM_ADVANCED`, `wlan-coding.sh`).
+`package_region.py` enforces it: `gem_gate.gate_release_rule` refuses a regional card or a universal profile view that lacks `pcm4-log.txt`, either `esd/scripts/pcm4-wlan-coding-*.sh` wrapper or `pcm4-wireless/wlan-coding.sh`. Do not remove that check.
+
+**Names on the unit (from 0.7.0 on):** every file this project adds under its own folders starts with `pcm4ac-` (markers, scripts, firewall rules, the build tag `pcm4ac-build`; HMI classes `local/pcm4/Pcm4ac*`). The install writes `/mnt/app/root/pcm4ac-INSTALLED.txt` (version, profile, package and every file added or replaced, written by `carplay.sh write_note`, removed by Restore stock). Kept as they are: the folders `pcm4-wireless`, `pcm4-projection`, `pcm4-bootcard`, the `/tmp/pcm4-*` and other paths compiled into native binaries (renaming them needs a native rebuild), the EAP id `local.pcm4.vdata`, and the `/mnt/persist` names (`pcm4-cn-pf-originals`, `iap2-a19.rejected`, ...) so pairing and Restore keep working. Upgrade code reads an older install's `cn-*` files through `qnx-tools.sh installed_file`; `package_region.py drop_legacy_names` removes the base cards' old names and records their new names in `payload.sha256`. An upgrade runs the wired step first, then the wireless swap; the add-on's switch-file checks (`Pcm4acPairWindow`, `Pcm4acSmiProbe`, `Pcm4acBluetoothProbe`, `Pcm4acBootAudio` `enabled()`) also accept the older `cn-hmi-callback` / `cn-boot-audio-handback`, so either step stopping leaves a working pair and Install again finishes. `test_universal_select.py` checks what the universal card places for each profile. `test_upgrade_layout.py` checks a 0.6.17 install upgrades (plain, wired step failing, wireless step failing) and restores with the new card. Old packagers, patches and the first US runtime are in `wireless-us/history/` (not imported by current code). Install and upgrade also copy the stock recovery files to `<SD>/pcm4ac-kit/backups/carplay-<stamp>-<pid>/` (`carplay.sh sd_backup`, a warning only if it fails).
+
+**Card folder and wired package (from 0.7.0 on):** the base cards' `pcm4-tests/`, `stage6` and `stage7` names are mapped at pack time by `wireless-us/wired_names.py`, the only place that knows them: `pcm4ac-kit/wired/` holds the wired installer, `pcm4ac-kit/wired/full/` its one package (the unused `stage6/full` copy without the settings page is dropped), GEM actions are `wired-*`, the receipts on the unit are `settings-enabled` / `page-enabled`, and the add-on classes `Pcm4acSettings`, `Pcm4acPage`, `Pcm4acFlush`, `Pcm4acStorageProbe`, `Pcm4acScreenProbe`. `gate_names` refuses a card with an old name; the one exception is `old_state` in `complete.sh`, which finds the receipts of an older card. The HMI build makes one jar per region (`hmi_addon_jar`). `stage6/` and `stage7/` in the repository stay: they are the sources of the wired v0.4.x releases.
+
+**Release folder (from 0.6.17 on):** `private/releases/pcm4-wireless-v<version>/` keeps everything from the build (regional cards, components, hmi jars, pkg and test logs). Each version also gets a `release/` subfolder with only what is handed out: the universal card, `pcm4-log-card-sd.zip`, `pcm4-restore-card-sd.zip`, `RELEASE_NOTES.md`, `INSTALL.html` and its own `SHA256SUMS.txt` over those files. Rebuild it after every repack so it never holds an older card.
 
 From 0.5.0 the wireless card uses MAJOR.MINOR.PATCH, on the same number line as
 the public wired releases (v0.4.2). The version is `version=` in
@@ -523,16 +535,17 @@ and writes it to `pcm4-wireless/region.conf` (so it is in every evidence
 | 0.6.9 | — | Cluster profile (Standard 448 / Cayenne 958: 240×256, safe 32,17,186,211 (replaced in 0.6.11), 110×110 mm) as a settings row plus GEM Advanced items; the row-subtitle fix. Per region only the wired renderer differs (the v0.4.3 build of its v0.4.2 base: CN `eb1f1e6a`, ER `1d347b17`, US/P1502 `c8e71b7b`; config `wired_runtime*`). The library and HMI changes are region-neutral. |
 | 0.6.10 | — | Settings-row subtitles are two plain Labels instead of a MultiLine (the fix for empty subtitles on first entry); the OPEN health line gains `subtitles=n/m`. Only the stage7 jar changed (CN `097bb22c`, US `4e801fcc`); this is region-neutral. |
 | 0.6.11 | — | Cayenne safe area 56,25 128×206 (standard scaled; inside the dial). CAR-list entry subtitle as two Labels. Subtitle heights 42/72 (items 90/120) follow the line count as the stock MultiLine. Library and stage7 jars changed; all region-neutral. |
-| 0.6.15 | — | MU0815 only (`boot_audio_handback=on`, marker `cn-boot-audio-handback`): saved CarPlay audio (48, or 43) left by a wireless session is handed back. (A) `PatchCnBootAudio` routes the saved audio of `LastmodeHandler.restoreLastmode` (that call site only; `writePersistentLastMode` untouched) through `CnBootAudio.boot`: with our marker (NS 20547 key 1295253508 = `0x57410001`) set it becomes `lastAudioContext` (NS 1008 key 2) when that is a valid audio app, else 1 (radio); an unreadable marker keeps stock. (B) On the first CarPlay audio focus after boot, with no CarPlay session started and the marker set, stock `AudioManager.releaseAudioFocus()`; off after that focus or once any session starts. Marker set and flushed (`FwServices.flushStorage`) when CarPlay audio takes focus with a live wireless session; cleared and flushed when a wired session takes it; cleared without a flush on focus loss. Log `/tmp/pcm4-boot-audio.log`; the boot card also keeps AudioManager/AudioFocusClient/StateHandlerImpl/CarPlay DSI lines. CN jars `395d499e`/`73acf58c`; other regions unchanged. |
-| 0.6.3 | — | Black-screen prevention and evidence (CN MU0815 intermittent black centre screen after the logo; HMI otherwise alive). `ProjectionBridge` is now built from `hmi/src` (with `pcm4ClusterOwned()` in the source) and swapped into both add-ons by `build-region-hmi.sh`: the display watchdog takes the stock display-manager monitor only after the main screen (terminal 0) has had its first switch plus 5 s (60 s fallback), and never while idle (no CarPlay heartbeat and the cluster not ours); health gains `gate`, `main_seen`, `owned`. `Stage7Page` writes `/tmp/pcm4-stage7-health` `OFF page flag …` or `SKIP CAR screen already initialised` when the entry is not attached. `CnVehicleData` overwrites its /tmp files in place (no delete gap). Collect adds `hmi-display.txt` (watchdog health twice 10 s apart, page health, HMI trace, switches, DB health) and names the installed add-on (stage6 = no page). `boot.sh` logs how long each held stock service waited. The card's wired `complete.sh` keeps `pidin ar` in /tmp and deletes it (it held the VIN). Add-ons: CN `ff0a43b0…`/`c48b5021…`, US `7a734036…`/`a1b75cd3…`; the 0.6.2 ones stay known upgrades. Not yet car-tested. |
+| 0.6.16 | — | Pairing window, all four profiles. The car is no longer offered to a new iPhone on its own: (1) a long press of the voice key (stock `SDSHMIListener.keyPressed`, button 1400002, only when no CarPlay device is active; native voice keeps running) or (2) the new first settings row "Connect Wireless CarPlay" opens a 3-minute window. `Pcm4acPairWindow` sets `DSIBluetooth.setAccessibleMode(4)` (visible) and restores the previous mode (3 when unknown) when the window ends, unless the mode was changed in the PCM meanwhile. The window ends on a new bond (`Pcm4acBluetoothProbe` tags that probe line ` pair`; a bond while the PCM itself is visible, modes 4-6 from the stock Bluetooth menu, is tagged too, so pairing from the PCM Bluetooth menu still gets the prompt), when a CarPlay session starts, on timeout, or on a second tap of the row. The row subtitle shows the state (Visible · m:ss · tap to stop / Paired - starting CarPlay / CarPlay connected / Timed out / Stopped / Bluetooth not ready / Wireless CarPlay not installed). The "Back to vehicle settings" row is removed (hardware Back closes the page). Hooks: `BTDSIController.updateAccessibleMode` / `responseSetAccessibleMode` (mode tracking), `SDSHMIListener.keyPressed`. Window file `/tmp/carplay_pair_window` (a stale one is restored after an HMI restart); log `/tmp/pcm4-pair-window.log` (evidence and boot card). Daemon (`wireless-us/v0616-daemon.patch`, `22ecd3d3`): a new-peer probe dials a phone that is not `known=`/`last_used` (either byte order) only when tagged `pair`; log `[wireless-bt] not dialling new phone …: bonded outside the pairing window`. `/mnt/persist/pcm4-wireless/pair-window.disabled` restores the old rule. Known phones and phone-dialled redials unchanged. Jars: CN `2b4f9a99`/`53a1bc0c`, US `ba51bfe4`/`375934f1` (US also for P1502 and ER); the 0.6.15 CN and 0.6.14 US jars are known upgrades. The wired v0.4.x page generator (`wired/settings-page/v043/make_wired_page.py`) matches the pre-0.6.16 Stage7Page source and needs updating before its next use. Also `pcm4-bootcard.sh` `card_writable` probes in a subshell: a failed `: >` redirection ended the script under dash (home's `sh`) on a read-only card; `test_bootcard.py` now passes on home. Cards: universal `4699ae98`. Gates (all on home): daemon `cargo test` (200, incl. 2 new gate tests), both HMI builds with every Java test incl. new `Pcm4acPairWindowTest` and -Xverify:all, package_region, gem_gate on all five cards, test_bootcard, test_identity_fast, shasum -c. Not yet car-tested. |
+| 0.6.15 | — | MU0815 only (`boot_audio_handback=on`, marker `pcm4ac-boot-audio-handback`): saved CarPlay audio (48, or 43) left by a wireless session is handed back. (A) `PatchBootAudio` routes the saved audio of `LastmodeHandler.restoreLastmode` (that call site only; `writePersistentLastMode` untouched) through `Pcm4acBootAudio.boot`: with our marker (NS 20547 key 1295253508 = `0x57410001`) set it becomes `lastAudioContext` (NS 1008 key 2) when that is a valid audio app, else 1 (radio); an unreadable marker keeps stock. (B) On the first CarPlay audio focus after boot, with no CarPlay session started and the marker set, stock `AudioManager.releaseAudioFocus()`; off after that focus or once any session starts. Marker set and flushed (`FwServices.flushStorage`) when CarPlay audio takes focus with a live wireless session; cleared and flushed when a wired session takes it; cleared without a flush on focus loss. Log `/tmp/pcm4-boot-audio.log`; the boot card also keeps AudioManager/AudioFocusClient/StateHandlerImpl/CarPlay DSI lines. CN jars `395d499e`/`73acf58c`; other regions unchanged. |
+| 0.6.3 | — | Black-screen prevention and evidence (CN MU0815 intermittent black centre screen after the logo; HMI otherwise alive). `ProjectionBridge` is now built from `hmi/src` (with `pcm4ClusterOwned()` in the source) and swapped into both add-ons by `build-region-hmi.sh`: the display watchdog takes the stock display-manager monitor only after the main screen (terminal 0) has had its first switch plus 5 s (60 s fallback), and never while idle (no CarPlay heartbeat and the cluster not ours); health gains `gate`, `main_seen`, `owned`. `Stage7Page` writes `/tmp/pcm4-stage7-health` `OFF page flag …` or `SKIP CAR screen already initialised` when the entry is not attached. `Pcm4acVehicleData` overwrites its /tmp files in place (no delete gap). Collect adds `hmi-display.txt` (watchdog health twice 10 s apart, page health, HMI trace, switches, DB health) and names the installed add-on (stage6 = no page). `boot.sh` logs how long each held stock service waited. The card's wired `complete.sh` keeps `pidin ar` in /tmp and deletes it (it held the VIN). Add-ons: CN `ff0a43b0…`/`c48b5021…`, US `7a734036…`/`a1b75cd3…`; the 0.6.2 ones stay known upgrades. Not yet car-tested. |
 | 0.6.1 | — | Simpler GEM and one-press install, upgrade and restore (`carplay.sh`); no binary or add-on changes from 0.6.0. The card carries only the project trees, the GEM screens and the READMEs: the M.I.B. toolkit of the base card is gone. Not yet car-tested. |
 | 0.6.0 | — | New CarPlay settings page (stage7 add-on only; native binaries and stage6 unchanged from 0.5.0): stock CAR settings layout beside the model's car picture, 3 items a page with two-line descriptions, cluster view chosen in a popup laid out like the stock options popup, save status in the title bar, en/de/fr/it/es/zh-CN/zh-TW. New stage7 add-ons: US `bc469025…`, CN `c3d71700…`; the 0.5.0 ones (`0b50060d…`, `dd45be68…`) stay known upgrades. Not yet car-tested. |
 | 0.5.0 | A21 r6f | Universal card with four profiles (CN K0816, US MU1476, CN P1502, ER MU1394). Binaries identical to r6f; only the version text differs. |
 | (none) | A8–A21, A21 r2–r6e | CN bring-up and the earlier shared and universal cards; see PROJECT_TRANSFER.md |
 
-Internal names stay as they were: marker files (`cn-a21-…`), the feature
-note `region-a21-shared` and the hook build stamp `2026-12-17_r6f` inside
-`libcarplay_hook.so`.
+From 0.7.0 the marker files, scripts and the feature note are `pcm4ac-*`
+(see **Names on the unit** below); the hook build stamp `2026-12-17_r6f` inside
+`libcarplay_hook.so` stays.
 
 ## Adding a region
 
@@ -573,7 +586,7 @@ installers, in this order:
 
 | State on the unit | Install or upgrade |
 | --- | --- |
-| Nothing, or wired only | Wired install (`stage7-install-all`) unless this card's is already in place, then one wireless trial (`manage.sh test`). Restart, connect wirelessly, press again. |
+| Nothing, or wired only | Wired install (`wired-install`) unless this card's is already in place, then one wireless trial (`manage.sh test`). Restart, connect wirelessly, press again. |
 | Trial running, this card's build | `manage.sh install` (needs the verified session, as before). No restart. |
 | Trial ended, or staged from another build | `manage.sh reset`, then as from nothing. |
 | Installed, another wireless build | `manage.sh upgrade-check` (nothing changes), `manage.sh upgrade`, then the wired install if needed. One restart. |
@@ -581,7 +594,7 @@ installers, in this order:
 
 `manage.sh upgrade` checks the installed build against its own
 `payload.sha256`, the saved stock services against `factory.sha256` and the
-saved firewall rules against the installed build's `cn-firewall.rules`; any
+saved firewall rules against the installed build's `pcm4ac-firewall.rules`; any
 difference refuses with nothing changed. Then wireless stops, the stock
 services go back, the saved rules are replaced (`saved-profiles.sh upgrade`),
 the build is swapped (`pcm4-wireless.new` → `pcm4-wireless`, the old one via
@@ -591,9 +604,9 @@ the last step the services are stock, so an interruption leaves wired
 CarPlay. The wired installer's wireless interlock lets `carplay.sh` through
 (`PCM4_CARPLAY_ONE_PRESS=1`) only while no wireless runtime runs. Alt Screen
 only and Restore stock run `manage.sh reset` first, then the wired install or
-`stage7-revert-stock`. `/mnt/persist/pcm4-carplay/installed` records the
+`wired-restore`. `/mnt/persist/pcm4-carplay/installed` records the
 version, region and package a card installed (status only; the checks use
-the manifests). Host test: `test_combined_cn.py` (`one_press`).
+the manifests). Host test: `test_combined.py` (`one_press`).
 
 ## Cluster profile (wired v0.4.3–v0.4.7, wireless 0.6.9+)
 
@@ -607,6 +620,11 @@ The `standard|cayenne` cluster profile needs no per-region data:
 
 For a new region:
 
-1. Apply `stage6/tools/v043-cluster-profile.patch`, or the regional hook patch, to the byte-identical v0.4.2 sources.
+1. Apply `wired/installer/tools/v043-cluster-profile.patch`, or the regional hook patch, to the byte-identical v0.4.2 sources.
 2. Recompile `Stage6Settings.java` and check that the unmodified file rebuilds byte-identical to the class in the region's add-on JAR.
-3. Generate the wired page with `stage7/v043/make_wired_page.py SRC OUT cn|us`. CN K0816 uses `GT4_AS=0` and reflection on `inited`; the us variant uses `GT4_AS=17` and `isInited()`.
+3. Generate the wired page with `wired/settings-page/v043/make_wired_page.py SRC OUT cn|us`. CN K0816 uses `GT4_AS=0` and reflection on `inited`; the us variant uses `GT4_AS=17` and `isInited()`.
+
+
+WLAN coding utility (repacked into 0.6.15 and 0.6.16, same versions): `wireless-us/wlan-coding.sh`, GEM Advanced `wlan-status` / `wlan-enable`; stock `/eso/bin/apps/pc` writes the M.I.B. `wlan -a 1` keys; host test `wireless-us/test_wlan_coding.py` (run on home). Every later version must keep both Advanced items (`GEM_ADVANCED` in `package_region.py`).
+
+0.6.16 r2 (repacked in place): in the pairing window a Bluetooth-connected phone (probed at open) and a reconnecting bonded phone are tagged `pair`; daemon unchanged, still refuses denied=. Jars CN 8fc7f01a/0c3b1631, US ceba4b35/3b1922f6; first 0.6.16 jars kept in hmi_known_addon_sha256 and private/releases/pcm4-wireless-v0.6.16/hmi/{cn,us}-r1/.

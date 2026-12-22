@@ -1,0 +1,265 @@
+diff -u pcm4-v0612-hook/hook/hook/wireless/media.c pcm4-v0702-hook/hook/hook/wireless/media.c
+--- pcm4-v0612-hook/hook/hook/wireless/media.c	2026-12-15 23:34:01.308690803 -0800
++++ pcm4-v0702-hook/hook/hook/wireless/media.c	2026-12-21 21:27:59.829356117 -0800
+@@ -6,6 +6,7 @@
+ #include "audio_stream.h"
+ #include "mainhigh_control.h"
+ #include "iap_channel.h"
++#include "wireless_hook.h"
+ #include "../audio/buffered_wireless.h"
+ #include <strings.h>
+ #include <sys/socket.h>
+@@ -589,6 +590,7 @@
+ int cp_media_event_read(int fd,void *message,int *result)
+ {
+     unsigned i;int handled=0;
++    cp_wireless_control_watch();
+     pthread_mutex_lock(&event_lock);
+     for(i=0;i<SESSIONS;++i)if(events[i].used && events[i].fd==fd){
+         *result=cp210_read_message(events[i].transport,message);handled=1;break;
+@@ -598,6 +600,7 @@
+ int cp_media_event_write(int fd,struct iovec **vectors,int *count,int *result)
+ {
+     unsigned i;int handled=0;
++    cp_wireless_control_watch();
+     pthread_mutex_lock(&event_lock);
+     for(i=0;i<SESSIONS;++i)if(events[i].used && events[i].fd==fd){
+         *result=cp_pair_writev(events[i].transport,vectors,count);handled=1;break;
+@@ -664,6 +667,7 @@
+ static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *length,int flags,int timeout)
+ {
+     unsigned i;struct screen_reader *r=NULL;int err;size_t got=0;
++    cp_wireless_control_watch();
+     pthread_mutex_lock(&screen_readers_lock);
+     for(i=0;i<SESSIONS;++i)if(readers[i] && readers[i]->net==net){r=readers[i];break;}
+     pthread_mutex_unlock(&screen_readers_lock);
+@@ -844,6 +848,7 @@
+     size_t *use_from_len=from_len;
+     pthread_once(&libc_once,resolve_libc);
+     if(!libc.socket_recv_from)return kUnsupportedErr;
++    cp_wireless_control_watch();
+     struct audio_ticket ticket=audio_capture(fd);
+     if(ticket.need_peer && !use_from) {
+         memset(&local_from,0,sizeof(local_from));
+Common subdirectories: pcm4-v0612-hook/hook/hook/wireless/shims and pcm4-v0702-hook/hook/hook/wireless/shims
+diff -u pcm4-v0612-hook/hook/hook/wireless/wireless_hook.c pcm4-v0702-hook/hook/hook/wireless/wireless_hook.c
+--- pcm4-v0612-hook/hook/hook/wireless/wireless_hook.c	2026-12-16 16:34:37.548079298 -0800
++++ pcm4-v0702-hook/hook/hook/wireless/wireless_hook.c	2026-12-21 21:29:06.734937835 -0800
+@@ -27,7 +27,18 @@
+     int record_pending_state; /* 0=none, 1=awaiting status line, 2=200 OK in flight */
+     cp_pair_connection *pair;
+     struct cp_peer_health health;
++    /* 0.7.2: the phone's last control request and whether it was answered. */
++    struct ctl_request { uint64_t at; unsigned n; int open, warned; char method[12], path[40]; } req;
++    unsigned req_count;
+ } connections[CONNECTIONS];
++/* Arrival time of the unanswered request (0 = none) and watch stage (1 s, 5 s). */
++static uint64_t ctl_pending_at;
++static unsigned ctl_watch_stage;
++/* Copy of the open request for the watch, guarded by a spin flag that the
++ * watch only tries once (never waits), and the request it reported. */
++static int ctl_spin;
++static struct ctl_request ctl_current;
++static uint64_t ctl_warned_at;
+ 
+ static struct connection *find_connection(void *http, int fd)
+ {
+@@ -112,6 +123,90 @@
+     if(clock_gettime(CLOCK_MONOTONIC,&ts))return 0;
+     return (uint64_t)ts.tv_sec*1000+(unsigned)ts.tv_nsec/1000000;
+ }
++/* 0.7.2: request record. Method and path only: the address part of an RTSP
++ * URI is dropped and digit runs of 6 or more become '#', so no IP, port or
++ * session number reaches the log. */
++#define CTL_LOG_FIRST 40
++static void ctl_copy(char *out, size_t cap, const char *in, size_t n, int path)
++{
++    size_t i = 0, o = 0, run = 0;
++    if (!in) n = 0;
++    if (path) {
++        size_t k;
++        for (k = 0; k + 2 < n; ++k) if (in[k] == ':' && in[k + 1] == '/' && in[k + 2] == '/') {
++            for (i = k + 3; i < n && in[i] != '/'; ++i) {}
++            break;
++        }
++    }
++    for (; i < n && o + 1 < cap; ++i) {
++        char ch = in[i];
++        int digit = ch >= '0' && ch <= '9';
++        if (!(digit || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
++              ch == '/' || ch == '_' || ch == '-' || ch == '.')) ch = '?';
++        if (digit) {
++            if (++run == 6) { o -= 5; out[o++] = '#'; continue; }
++            if (run > 6) continue;
++        } else run = 0;
++        out[o++] = ch;
++    }
++    if (!o && cap > 1) out[o++] = '-';
++    out[o] = 0;
++}
++static int response_status(struct iovec *const *vectors, const int *count)
++{
++    if (!vectors || !*vectors || !count || *count <= 0) return -1;
++    const char *p = (const char *)(*vectors)[0].iov_base;
++    size_t n = (*vectors)[0].iov_len;
++    if (!p || n < 12 || (memcmp(p, "RTSP/", 5) && memcmp(p, "HTTP/", 5))) return -1;
++    const char *sp = memchr(p, ' ', n < 16 ? n : 16);
++    if (!sp || (size_t)(sp - p) + 4 > n) return -1;
++    if (sp[1] < '1' || sp[1] > '5' || sp[2] < '0' || sp[2] > '9' || sp[3] < '0' || sp[3] > '9') return -1;
++    return (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
++}
++struct ctl_note { int kind; unsigned n; uint64_t ms; int status; char method[12], path[40]; };
++static void ctl_emit(const struct ctl_note *e)
++{
++    switch (e->kind) {
++    case 1: LOG_WARN(LOG_MODULE, "control #%u %s %s not answered: next request came after %llu ms",
++                     e->n, e->method, e->path, (unsigned long long)e->ms); break;
++    case 2: LOG_WARN(LOG_MODULE, "control #%u %s %s -> %d in %llu ms", e->n, e->method, e->path,
++                     e->status, (unsigned long long)e->ms); break;
++    case 3: LOG_WARN(LOG_MODULE, "control #%u %s %s not answered: connection closed after %llu ms",
++                     e->n, e->method, e->path, (unsigned long long)e->ms); break;
++    case 4: LOG_WARN(LOG_MODULE, "control #%u %s %s still not answered after %llu ms",
++                     e->n, e->method, e->path, (unsigned long long)e->ms); break;
++    case 5: LOG_WARN(LOG_MODULE, "control connection closed after %u requests", e->n); break;
++    default: break;
++    }
++}
++static void ctl_fill(struct ctl_note *e, int kind, const struct ctl_request *r, uint64_t ms)
++{
++    e->kind = kind; e->n = r->n; e->ms = ms; e->status = 0;
++    memcpy(e->method, r->method, sizeof(e->method));
++    memcpy(e->path, r->path, sizeof(e->path));
++}
++void cp_wireless_control_watch(void)
++{
++    uint64_t at = __sync_fetch_and_add(&ctl_pending_at, 0), now, age;
++    unsigned want, stage;
++    struct ctl_note e;
++    if (!at) return;
++    now = monotonic_ms();
++    age = now > at ? now - at : 0;
++    want = age >= 5000 ? 2 : age >= 1000 ? 1 : 0;
++    stage = __sync_fetch_and_add(&ctl_watch_stage, 0);
++    if (!want || stage >= want || !__sync_bool_compare_and_swap(&ctl_watch_stage, stage, want)) return;
++    memset(&e, 0, sizeof(e));
++    e.kind = 4; e.ms = age;
++    strcpy(e.method, "?"); strcpy(e.path, "?");
++    if (!__sync_lock_test_and_set(&ctl_spin, 1)) {
++        if (ctl_current.at == at) ctl_fill(&e, 4, &ctl_current, age);
++        __sync_lock_release(&ctl_spin);
++    }
++    __sync_lock_test_and_set(&ctl_warned_at, at);
++    ctl_emit(&e);
++}
++
+ static void receiver_on_queue(void *opaque)
+ {
+     struct receiver_operation *op=opaque;
+@@ -230,14 +325,25 @@
+     size_t i;
+     int active = 0;
+     pthread_mutex_lock(&lock);
++    struct ctl_note open_note, closed_note;
++    memset(&open_note, 0, sizeof(open_note));
++    memset(&closed_note, 0, sizeof(closed_note));
+     struct connection *c = find_connection(http, -1);
+     if (c) {
++        if (c->req.open) {
++            uint64_t now = monotonic_ms();
++            ctl_fill(&open_note, 3, &c->req, now > c->req.at ? now - c->req.at : 0);
++            __sync_bool_compare_and_swap(&ctl_pending_at, c->req.at, 0);
++        }
++        if (c->req_count) { closed_note.kind = 5; closed_note.n = c->req_count; }
+         cp_pair_connection_free(c->pair);
+         memset(c, 0, sizeof(*c));
+     }
+     for (i = 0; i < CONNECTIONS; ++i) active |= connections[i].http != NULL;
+     if (!active && !enabled) { cp_pair_store_close(store); store = NULL; }
+     pthread_mutex_unlock(&lock);
++    ctl_emit(&open_note);
++    ctl_emit(&closed_note);
+ }
+ 
+ static int token(void *message, size_t ptr_offset, size_t length_offset, const char *value)
+@@ -339,13 +445,32 @@
+ static int wireless_read(int fd, void *message, int *result)
+ {
+     int handled = 0;
++    struct ctl_note note;
++    memset(&note, 0, sizeof(note));
+     pthread_mutex_lock(&lock);
+     struct connection *c = find_connection(NULL, fd);
+     if (c && cp_pair_is_encrypted(c->pair)) {
+         *result = cp210_read_message(c->pair, message);
+         handled = 1;
++        if (*result == 0) {
++            uint64_t now = monotonic_ms() | 1;
++            if (c->req.open) ctl_fill(&note, 1, &c->req, now > c->req.at ? now - c->req.at : 0);
++            c->req.n = ++c->req_count;
++            ctl_copy(c->req.method, sizeof(c->req.method), cp210_ptr(message, CP210_MSG_METHOD_PTR),
++                     cp210_get(message, CP210_MSG_METHOD_LENGTH), 0);
++            ctl_copy(c->req.path, sizeof(c->req.path), cp210_ptr(message, CP210_MSG_PATH_PTR),
++                     cp210_get(message, CP210_MSG_PATH_LENGTH), 1);
++            c->req.at = now; c->req.open = 1; c->req.warned = 0;
++            if (!__sync_lock_test_and_set(&ctl_spin, 1)) {
++                ctl_current = c->req;
++                __sync_lock_release(&ctl_spin);
++            }
++            __sync_lock_test_and_set(&ctl_watch_stage, 0);
++            __sync_lock_test_and_set(&ctl_pending_at, now);
++        }
+     }
+     pthread_mutex_unlock(&lock);
++    ctl_emit(&note);
+     return handled ? 1 : cp_media_event_read(fd, message, result);
+ }
+ 
+@@ -368,9 +493,12 @@
+ {
+     int handled = 0;
+     void *record_session = NULL;
++    struct ctl_note note;
++    memset(&note, 0, sizeof(note));
+     pthread_mutex_lock(&lock);
+     struct connection *c = find_connection(NULL, fd);
+     if (c && cp_pair_is_encrypted(c->pair)) {
++        int status = c->req.open ? response_status(vectors, count) : -1;
+         if (c->record_pending_session && c->record_pending_state == 1) {
+             if (response_status_ok(vectors, count)) {
+                 c->record_pending_state = 2;
+@@ -381,6 +509,16 @@
+         }
+         *result = cp_pair_writev(c->pair, vectors, count);
+         handled = 1;
++        if (status > 0) {
++            uint64_t now = monotonic_ms(), ms = now > c->req.at ? now - c->req.at : 0;
++            if (c->req.n <= CTL_LOG_FIRST || ms >= 500 || status < 200 || status >= 300 ||
++                c->req.warned || __sync_fetch_and_add(&ctl_warned_at, 0) == c->req.at || (*result && *result != EWOULDBLOCK && *result != EAGAIN)) {
++                ctl_fill(&note, 2, &c->req, ms);
++                note.status = *result && *result != EWOULDBLOCK && *result != EAGAIN ? -*result : status;
++            }
++            c->req.open = 0;
++            __sync_bool_compare_and_swap(&ctl_pending_at, c->req.at, 0);
++        }
+         if (c->record_pending_session && c->record_pending_state == 2) {
+             if (*result == 0) {
+                 record_session = c->record_pending_session;
+@@ -393,6 +531,7 @@
+         }
+     }
+     pthread_mutex_unlock(&lock);
++    ctl_emit(&note);
+     if (record_session) cp_iap_channel_on_record(record_session);
+     return handled ? 1 : cp_media_event_write(fd, vectors, count, result);
+ }
+diff -u pcm4-v0612-hook/hook/hook/wireless/wireless_hook.h pcm4-v0702-hook/hook/hook/wireless/wireless_hook.h
+--- pcm4-v0612-hook/hook/hook/wireless/wireless_hook.h	2026-12-12 16:39:23.164695668 -0800
++++ pcm4-v0702-hook/hook/hook/wireless/wireless_hook.h	2026-12-21 21:27:59.829356117 -0800
+@@ -7,4 +7,7 @@
+ void cp_wireless_advertisement_failed(void);
+ void cp_wireless_http_created(void *server);
+ void cp_wireless_http_queue(void *server,void *queue);
++/* 0.7.2: logs a phone control request that has had no reply for 1 s and 5 s.
++ * Cheap (one atomic load) and never blocks; called from dio's media threads. */
++void cp_wireless_control_watch(void);
+ #endif

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""0.7.1: a car on an earlier pcm4ac-* card (0.7.0 on) upgrades in place and restores.
+
+    test_upgrade_patch.py OLD_CARD NEW_CARD FIRMWARE STOCK
+
+OLD_CARD and NEW_CARD are regional cards for the same profile, both with the
+pcm4ac-* names. Install with the old card (trial, then the confirmed state),
+Install or upgrade with the new card: the new wireless build (daemon included)
+is in place, pairing and the enabled state stay, the note names the new
+version, the SD card gets a verified stock copy. Restore stock with the new
+card brings back the exact stock files.
+"""
+import argparse
+from pathlib import Path
+import tempfile
+
+from test_combined import prepare
+from test_upgrade_layout import card_version, run, stock
+
+
+def scenario(old_card, new_card, firmware, stock_dir, work):
+    old_sd, unit, originals, environment = prepare(old_card, firmware, stock_dir, work, "PCM4_CarPlay",
+                                                   sd=work / "old-sd", unit=work / "unit")
+    new_sd, _, _, _ = prepare(new_card, firmware, stock_dir, work, "PCM4_CarPlay", sd=work / "new-sd",
+                              unit=work / "unit")
+    old_version, new_version = card_version(old_sd), card_version(new_sd)
+    assert old_version != new_version, (old_version, new_version)
+    etc_stock = {p.name: p.read_bytes() for p in (new_sd / "pcm4-wireless/saved-pf/stock").iterdir()}
+    root = unit / "mnt/app/root/pcm4-wireless"
+    state = unit / "mnt/persist/pcm4-wireless"
+    run(old_sd, environment, "install", ("STEP 1 OF 2 DONE",))
+    (state / "trial.pending").unlink()
+    (state / "enabled").touch()
+    (state / "pairing").mkdir(exist_ok=True)
+    (state / "pairing/phone").write_text("kept")
+    daemon = root / "wireless-daemon"
+    assert daemon.read_bytes() == (old_sd / "pcm4-wireless/wireless-daemon").read_bytes()
+    output = run(new_sd, environment, "install", (
+        f"Upgrading wireless CarPlay from v{old_version} to v{new_version}",
+        "Verified CarPlay recovery backup.", f"DONE: CarPlay v{new_version}", "stays enabled and paired"))
+    assert "STEP" not in output, output
+    assert daemon.read_bytes() == (new_sd / "pcm4-wireless/wireless-daemon").read_bytes()
+    assert (state / "enabled").is_file() and (state / "pairing/phone").read_text() == "kept"
+    names = {p.name for p in root.iterdir()}
+    assert not any(n.startswith("cn-") for n in names), sorted(names)
+    text = (unit / "mnt/app/root/pcm4ac-INSTALLED.txt").read_text()
+    assert f"version={new_version}" in text, text
+    print(f"v{old_version} install upgraded to v{new_version}, new daemon in place, pairing kept:ok")
+    run(new_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
+    stock(unit, originals, etc_stock)
+    print(f"upgraded install restored to exact stock by the v{new_version} card:ok")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("old_card", "new_card", "firmware", "stock"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="pcm4ac-patch-") as temporary:
+        scenario(args.old_card, args.new_card, args.firmware, args.stock, Path(temporary))
+    print("PASS: in-place upgrade between pcm4ac-* cards and restore")
+
+
+if __name__ == "__main__":
+    main()

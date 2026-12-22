@@ -2,7 +2,7 @@
  * pcm4-mm-ipod (r5): what usblauncher starts as mm-ipod while wired
  * turn-by-turn is set up for this boot.
  *
- * cn-iap2-align.sh copies the stock /mnt/app/armle/usr/sbin/mm-ipod to RAM
+ * pcm4ac-iap2-align.sh copies the stock /mnt/app/armle/usr/sbin/mm-ipod to RAM
  * (mm-ipod.stock, checked here against the known CN/US builds) and lays a
  * process-manager link (ln -sP) from that path to this program. At each phone
  * plug-in this program execs the RAM copy with the same arguments, adding

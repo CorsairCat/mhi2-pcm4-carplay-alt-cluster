@@ -8,8 +8,8 @@
 #   opt   PATH may be absent; if present it must be a regular file whose
 #         sha256 is listed (our installed files and the saved wired copies).
 #   hmi   As need, for the HMI JXE: /mnt/app/eso/hmi/lsd/lsd.jxe replaces
-#         PATH when development_activated is set (as stage6/complete.sh does).
-#   iap2  As need, for the stock iap2.cfg: while cn-iap2-align.sh has laid
+#         PATH when development_activated is set (as wired/complete.sh does).
+#   iap2  As need, for the stock iap2.cfg: while pcm4ac-iap2-align.sh has laid
 #         its per-boot overlay, its saved stock copy is checked instead.
 #   ipod  As need, for mm-ipod: while the r5 per-boot link makes PATH read as
 #         our launcher (pcm4-wireless/pcm4-mm-ipod), the RAM copy of the stock
@@ -74,7 +74,7 @@ ident_profile() {
                 ;;
             ipod)
                 # r5 wired turn-by-turn: while the per-boot link makes PATH
-                # read as our launcher, the RAM copy cn-iap2-align.sh took of
+                # read as our launcher, the RAM copy pcm4ac-iap2-align.sh took of
                 # the stock mm-ipod before linking is checked instead.
                 ident_stock=$ident_prefix/ramdisk/var/run/pcm4-iap2/mm-ipod.stock
                 ident_launcher=$ident_prefix/mnt/app/root/pcm4-wireless/pcm4-mm-ipod

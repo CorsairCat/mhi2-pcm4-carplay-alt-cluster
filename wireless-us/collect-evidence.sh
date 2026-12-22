@@ -11,12 +11,12 @@ root=$prefix/mnt/app/root/pcm4-wireless
 verify=$card/pcm4-verify
 . "$card/qnx-tools.sh"
 
-logs=$card/../pcm4-tests/logs
+logs=$card/../pcm4ac-kit/logs
 name=wireless-evidence-$(card_stamp)-$$
 out=$logs/$name
 mkdir -p "$logs"
 mkdir "$out" || { echo 'Cannot write evidence to SD1. Use Verify SD1 writes.'; exit 1; }
-echo "SD1: pcm4-tests/logs/$name"
+echo "SD1: pcm4ac-kit/logs/$name"
 
 # Region of the card and of the installed payload (package_region.py; switch
 # names and firmware train only, no identifiers).
@@ -42,6 +42,13 @@ if [ -f "$ram/runtime.log" ] && [ ! -L "$ram/runtime.log" ]; then
         { gsub(mac, "<redacted>"); print }
     ' > "$out/runtime-tail.txt"
 fi
+# 0.6.17: runtime.sh rotates the log past 1 MiB; keep the rotated tail too.
+if [ -f "$ram/runtime.log.1" ] && [ ! -L "$ram/runtime.log.1" ]; then
+    tail -n 1500 "$ram/runtime.log.1" | awk '
+        BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+        { gsub(mac, "<redacted>"); print }
+    ' > "$out/runtime-prev-tail.txt"
+fi
 # 0.6.3: HMI display state (black-screen evidence). The display watchdog's
 # status twice, 10 s apart: a frozen wall_ms with phase waiting-manager-lock or
 # reading-context means it is stuck on the stock display manager. Also the
@@ -54,13 +61,14 @@ hmi_copy() {
 {
     echo '== first read'
     hmi_copy pcm4-hmi-health.txt 40
-    hmi_copy pcm4-stage7-health 10
+    hmi_copy pcm4ac-page-health 10
     hmi_copy pcm4-flags-state 20
     hmi_copy pcm4-db-health 20
     hmi_copy pcm4-hmi.log 120
     hmi_copy pcm4-db-settings-a 20
     hmi_copy pcm4-db-settings-b 20
     hmi_copy pcm4-boot-audio.log 60
+    hmi_copy pcm4-pair-window.log 60
     # 0.6.5: stock start-up / last mode / display manager lines, if logged.
     echo '-- system log: start-up, last mode, display manager'
     if command -v sloginfo >/dev/null 2>&1; then
@@ -88,11 +96,11 @@ hmi_copy() {
         *) if kill -0 "$bootcard_pid" 2>/dev/null; then echo "pcm4-bootcard: running (PID $bootcard_pid)."; else echo 'pcm4-bootcard: not running.'; fi ;;
     esac
 } > "$out/bootcard.txt" 2>&1 || :
-if [ -r "$card/cn-crash-evidence.sh" ]; then
-    sh "$card/cn-crash-evidence.sh" "$out" ||
+if [ -r "$card/pcm4ac-crash-evidence.sh" ]; then
+    sh "$card/pcm4ac-crash-evidence.sh" "$out" ||
         echo 'Could not complete native crash evidence collection.'
 fi
-if [ -f "$root/cn-pairing-retry" ] && command -v sloginfo >/dev/null 2>&1; then
+if [ -f "$root/pcm4ac-pairing-retry" ] && command -v sloginfo >/dev/null 2>&1; then
     sloginfo -t 2>/dev/null | awk '
         /\[cp-graft\]/ {
             gsub(/peer=[0-9A-Fa-f:]+/, "peer=<redacted>")
@@ -100,7 +108,7 @@ if [ -f "$root/cn-pairing-retry" ] && command -v sloginfo >/dev/null 2>&1; then
         }
     ' | tail -n 120 > "$out/bluetooth-graft.txt"
 fi
-if [ -f "$root/cn-hmi-callback" ]; then
+if [ -f "$(installed_file hmi-callback)" ]; then
     if [ -f "$prefix/tmp/pcm4-bt-callback.log" ] && [ ! -L "$prefix/tmp/pcm4-bt-callback.log" ]; then
         tail -n 500 "$prefix/tmp/pcm4-bt-callback.log" > "$out/bluetooth-callback.txt"
     fi
@@ -146,12 +154,23 @@ if command -v sloginfo >/dev/null 2>&1; then
         ' | tail -n 200
     } > "$out/wifi-driver.txt" 2>&1 || :
 fi
+# 0.7.3 hotspot log (pcm4ac-wifi-ap.sh: start-ap.sh overlay, read-only TX
+# power / country / aggregation / Block Ack snapshots, phone count and signal)
+# plus one snapshot now. Addresses are never logged; MAC-shaped text replaced.
+if [ -f "$ram/wifi-ap.log" ] && [ ! -L "$ram/wifi-ap.log" ]; then
+    tail -n 400 "$ram/wifi-ap.log" | awk '
+        BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+        { gsub(mac, "<redacted>"); print }' > "$out/wifi-ap.txt" 2>/dev/null || :
+fi
+if [ -f "$root/pcm4ac-wifi-ap.sh" ]; then
+    sh "$root/pcm4ac-wifi-ap.sh" snapshot "evidence collection" >> "$out/wifi-ap.txt" 2>&1 || :
+fi
 for snapshot in "$ram"/filter.boot.*; do
     if [ -f "$snapshot" ] && [ ! -L "$snapshot" ]; then
         cp "$snapshot" "$out/${snapshot##*/}" || echo "Could not copy PF boot snapshot $snapshot."
     fi
 done
-if [ -f "$root/cn-firewall.sh" ] && ! saved_firewall_active; then
+if [ -f "$(installed_file firewall.sh)" ] && ! saved_firewall_active; then
     for snapshot in filter.before filter.open filter.wired filter.readback filter.applied; do
         if [ -f "$ram/$snapshot" ] && [ ! -L "$ram/$snapshot" ]; then
             cp "$ram/$snapshot" "$out/$snapshot" || echo "Could not copy PF snapshot $snapshot."
@@ -175,33 +194,31 @@ presence() {
     uname -s
     if saved_firewall_active; then
         echo 'Firewall mode for this boot is saved profiles.'
-    elif [ -f "$root/cn-firewall.sh" ]; then
+    elif [ -f "$(installed_file firewall.sh)" ]; then
         echo 'Staged firewall mode is temporary anchor.'
     else
         echo 'Wireless overlay absent.'
     fi
     presence "$state" trial.pending trial.consumed enabled resetting
     presence "$ram" decided active runtime-started firewall.saved filter.wired filter.applied
-    if [ -f "$root/cn-native-pf-order" ]; then
+    if [ -f "$root/pcm4ac-native-pf-order" ]; then
         presence "$prefix/tmp" dhcp.opts
     fi
-    if [ -f "$root/cn-pairing-retry" ]; then
-        presence "$root" cn-pairing-retry
-        presence "$prefix/tmp" carplay_bt_probe carplay_bt_wake carplay_bt_forget
+    if [ -f "$root/pcm4ac-pairing-retry" ]; then
+        presence "$root" pcm4ac-pairing-retry
+        presence "$prefix/tmp" carplay_bt_probe carplay_bt_wake carplay_bt_forget carplay_pair_window
     fi
-    if [ -f "$root/cn-hmi-callback" ]; then
-        presence "$root" cn-hmi-callback
+    if [ -f "$(installed_file hmi-callback)" ]; then
+        presence "$root" pcm4ac-hmi-callback
         presence "$prefix/tmp" pcm4-bt-callback.log pcm4-smi-callback.log
         installed=$prefix/mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar
-        if files_match "$installed" "$card/../pcm4-tests/stage7/full/pcm4-cluster-addon.jar"; then
+        if files_match "$installed" "$card/../pcm4ac-kit/wired/full/pcm4-cluster-addon.jar"; then
             echo 'CN Bluetooth callback add-on installed (with the CarPlay settings page).'
-        elif files_match "$installed" "$card/../pcm4-tests/stage6/full/pcm4-cluster-addon.jar"; then
-            echo 'CN Bluetooth callback add-on installed (no settings page: stage6 add-on).'
         else
             echo 'CN Bluetooth callback add-on differs from this SD card.'
         fi
         # Can the HMI JVM see the trial flag, and does add-on code run at all?
-        ls -ld "$root" "$root/cn-hmi-callback" 2>&1 | awk '{ print "mode", $1, $3, $NF }'
+        ls -ld "$root" "$root/pcm4ac-hmi-callback" 2>&1 | awk '{ print "mode", $1, $3, $NF }'
         presence "$prefix/tmp" pcm4-hmi.log pcm4-hmi-health.txt pcm4-db-health
         if command -v pidin >/dev/null 2>&1; then
             pidin user 2>/dev/null | awk 'NR == 1 || /j9|lsd/' | head -n 4
@@ -224,7 +241,7 @@ presence() {
                fi ;;
         esac
     fi
-    if [ -f "$card/cn-media-receipt" ]; then
+    if [ -f "$card/pcm4ac-media-receipt" ]; then
         if [ -r "$ram/session.media" ]; then
             echo 'Current wireless media receipt (runtime daemon epoch generation session receiver PID):'
             cat "$ram/session.media" || :
@@ -323,7 +340,7 @@ presence() {
         fi
     done
     iap2_overlay=$prefix/ramdisk/var/run/pcm4-iap2/iap2.cfg
-    # The unit's shell lacks several POSIX tools (refresh_qnx_shell.py); A18's align script stopped on one.
+    # The unit's shell lacks several POSIX tools; A18's align script stopped on one.
     if [ -s "$iap2_overlay" ] && files_match "$prefix/etc/mm/iap2.cfg" "$iap2_overlay"; then
         if grep -q '^carplay=yes' "$iap2_overlay"; then
             echo "Wired iAP2 overlay: active with vehicle, PASCD and wireless offer."
@@ -342,8 +359,8 @@ presence() {
     # fallback, off) and the length, never the name.
     if [ -f "$state/car-name.disabled" ]; then
         echo "Car name: disabled (stock accessory name)."
-    elif [ -f "$root/cn-iap2-align.sh" ]; then
-        name_src=$(sh "$root/cn-iap2-align.sh" name-source 2>/dev/null | sed -n '1s/^\([a-z+]*\) \([0-9]*\)$/source \1, \2 bytes/p')
+    elif [ -f "$root/pcm4ac-iap2-align.sh" ]; then
+        name_src=$(sh "$root/pcm4ac-iap2-align.sh" name-source 2>/dev/null | sed -n '1s/^\([a-z+]*\) \([0-9]*\)$/source \1, \2 bytes/p')
         echo "Car name: ${name_src:-source unknown}."
         [ -s "$prefix/tmp/pcm4-bt-name" ] || echo "Car name: no Bluetooth name from the HMI this boot (kept name or fallback)."
         [ -s "$state/car-family" ] && echo "Car name: family kept: $(sed -n '1s/[^A-Za-z0-9]//gp' "$state/car-family")." || echo "Car name: no family kept."
@@ -358,7 +375,7 @@ presence() {
         if grep -q PVD1 "$prefix/tmp/pcm4-vehicle.bin" 2>/dev/null; then vmagic=PVD1; else vmagic=missing; fi
         echo "HMI vehicle snapshot: size $vsize (expected 18), magic $vmagic."
     else
-        echo "HMI vehicle snapshot WARNING: /tmp/pcm4-vehicle.bin absent (CnVehicleData not running)."
+        echo "HMI vehicle snapshot WARNING: /tmp/pcm4-vehicle.bin absent (Pcm4acVehicleData not running)."
     fi
     # A18 left no snapshot or name file although the HMI logged values: check for
     # temporary files left by a failed rename (A20 writes in place instead).
@@ -475,7 +492,7 @@ presence() {
         echo "size $(wc -c < "$prefix/tmp/pcm4-vdata.bin" | awk '{ print $1 + 0 }')"
         if grep -q PVD2 "$prefix/tmp/pcm4-vdata.bin" 2>/dev/null; then echo "magic PVD2"; else echo "magic missing"; fi
     else
-        echo "absent (CnVehicleData PVD2 not running)"
+        echo "absent (Pcm4acVehicleData PVD2 not running)"
     fi
     for log in "$prefix/ramdisk/var/run/pcm4-iap2/vdata.log" "$ram/exlap-probe.log"; do
         if [ -f "$log" ] && [ ! -L "$log" ]; then
@@ -523,6 +540,39 @@ presence() {
         '
     else
         echo "uap0 not present"
+    fi
+    # 0.6.17: stock AirPlay takes its device ID from the primary interface MAC
+    # (libairplay GetPrimaryMACAddress); the daemon sends CP_DEVICE_ID (unit.env)
+    # over Bluetooth and CarPlay Control. Interfaces in ifconfig order, each
+    # compared with CP_DEVICE_ID. No address is recorded.
+    echo "== interface MACs vs CP_DEVICE_ID (addresses not recorded) =="
+    device_id=
+    if [ -f "$state/unit.env" ] && [ ! -L "$state/unit.env" ]; then
+        device_id=$(sed -n "s/^export CP_DEVICE_ID='\([0-9A-Fa-f:]*\)'\$/\1/p" "$state/unit.env" 2>/dev/null | sed -n 1p) ||
+            device_id=
+    fi
+    if [ -z "$device_id" ]; then
+        echo "CP_DEVICE_ID unreadable"
+    elif ! command -v ifconfig >/dev/null 2>&1; then
+        echo "ifconfig unavailable"
+    else
+        ifconfig -a 2>/dev/null | awk -v want="$device_id" '
+            BEGIN { want = tolower(want) }
+            /^[A-Za-z][A-Za-z0-9_]*:/ { name = $1; sub(/:$/, "", name); n++; order[n] = name; next }
+            {
+                for (i = 1; i <= NF; i++)
+                    if (name != "" && !(name in mac) &&
+                        $i ~ /^[[:xdigit:]][[:xdigit:]](:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])$/)
+                        mac[name] = tolower($i)
+            }
+            END {
+                for (i = 1; i <= n; i++) {
+                    nm = order[i]
+                    if (!(nm in mac)) print i " " nm " no MAC"
+                    else print i " " nm " " (mac[nm] == want ? "same as CP_DEVICE_ID" : "different")
+                }
+            }
+        '
     fi
     for marker in "$prefix/tmp/dhcp.opts" "$prefix/tmp/uselocalnet"; do
         [ ! -e "$marker" ] || echo "${marker##*/} present"
@@ -644,7 +694,7 @@ fi
     fi
 } > "$out/cluster-tbt.txt" 2>&1 || :
 
-if [ -f "$card/cn-firewall.awk" ]; then
+if [ -f "$card/pcm4ac-firewall.awk" ]; then
     sh "$card/promotion-check.sh" snapshot "$out/filter.gem" > "$out/firewall-gem.txt" 2>&1 ||
         echo 'GEM-time PF readback failed. See firewall-gem.txt.'
 fi

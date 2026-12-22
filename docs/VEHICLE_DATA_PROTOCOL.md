@@ -177,7 +177,7 @@ for 2 s, every signal is sent as invalid.
 
 ### Signal set, version 1 (read-only)
 
-The catalog order is the HMI's `CnVehicleData.S_*` order (ids 0 to 50). The
+The catalog order is the HMI's `Pcm4acVehicleData.S_*` order (ids 0 to 50). The
 add-on writes it at 10 Hz to `/tmp/pcm4-vdata.bin` as
 `"PVD2" | ver 1 | count | flags u16 | seq u32 | ms u32 | valid u64 | count × f32`.
 High-frequency signals (ids 0 to 24) turn invalid when they are more than
@@ -256,7 +256,7 @@ JSON API that uses the same key and HMAC as PVD:
   CarPlay"), `vehicle-wireless.disabled` or `iap2-motion.rejected`. The wired
   overlay stays opt-in (`iap2-motion.enabled`).
 - Data path:
-  1. The HMI (`CnVehicleData`) integrates DSI's longitudinal and lateral
+  1. The HMI (`Pcm4acVehicleData`) integrates DSI's longitudinal and lateral
      acceleration and yaw rate (about 7-8 samples/s) into 200 ms window means
      (box integral).
   2. About once a second it writes them to `/tmp/pcm4-motion.bin` (PVM1: see
@@ -273,7 +273,7 @@ JSON API that uses the same key and HMAC as PVD:
 
   Until then no motion values are written. The factors are kept in
   `/mnt/persist/pcm4-wireless/motion-calibration` (numbers only; the root
-  keeper in `cn-iap2-align.sh` copies the HMI's
+  keeper in `pcm4ac-iap2-align.sh` copies the HMI's
   `/tmp/pcm4-motion-calibration`). Evidence: `vehicle-data.txt`.
 
 ### Settings switches (A21)
@@ -303,7 +303,7 @@ fits the EA session.
 
 | Step | Work | A19 |
 |---|---|---|
-| 1. Probe | `CnVehicleData` reads all section-1 attributes and logs ViewOptions, update rates and a motion check once a minute. `pcm4-exlap-probe`, 180 s after boot and read-only, fetches the EXLAP URL list, the auth challenge realm and 10 s of a few vehicle URLs from `127.0.0.1:25010`. It never reads identity or position URLs, and redacts VIN-like text and nonces. Evidence: `/dev` and process names (names only). | built, host-tested |
+| 1. Probe | `Pcm4acVehicleData` reads all section-1 attributes and logs ViewOptions, update rates and a motion check once a minute. `pcm4-exlap-probe`, 180 s after boot and read-only, fetches the EXLAP URL list, the auth challenge realm and 10 s of a few vehicle URLs from `127.0.0.1:25010`. It never reads identity or position URLs, and redacts VIN-like text and nonces. Evidence: `/dev` and process names (names only). | built, host-tested |
 | 2. Apple-standard motion data | `$PAGCD`/`$PAACD` from yaw rate and acceleration (`pvd_format_*`). Wired: the helper uses `iap2_gps_data_send` and the overlay adds `PAGCD,PAACD` only with `iap2-motion.enabled`. A21 wireless: on by default, calibrated HMI window means, at most 1 Hz each (see "Vehicle motion to CarPlay"). A rejection writes `iap2-motion.rejected` / `iap2-a19.rejected`. | A21: wireless on by default, wired opt-in |
 | 3. Data source v2 | `/tmp/pcm4-vdata.bin` (PVD2, 10 Hz). PVD1 is unchanged. | built |
 | 4. Wireless channel | TCP 28510 (no MFi on the app side); A21 adds the opt-in EA session over the wireless CarPlay link and the web dashboard. | built; A21 EA and dashboard host-tested |

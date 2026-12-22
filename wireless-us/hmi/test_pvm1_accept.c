@@ -1,5 +1,5 @@
-/* A21 HMI -> hook acceptance: PVM1 files written by CnVehicleDataTest (the
- * HMI's CnVehicleMotion.encode) must parse in the hook's own reader and turn
+/* A21 HMI -> hook acceptance: PVM1 files written by Pcm4acVehicleDataTest (the
+ * HMI's Pcm4acVehicleMotion.encode) must parse in the hook's own reader and turn
  * into $PAGCD/$PAACD through veh_on_motion_batch, the code the car runs.
  * The framework stubs are copied from the hook's tests/vehicle_hook_test.c.
  * Build: cc -std=c99 -D_POSIX_C_SOURCE=200809L -DENABLE_LOGGING=0 -DVEHICLE_HOOK_TESTING -Ihook

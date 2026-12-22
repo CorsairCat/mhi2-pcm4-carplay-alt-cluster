@@ -4,7 +4,7 @@
  * On wired CarPlay the iAP2 session belongs to the stock mm-ipod driver
  * (ipod-drvr-iap2.so); stock dio_manager talks to it with libiap2client.
  * This helper is one more libiap2client client. It reads the vehicle snapshot
- * that the HMI add-on (local.pcm4.CnVehicleData) writes, and offers it to the
+ * that the HMI add-on (local.pcm4.Pcm4acVehicleData) writes, and offers it to the
  * driver:
  *
  *   iap2_vehicle_update(range, outsidetemp, rangewarn)  -> VehicleStatusUpdate

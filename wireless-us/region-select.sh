@@ -1,7 +1,7 @@
 #!/bin/sh
 # Universal card launcher (pcm4-select/select.sh). Every GEM action that uses
 # region files comes here first:
-#   select.sh wired <stage6-*|stage7-*>
+#   select.sh wired <wired-*>
 #   select.sh wireless <backup|test|install|status|reset|firewall-restore|collect|
 #                       carplay-install|carplay-alt-only|carplay-restore|carplay-status>
 #   select.sh check            (only check and place the files)
@@ -9,7 +9,7 @@
 # a profile applies only if every file its identity.manifest lists exists with
 # a listed sha256. Zero or several matching profiles refuse the action before
 # anything changes. With one match, the profile's region files are placed in
-# pcm4-tests/ and pcm4-wireless/ on the SD card (verified copies; the other
+# pcm4ac-kit/ and pcm4-wireless/ on the SD card (verified copies; the other
 # region's files are never placed there, so they can never reach the unit) and
 # the action runs through the unchanged region entry script.
 set -eu
@@ -22,11 +22,12 @@ kind=${1-}
 action=${2-}
 case "$kind" in
     wired)
-        case "$action" in *[!a-z0-9-]*|stage6-|stage7-) exit 2 ;; stage6-*|stage7-*) ;; *) exit 2 ;; esac
+        case "$action" in *[!a-z0-9-]*|wired-) exit 2 ;; wired-*) ;; *) exit 2 ;; esac
         ;;
     wireless)
         case "$action" in
             backup|test|install|status|reset|firewall-restore|collect) ;;
+            wlan-status|wlan-enable) ;;
             carplay-install|carplay-alt-only|carplay-restore|carplay-status) ;;
             *) exit 2 ;;
         esac
@@ -44,12 +45,12 @@ report=$here/detected.txt
 handoff() {
     [ "$kind" != check ] || exit 0
     if [ "$kind" = wired ]; then
-        exec /bin/sh "$sd/pcm4-tests/stage6/entry.sh" "$action"
+        exec /bin/sh "$sd/pcm4ac-kit/wired/entry.sh" "$action"
     fi
     exec /bin/sh "$sd/pcm4-wireless/entry.sh" "$action"
 }
 
-# The trees in pcm4-tests/ and pcm4-wireless/ are complete only after a check.
+# The trees in pcm4ac-kit/ and pcm4-wireless/ are complete only after a check.
 if [ "${3-}" != --mmx ] && [ -f "${PCM4_SELECT_RCC_MARKER:-/usr/apps/MIBRoot}" ]; then
     # GEM runs on RCC; the unit files are on MMX. SD1 may still be read-only
     # here (MMX remounts it), so a report left by an earlier run may stay: the
@@ -71,7 +72,7 @@ fi
 
 say() { echo "$*"; echo "$*" >> "$report.new"; }
 # The PCM often mounts SD1 read-only (errno 30). Same two steps as Verify SD1
-# writes (pcm4-tests/sd-rw.sh), each checked by a real write: a local remount
+# writes (pcm4ac-kit/sd-rw.sh), each checked by a real write: a local remount
 # of SD1, then a remount of SD1's own device as listed by df. The subshell
 # keeps the shell's "cannot create" message off the screen.
 sd_local=${PCM4_SELECT_SD_LOCAL:-/fs/sda0}
@@ -150,7 +151,7 @@ overlay=$profiles/$matched/overlay.sha256
 while read -r digest rel extra; do
     [ -z "$extra" ] && [ "${#digest}" -eq 64 ] || refuse_files "Bad file list row."
     case "$rel" in ''|/*|*..*|*[!a-zA-Z0-9_./-]*) refuse_files "Bad file list path." ;; esac
-    case "$rel" in pcm4-tests/*|pcm4-wireless/*) ;; *) refuse_files "Bad file list path." ;; esac
+    case "$rel" in pcm4ac-kit/*|pcm4-wireless/*) ;; *) refuse_files "Bad file list path." ;; esac
     actual=$(ident_hash "$profiles/$matched/files/$rel") || actual=
     [ "$actual" = "$digest" ] || refuse_files "The card's copy of $rel is damaged."
 done < "$overlay"
@@ -172,7 +173,7 @@ done < "$overlay"
 for dir in "$profiles"/*; do
     [ -f "$dir/overlay.sha256" ] && [ "${dir##*/}" != "$matched" ] || continue
     while read -r digest rel extra; do
-        case "$rel" in pcm4-tests/*|pcm4-wireless/*) ;; *) continue ;; esac
+        case "$rel" in pcm4ac-kit/*|pcm4-wireless/*) ;; *) continue ;; esac
         case "$rel" in *..*) continue ;; esac
         awk -v p="$rel" '$2 == p { found = 1 } END { exit !found }' "$overlay" && continue
         rm -f "$sd/$rel"
@@ -180,6 +181,17 @@ for dir in "$profiles"/*; do
 done
 sync
 say "Region files for $matched in place ($placed copied, the rest already verified)."
+# 0.6.17: the full check above held for this profile. Leave its size record
+# (identity-check.sh ident_sizes: the manifest, then every file size) in RAM
+# for the installer on this boot (manage.sh test), so the first wireless boot
+# skips the hash as later boots do. /tmp does not survive a restart.
+passed=$ident_prefix/tmp/pcm4-identity.passed
+rm -f "$passed" "$passed.new" 2>/dev/null || :
+if ident_sizes "$profiles/$matched/identity.manifest" > "$passed.new" 2>/dev/null; then
+    mv -f "$passed.new" "$passed" 2>/dev/null || rm -f "$passed.new" 2>/dev/null || :
+else
+    rm -f "$passed.new" 2>/dev/null || :
+fi
 mv -f "$report.new" "$report" 2>/dev/null || :
 rm -rf "$work"
 trap - 0

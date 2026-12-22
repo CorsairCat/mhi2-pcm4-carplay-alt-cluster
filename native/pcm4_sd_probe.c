@@ -84,7 +84,7 @@ int main(int argc, char **argv)
     printf("uid=%lu euid=%lu gid=%lu\n", (unsigned long)getuid(),
            (unsigned long)geteuid(), (unsigned long)getgid());
     if (uname(&node) == 0) printf("node=%s system=%s\n", node.nodename, node.sysname);
-    if (snprintf(project, sizeof(project), "%s/pcm4-tests", argv[1]) >= (int)sizeof(project)) return 2;
+    if (snprintf(project, sizeof(project), "%s/pcm4ac-kit", argv[1]) >= (int)sizeof(project)) return 2;
     failed = directory(argv[1]);
     failed |= directory(project);
     printf("SD CHECK %s; photograph complete output if any FAIL\n", failed ? "FAIL" : "PASS");

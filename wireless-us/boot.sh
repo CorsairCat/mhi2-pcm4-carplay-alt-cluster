@@ -28,13 +28,13 @@ start_bootcard || :
 
 # 0.6.13 boot timing: when each stock service is handed over (the directory's
 # time; the unit has no date command). The HMI logs it once after startup
-# (CnSmiProbe.bootTiming). Only when the RAM folder exists; never fails.
+# (Pcm4acSmiProbe.bootTiming). Only when the RAM folder exists; never fails.
 mark_started() {
     [ -d "$ram" ] || return 0
     mkdir "$ram/started.$service" 2>/dev/null || :
 }
 
-commit_cn_boot() {
+commit_boot() {
     # Either the preflight takes ownership or a service that timed out
     # selects wired for both. Late preflight can only leave an empty anchor.
     if mkdir "$ram/commit" 2>/dev/null; then
@@ -127,19 +127,19 @@ claim_boot() {
         if [ "$wanted" = 1 ] && ! identity_holds; then
             wanted=0
         fi
-        if [ -f "$root/cn-firewall.sh" ]; then
+        if [ -f "$root/pcm4ac-firewall.sh" ]; then
             if [ "$wanted" = 1 ] && [ ! -f "$state/resetting" ] &&
                 [ -x "$root/wireless/btstack" ] && [ -x "$root/wireless/smartphone_integrator" ] &&
                 [ -x "$root/si_startup" ] && [ -x "$root/runtime.sh" ] &&
-                sh "$root/cn-firewall.sh" prepare >> "$ram/runtime.log" 2>&1; then
-                commit_cn_boot wireless
+                sh "$root/pcm4ac-firewall.sh" prepare >> "$ram/runtime.log" 2>&1; then
+                commit_boot wireless
             else
-                commit_cn_boot wired
+                commit_boot wired
             fi
         elif [ "$wanted" = 1 ]; then
             : > "$ram/active"
         fi
-        [ -f "$root/cn-firewall.sh" ] || : > "$ram/decided"
+        [ -f "$root/pcm4ac-firewall.sh" ] || : > "$ram/decided"
     else
         wait_limit=5
         if [ -f "$root/saved-readback.sh" ] &&
@@ -160,9 +160,9 @@ claim_boot() {
         done
         # 0.6.3: how long this stock service was held (black-screen timing).
         echo "Boot: $service held ${elapsed}s for the boot decision." >> "$ram/runtime.log" 2>/dev/null || :
-        if [ -f "$root/cn-firewall.sh" ] && [ ! -f "$ram/decided" ]; then
+        if [ -f "$root/pcm4ac-firewall.sh" ] && [ ! -f "$ram/decided" ]; then
             echo "Peer boot decision still pending after ${wait_limit}s. Attempting wired fallback." >> "$ram/runtime.log" || :
-            commit_cn_boot wired
+            commit_boot wired
             [ -f "$ram/decided" ] || sleep 1
         fi
     fi
@@ -170,18 +170,33 @@ claim_boot() {
 }
 
 # Wired iAP2 alignment (A18): once per boot, in wired and wireless boots alike.
-# It only overlays the stock mm-ipod config for this boot; see cn-iap2-align.sh.
+# It only overlays the stock mm-ipod config for this boot; see pcm4ac-iap2-align.sh.
 start_iap2_align() {
-    [ "$service" = smartphone_integrator ] && [ -f "$root/cn-iap2-align.sh" ] && [ -d "$ram" ] || return 0
+    [ "$service" = smartphone_integrator ] && [ -f "$root/pcm4ac-iap2-align.sh" ] && [ -d "$ram" ] || return 0
     # Region switch (pcm4-wireless/region.conf from package_region.py).
     ! grep -q '^iap2_align=off$' "$root/region.conf" 2>/dev/null || return 0
     mkdir "$ram/iap2-align-started" 2>/dev/null || return 0
-    sh "$root/cn-iap2-align.sh" start </dev/null >> "$ram/iap2-align.log" 2>&1 &
+    sh "$root/pcm4ac-iap2-align.sh" start </dev/null >> "$ram/iap2-align.log" 2>&1 &
+}
+
+# 0.7.3 hotspot (pcm4ac-wifi-ap.sh): once per wireless boot, in the
+# background, before connectionmanager first starts the hotspot (about 6 s
+# later): the start-ap.sh overlay (video aggregation table), then a read-only
+# Wi-Fi state log. Never waited for.
+start_wifi_ap() {
+    [ -f "$root/pcm4ac-wifi-ap.sh" ] && [ -d "$ram" ] || return 0
+    mkdir "$ram/wifi-ap-started" 2>/dev/null || return 0
+    if command -v nice >/dev/null 2>&1; then
+        ( nice -n 10 sh "$root/pcm4ac-wifi-ap.sh" start </dev/null >> "$ram/wifi-ap.log" 2>&1 & ) || :
+    else
+        ( sh "$root/pcm4ac-wifi-ap.sh" start </dev/null >> "$ram/wifi-ap.log" 2>&1 & ) || :
+    fi
 }
 
 booted=0
 if claim_boot; then
     booted=1
+    start_wifi_ap || :
 fi
 start_iap2_align || :
 if [ "$booted" = 1 ]; then

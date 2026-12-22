@@ -3,7 +3,7 @@
 
   test_bootcard.py CARD FIRMWARE STOCK [OLDER_CARD]
 
-Installs CARD as test_combined_cn.py does (GEM Install or upgrade, trial then
+Installs CARD as test_combined.py does (GEM Install or upgrade, trial then
 enabled) and runs the INSTALLED pcm4-bootcard.sh with a host clock hook:
 no card, cards that appear late (0.6.12: watched until 600 s), the log card (three snapshots, privacy,
 20-boot rotation, removal before 3 min, read-only and remounted cards), the
@@ -68,7 +68,8 @@ def setup(card, firmware, stock, work, upgrade_from=None, action="install", tamp
         (unit / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, unit / name)
 
-    env = dict(os.environ, PCM4_WIRELESS_ROOT_PREFIX=str(unit), PCM4_STAGE6_TEST="1", PCM4_STAGE6_ROOT=str(unit))
+    env = dict(os.environ, PCM4_WIRELESS_ROOT_PREFIX=str(unit), PCM4_WIRED_TEST="1", PCM4_WIRED_ROOT=str(unit),
+               PCM4_STAGE6_TEST="1", PCM4_STAGE6_ROOT=str(unit))   # cards before 0.7.0
     if action == "alt-only":
         install(sd, env, "DONE: wired CarPlay, Alt Screen", action, tamper)
         return sd, unit, env, originals
@@ -87,16 +88,18 @@ def setup(card, firmware, stock, work, upgrade_from=None, action="install", tamp
 def install(sd, env, expect, action="install", tamper=None):
     """Host verifier in place of the ARM one, in the card's wired tree and in
     its restore-kit copy (payload.sha256 follows); then Install or upgrade."""
-    project = sd / "pcm4-tests"
+    new = (sd / "pcm4ac-kit").is_dir()   # 0.7.0 names; an older card has pcm4-tests/stage6, stage7
+    project = sd / ("pcm4ac-kit" if new else "pcm4-tests")
+    scripts = "wired" if new else "stage6"
     wireless = sd / "pcm4-wireless"
     native = Path(__file__).resolve().parents[1] / "native"
     verifier = project / "integration/pcm4-verify"
     subprocess.run(["cc", str(native / "pcm4_verify.c"), str(native / "pcm4_identity.c"), "-o", str(verifier)],
                    check=True)
     checksum = hashlib.sha256(verifier.read_bytes()).hexdigest()
-    with (project / "stage6/known-variants.manifest").open("a") as stream:
+    with (project / scripts / "known-variants.manifest").open("a") as stream:
         stream.write(f"/mnt/app/root/pcm4-projection/pcm4-verify|{checksum}\n")
-    for variant in ("stage6", "stage7"):
+    for variant in ("wired",) if new else ("stage6", "stage7"):
         full = project / variant / "full"
         shutil.copy2(verifier, full / "pcm4-verify")
         rows = [line.split("|") for line in (full / "manifest").read_text().splitlines()]
@@ -104,8 +107,9 @@ def install(sd, env, expect, action="install", tamper=None):
             if row[0] == "pcm4-verify":
                 row[3] = checksum
         (full / "manifest").write_text("".join("|".join(row) + "\n" for row in rows))
-    kit = wireless / "restore-kit/pcm4-tests"
-    for rel in ("integration/pcm4-verify", "stage6/known-variants.manifest", "stage7/full/manifest"):
+    kit = wireless / "restore-kit" / project.name
+    for rel in ("integration/pcm4-verify", f"{scripts}/known-variants.manifest",
+                "wired/full/manifest" if new else "stage7/full/manifest"):
         if kit.is_dir():
             shutil.copy2(project / rel, kit / rel)
     rows = []
@@ -146,7 +150,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     (unit / "tmp/pcm4-bt-callback.log").write_text("Bluetooth name notification requested via terminalmode\n")
     (unit / "tmp/carplay_hook.log").write_text("hook loaded\nroute guidance: destination Main Street\n")
     (unit / "tmp/pcm4-db-settings-a").write_text("profile=256\n")
-    (unit / "tmp/pcm4-stage7-health").write_text("result=ready\n")
+    (unit / "tmp/pcm4ac-page-health").write_text("result=ready\n")
     dmdt = unit / "mnt/app/eso/bin/apps/dmdt"
     dmdt.parent.mkdir(parents=True, exist_ok=True)
     dmdt.write_text('#!/bin/sh\necho "dmdt $1 IPL=$IPL_CONFIG_DIR"\n[ "$1" != gs ] || sleep 30\n')
@@ -189,7 +193,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     shutil.rmtree(slot.parent, ignore_errors=True)
     out = boot(f'[ "$t" -lt 260 ] || {{ mkdir -p "{slot}"; : > "{slot}/pcm4-log.txt"; }}\n')
     assert "t=20s no card yet" in out and "t=320s no request 60s after the card appeared" in out, out
-    assert not (slot / "pcm4-tests").exists(), out
+    assert not (slot / "pcm4ac-kit").exists(), out
     shutil.rmtree(slot.parent, ignore_errors=True)
     out = boot(f'[ "$t" -lt 100 ] || [ -d "{slot}" ] || {{ mkdir -p "{slot}"; : > "{slot}/pcm4-restore.txt"; '
                f'chmod 555 "{slot}"; }}\n')
@@ -199,7 +203,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     shutil.rmtree(slot.parent, ignore_errors=True)
     out = boot(f'[ "$t" -lt 25 ] || {{ mkdir -p "{slot}"; : > "{slot}/pcm4-log.txt"; }}\n')
     assert "t=25s pcm4-log.txt on" in out and "logging done" in out, out
-    assert (slot / "pcm4-tests/bootlogs/boot-0001/snap-060s.txt").is_file(), out
+    assert (slot / "pcm4ac-kit/bootlogs/boot-0001/snap-060s.txt").is_file(), out
     shutil.rmtree(slot.parent, ignore_errors=True)
     checks.append("late cards: log at 25 s taken, at 260 s ignored (watch ends at 320 s); restore at 100 s taken")
 
@@ -208,13 +212,13 @@ def main(card, firmware, stock, work, upgrade_from=None):
     card("other.txt")
     out = boot()
     assert "t=2s card without a request yet; watching the slots until 60s" in out, out
-    assert "t=60s no request 60s after the card appeared" in out and not (slot / "pcm4-tests").exists(), out
+    assert "t=60s no request 60s after the card appeared" in out and not (slot / "pcm4ac-kit").exists(), out
     checks.append("card without request")
 
     # 4. Log card at boot: three snapshots with Collect's privacy.
     card("pcm4-log.txt")
     out = boot()
-    folder = slot / "pcm4-tests/bootlogs/boot-0001"
+    folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
     assert names == ["callbacks-hook.txt", "display-060s.txt", "display-180s.txt", "display-300s.txt", "hmi-log.txt",
                      "runtime.txt", "snap-060s.txt", "snap-180s.txt", "snap-300s.txt"], names
@@ -233,7 +237,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     text = "".join(p.read_text() for p in folder.iterdir())
     assert MAC not in text and "HomeNet" not in text and "secret" not in text and "WP0ZZZ" not in text, text
     assert "Boot: btstack held 3s" in text and "phase=idle" in text and "<redacted>" in text
-    assert (slot / "pcm4-log.txt").is_file() and (slot / "pcm4-tests/bootlogs/counter").read_text() == "1\n"
+    assert (slot / "pcm4-log.txt").is_file() and (slot / "pcm4ac-kit/bootlogs/counter").read_text() == "1\n"
     assert tree(unit) == flash
     # Later boots: a dmdt that answers at once (keeps the test fast).
     dmdt.write_text('#!/bin/sh\necho "dmdt $1"\n')
@@ -244,18 +248,18 @@ def main(card, firmware, stock, work, upgrade_from=None):
     # 5. 21 more boots: the counter goes on, only the last 20 folders stay.
     for _ in range(21):
         boot()
-    kept = sorted(p.name for p in (slot / "pcm4-tests/bootlogs").glob("boot-*"))
+    kept = sorted(p.name for p in (slot / "pcm4ac-kit/bootlogs").glob("boot-*"))
     assert kept == [f"boot-{n:04d}" for n in range(3, 23)], kept
     # A lost counter file does not reuse or prune the newest folder.
-    (slot / "pcm4-tests/bootlogs/counter").unlink()
+    (slot / "pcm4ac-kit/bootlogs/counter").unlink()
     boot()
-    assert (slot / "pcm4-tests/bootlogs/boot-0023").is_dir() and (slot / "pcm4-tests/bootlogs/boot-0022").is_dir()
+    assert (slot / "pcm4ac-kit/bootlogs/boot-0023").is_dir() and (slot / "pcm4ac-kit/bootlogs/boot-0022").is_dir()
     checks.append("rotation to 20, counter on the card")
 
     # 6. Card removed before 3 min: the 1 min snapshot stays, no error.
     card("pcm4-log.txt")
     out = boot(f'[ "$t" != 100 ] || mv "{slot}" "{work}/removed"\n')
-    removed = work / "removed/pcm4-tests/bootlogs/boot-0001"
+    removed = work / "removed/pcm4ac-kit/bootlogs/boot-0001"
     assert (removed / "snap-060s.txt").is_file() and not (removed / "snap-180s.txt").exists()
     assert "gone at 180s" in out and "gone at 300s" in out and not slot.exists(), out
     shutil.rmtree(work / "removed")
@@ -268,11 +272,11 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "t=0s card read-only for now; retrying every 5s until 120s, snapshots kept in RAM" in out, out
     assert "t=60s logs written at 060s" in out, out
     assert "t=120s pcm4-log.txt found but the card is read-only: no logs" in out, out
-    assert not (slot / "pcm4-tests").exists() and not (gate / "staged").exists(), out
+    assert not (slot / "pcm4ac-kit").exists() and not (gate / "staged").exists(), out
     out = boot(mount=f'[ "$1" = "{slot}" ] && chmod 755 "$1"\n')
-    assert "logging done" in out and (slot / "pcm4-tests/bootlogs/boot-0001/snap-300s.txt").is_file(), out
+    assert "logging done" in out and (slot / "pcm4ac-kit/bootlogs/boot-0001/snap-300s.txt").is_file(), out
     assert "retrying" not in out, out
-    shutil.rmtree(slot / "pcm4-tests")
+    shutil.rmtree(slot / "pcm4ac-kit")
     # 0.6.14: read-only at boot, writable at 90 s (as on the CN unit): the
     # 60 s snapshot is taken at 60 s into RAM (the stock HMI log is a
     # fixed-size ring) and copied at 90 s, then 180 s and 300 s as usual.
@@ -280,17 +284,17 @@ def main(card, firmware, stock, work, upgrade_from=None):
     out = boot(f'[ "$t" != 88 ] || chmod 755 "{slot}"\n')
     assert "retrying every 5s until 120s" in out and "t=60s logs written at 060s" in out, out
     assert "t=90s card writable now" in out and "t=90s staged snapshots copied to the card" in out, out
-    folder = slot / "pcm4-tests/bootlogs/boot-0001"
+    folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     assert "logging done" in out and not (gate / "staged").exists(), out
     names = sorted(p.name for p in folder.iterdir())
     assert "snap-060s.txt" in names and "display-060s.txt" in names and "snap-300s.txt" in names, names
     # The request removed while waiting: given up, nothing written.
-    shutil.rmtree(slot / "pcm4-tests")
+    shutil.rmtree(slot / "pcm4ac-kit")
     slot.chmod(0o555)
     out = boot(f'[ "$t" != 30 ] || {{ chmod 755 "{slot}"; rm -f "{slot}/pcm4-log.txt"; chmod 555 "{slot}"; }}\n')
     assert "t=30s pcm4-log.txt gone while waiting for a writable card" in out, out
     slot.chmod(0o755)
-    assert not (slot / "pcm4-tests").exists() and not (gate / "staged").exists(), out
+    assert not (slot / "pcm4ac-kit").exists() and not (gate / "staged").exists(), out
     assert tree(unit) == flash
     checks.append("read-only card: retried to 120 s; SD remount; writable at 90 s logs then")
 
@@ -299,7 +303,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     env = dict(env, PCM4_BOOTCARD_DMDT_SHA256="0" * 64)
     card("pcm4-log.txt")
     boot()
-    shown = next((slot / "pcm4-tests/bootlogs").glob("boot-*/display-060s.txt")).read_text()
+    shown = next((slot / "pcm4ac-kit/bootlogs").glob("boot-*/display-060s.txt")).read_text()
     assert "dmdt is not the verified build: skipped" in shown and "IPL=" not in shown, shown
     env = verified
     checks.append("unverified dmdt skipped")
@@ -325,10 +329,10 @@ def main(card, firmware, stock, work, upgrade_from=None):
     runtime.wait(timeout=5)
     assert not (work / "not-renamed-early").exists()
     assert not (slot / "pcm4-restore.txt").exists() and (slot / "pcm4-restore-done.txt").is_file()
-    log = (slot / "pcm4-tests/logs/restore-at-boot-0001.txt").read_text()
+    log = (slot / "pcm4ac-kit/logs/restore-at-boot-0001.txt").read_text()
     assert "DONE: CarPlay files are back to stock." in log and "restore finished (exit=0)" in log, log
     assert "take effect at the NEXT restart" in log and "restore starts at 60s" in log, log
-    assert "restore exit=0" in out and not (slot / "pcm4-tests/bootlogs").exists(), out
+    assert "restore exit=0" in out and not (slot / "pcm4ac-kit/bootlogs").exists(), out
     assert not root.exists() and not (unit / "mnt/persist/pcm4-wireless").exists()
     assert not (unit / "mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar").exists()
     assert all(t.read_bytes() == s.read_bytes() for t, s in originals.items())
@@ -519,7 +523,7 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     copy = unit / "mnt/app/root/pcm4-bootcard"
     root = unit / "mnt/app/root/pcm4-wireless"
     lsd = unit / "mnt/app/eso/hmi/lsd/lsd.sh"
-    assert (copy / "pcm4-bootcard.sh").is_file() and (copy / "restore-kit/pcm4-tests/stage6/action.sh").is_file()
+    assert (copy / "pcm4-bootcard.sh").is_file() and (copy / "restore-kit/pcm4ac-kit/wired/action.sh").is_file()
     assert not root.exists() and lsd.read_bytes().endswith(LSD_WATCHER)
     assert (unit / "mnt/app/root/pcm4-projection/enabled").exists()
     rows = (copy / "payload.sha256").read_text().splitlines()
@@ -539,7 +543,7 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     slot = unit / "fs/sda0"
     script = copy / "pcm4-bootcard.sh"
     (unit / "tmp/pcm4-hmi-health.txt").write_text("PCM4HMI1\nphase=idle\ngate=main\nEND1\n")
-    (unit / "tmp/pcm4-stage7-health").write_text("result=ready\n")
+    (unit / "tmp/pcm4ac-page-health").write_text("result=ready\n")
     flash = tree(unit)
 
     def boot():
@@ -564,11 +568,11 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     card_files("other.txt")
     out = boot()
     assert "t=2s card without a request" in out and "t=60s no request 60s after" in out, out
-    assert not (slot / "pcm4-tests").exists() and tree(unit) == flash, out
+    assert not (slot / "pcm4ac-kit").exists() and tree(unit) == flash, out
     checks.append("card without request")
     card_files("pcm4-log.txt")
     out = boot()
-    folder = slot / "pcm4-tests/bootlogs/boot-0001"
+    folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
     assert "snap-300s.txt" in names and "display-300s.txt" in names and "logging done" in out, (names, out)
     snap = (folder / "snap-060s.txt").read_text()
@@ -581,7 +585,7 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     card_files("pcm4-restore.txt")
     out = boot()
     assert not (slot / "pcm4-restore.txt").exists() and (slot / "pcm4-restore-done.txt").is_file(), out
-    log = (slot / "pcm4-tests/logs/restore-at-boot-0001.txt").read_text()
+    log = (slot / "pcm4ac-kit/logs/restore-at-boot-0001.txt").read_text()
     assert "Installed: Alt Screen only" in log and "from the wired copy's files" in log, log
     assert "DONE: CarPlay files are back to stock." in log and "restore finished (exit=0)" in log, log
     assert "first attempt" not in log and "restore exit=0" in out, (log, out)

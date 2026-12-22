@@ -2,7 +2,7 @@
 # Blind recovery, for a car whose centre screen is dark. Started either by the
 # one row of the recovery card's GEM screen, or by inserting the card
 # (SwdlAutoRun: Launcher/stuff.sh runs it with --wait). It:
-#   1. saves the HMI status files of this boot (pcm4-tests/logs/recover-*),
+#   1. saves the HMI status files of this boot (pcm4ac-kit/logs/recover-*),
 #   2. collects the usual evidence (collect-evidence.sh),
 #   3. restores stock (carplay.sh restore: wireless, then wired files).
 # Autorun starts in the update (SWDL) boot, after the unit restarts: there it
@@ -23,7 +23,7 @@ umask 077
 
 card=${0%/*}
 . "$card/qnx-tools.sh"
-logs=$card/../pcm4-tests/logs
+logs=$card/../pcm4ac-kit/logs
 sd=${card%/*}
 mode=${1-recover}
 case "$mode" in recover|rehearse) ;; *) exit 2 ;; esac
@@ -80,7 +80,7 @@ fi
 if [ "$mode" = rehearse ]; then
     echo "rehearsal reached the action ($trigger); nothing changed" > "$logs/recover-rehearsal-OK.txt"
     sync
-    echo 'REHEARSAL OK: pcm4-tests/logs/recover-rehearsal-OK.txt'
+    echo 'REHEARSAL OK: pcm4ac-kit/logs/recover-rehearsal-OK.txt'
     exit 0
 fi
 
@@ -100,7 +100,7 @@ echo "${log##*/}" > "$logs/recover-latest.txt"
 
 # Our own status files only (no VIN, phone, network or route data).
 snapshot() {
-    for f in pcm4-hmi-health.txt pcm4-hmi.log pcm4-db-health pcm4-stage7-health \
+    for f in pcm4-hmi-health.txt pcm4-hmi.log pcm4-db-health pcm4ac-page-health \
         pcm4-flags-state pcm4-db-settings-a pcm4-db-settings-b pcm4-cluster-ready \
         pcm4-cluster-ready.next pcm4-db-response pcm4-cluster-zoom.log pcm4-rgd.log; do
         if [ -f "/tmp/$f" ] && [ ! -L "/tmp/$f" ]; then
@@ -113,7 +113,7 @@ snapshot() {
     for f in pcm4-cluster-disable pcm4-renderer-stop; do
         if [ -e "/tmp/$f" ]; then echo "present /tmp/$f"; else echo "absent /tmp/$f"; fi
     done
-    for f in enabled autostart stage6-db-enabled stage7-page-enabled initialize-settings; do
+    for f in enabled autostart settings-enabled page-enabled initialize-settings; do
         if [ -e "/mnt/app/root/pcm4-projection/$f" ]; then
             echo "present pcm4-projection/$f"
         else

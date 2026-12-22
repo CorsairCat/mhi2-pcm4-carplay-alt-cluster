@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws the cluster-dial previews of the CarPlay settings page (0.6.2) and
-writes them into Stage7PageArt.java as Java string constants.
+writes them into Pcm4acPageArt.java as Java string constants.
 
 Our own drawings only (no OEM or Apple art): a dark map with grey roads, a
 blue route and a white position arrow; an instruction card with a turn arrow
@@ -10,7 +10,7 @@ the stock highlight overlay, numbers only: the dial disc minus the neighbouring
 housing), alpha 0 outside, with a soft 1-px edge inside; identical masks share
 one set of PNGs.
 
-Needs Pillow. Usage: python3 mk_dial_art.py Stage7PageArt.java [preview-dir]
+Needs Pillow. Usage: python3 mk_dial_art.py Pcm4acPageArt.java [preview-dir]
 The generated Java file is committed, so the jar build does not need Pillow.
 """
 import hashlib
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-MODES = ("map", "instr", "both")  # Stage7Page popup order: 0 map, 1 instructions, 2 both
+MODES = ("map", "instr", "both")  # Pcm4acPage popup order: 0 map, 1 instructions, 2 both
 MASKS = Path(__file__).with_name("dial-masks.json")
 EDGE = (40, 140, 255)  # the soft 1-px edge is tinted blue, inside the mask
 
@@ -173,8 +173,8 @@ def main():
  * Index mask*3+mode; mode 0 map only, 1 instructions only, 2 map + instructions.
 {chr(10).join(notes)}
  */
-final class Stage7PageArt {{
-    private Stage7PageArt() {{ }}
+final class Pcm4acPageArt {{
+    private Pcm4acPageArt() {{ }}
     /** The mask of each car type (stock CarModelAndTypeMapper index). */
     static final int[] TYPE_MASK={{{",".join(map(str, of_type))}}};
     /** Per mask x, y, w, h in the 598x379 cockpit picture; the PNG is w x h. */

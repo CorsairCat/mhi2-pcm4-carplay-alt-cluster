@@ -44,12 +44,12 @@ does not itself consume another launch.
 | Plaintext framing and renderer reconnect | `native/pcm4_video_output.c`, `native/pcm4_projection_runtime.c` |
 | Display/decoder and frame ownership | `native/pcm4_mu1476_display.*`, `native/pcm4_nv_binding.*`, `native/pcm4_projection.*` |
 | Readiness contract | `native/pcm4_ready.*`, `hmi/src/local/pcm4/ProjectionBridge.java` |
-| Startup, supervision, rollback | `integration/`, `native/pcm4_autostart.c`, `stage6/complete.sh` |
-| Persistent settings / advertisement | `stage6/java/`, `stage6/native/`, `native/pcm4_command.h` |
-| Optional CAR settings integration | `stage7/java/`, `stage7/tools/PatchStage7.java` |
-| Complete SD menu and payload assembly | `stage6/tools/package-complete.py` |
-| v0.4.2 wired repack and QNX lock cleanup | `stage6/tools/package-v042.py` |
-| Wireless trial, saved firewall and GEM regression checks | `wireless-us/package_cn_saved.py`, `wireless-us/gem_gate.py`, `wireless-us/test_cn_firewall.py` |
+| Startup, supervision, rollback | `integration/`, `native/pcm4_autostart.c`, `wired/installer/complete.sh` |
+| Persistent settings / advertisement | `wired/installer/java/`, `native/pcm4_db_snapshot.h`, `native/pcm4_safe_area.h`, `native/pcm4_command.h` |
+| Optional CAR settings integration | `wired/settings-page/java/`, `wired/settings-page/tools/PatchStage7.java` |
+| Complete SD menu and payload assembly | `wired/installer/tools/package-complete.py` |
+| v0.4.2 wired repack and QNX lock cleanup | `wired/installer/tools/package-v042.py` |
+| Wireless trial, saved firewall and GEM regression checks | `wireless-us/package_saved.py`, `wireless-us/gem_gate.py`, `wireless-us/test_cn_firewall.py` |
 
 Some filenames/classes retain Audi names because the OEM framework uses those
 names. Renaming them for branding would break class linkage. Existing upstream
@@ -121,7 +121,7 @@ sh tools/test_pcm4_projection.sh
 sh tools/test_pcm4_native.sh
 sh tools/test_pcm4_runtime.sh
 sh tools/test_controlled_kit.sh
-sh stage6/tools/test-native.sh
+sh wired/installer/tools/test-native.sh
 python3 -m unittest discover -s tests -p 'test_pcm4_hmi_reader.py'
 ```
 
@@ -130,7 +130,7 @@ reconnect, and the shell supervisor. It needs local socket access. The controlle
 kit links shared source/profile files in the checkout; its ZIP packager embeds
 their contents so exported kits are self-contained.
 
-`python3 stage6/tests/test_complete_install.py` exercises combined install and
+`python3 wired/installer/tests/test_complete_install.py` exercises combined install and
 restore in an isolated filesystem, but requires the private release/original-file
 fixtures named at the top of that test. It is not a clean-checkout-only test.
 
@@ -141,7 +141,7 @@ From the development checkout, with the remote toolchain configured:
 ```sh
 python3 tools/generate_pcm4_profile.py
 bash tools/build_pcm4_home.sh
-bash stage6/tools/build-native-home.sh
+bash wired/installer/tools/build-native-home.sh
 ```
 
 The first native build produces the renderer, verifier, baseline hook and target
@@ -165,8 +165,8 @@ text-patching, hardware-decoder or live display behavior.
 ## 5. Build the Java layers in order
 
 The helper scripts run on the Linux host and expect source under
-`~/dev/pcm4-qnx-toolchain/pcm4-project/`. Copy the current `hmi/`, `stage6/`,
-`stage7/` and the helper scripts there first. Keep those sources synchronized
+`~/dev/pcm4-qnx-toolchain/pcm4-project/`. Copy the current `hmi/`, `wired/installer/` (as `stage6/`),
+`wired/settings-page/` (as `stage7/`) and the helper scripts there first; the host keeps the old folder names. Keep those sources synchronized
 with the native checkout.
 
 1. Run `bash tools/build_hmi_debian.sh` on the host. It patches the reviewed
@@ -188,7 +188,7 @@ with the native checkout.
    `pcm4-cluster-addon-stage6.jar` and `pcm4-cluster-addon-stage7.jar`.
 
 For an incremental rebuild that preserves an already-reviewed Stage6 bridge,
-run `PCM4_JAVA_BASE=/path/to/stable-stage6.jar bash stage7/tools/build-all-home.sh`
+run `PCM4_JAVA_BASE=/path/to/stable-stage6.jar bash wired/settings-page/tools/build-all-home.sh`
 from the local checkout with the configured `home` SSH alias. This strips only
 the replaceable Stage6 storage classes, uploads that explicit base, builds both
 Java variants in order and retrieves the outputs. Use a Stage6 JAR, not the
@@ -207,7 +207,7 @@ QEMU guest, so no successful guest Java endurance test is claimed.
 
 ## 6. Assemble and verify a private SD package
 
-`stage6/tools/package-complete.py` currently consumes:
+`wired/installer/tools/package-complete.py` currently consumes:
 
 - `BASE`: the private `pcm4-gem-r11-hybrid-db-test-sd` staging tree, including the
   reviewed startup wrappers, diagnostics, original hashes and menu base.
@@ -219,7 +219,7 @@ QEMU guest, so no successful guest Java endurance test is claimed.
 Before rebuilding after native changes, verify `HOOK` points at the newly
 built DB-aware hook. Do not assume the packager automatically selects it. Use a
 new `REV`/output directory; the script refuses an existing release directory.
-Run `python3 stage6/tools/package-complete.py` only after those inputs are ready.
+Run `python3 wired/installer/tools/package-complete.py` only after those inputs are ready.
 It writes the staging tree, ZIP and checksum under `private/releases/`.
 
 On a clean environment, first construct an equivalent baseline from the exact
@@ -237,7 +237,7 @@ new package, including refusal on unknown edits and corrupt backups.
 
 ### Rebuild the regional release cards
 
-`python3 stage6/tools/package-v042.py OUTPUT_DIRECTORY` regenerates the three
+`python3 wired/installer/tools/package-v042.py OUTPUT_DIRECTORY` regenerates the three
 wired v0.4.2 ZIPs from the archived regional cards under `private/releases/`.
 It verifies the inputs and keeps each region's wired payload while applying
 the QNX lock cleanup and regenerating checksums. See the
@@ -247,13 +247,13 @@ for the offline checks and remaining in-car checks.
 For a wireless field-test ZIP, use the matching regional Full R2 card with
 GEM status and evidence actions, both stock `efs-system.img` variants, and
 the QNX ARM daemon built with `--features local-only-without-uplink` after
-applying `wireless-us/cn-uplink-fallback.patch` in the donor daemon crate.
+applying `wireless-us/history/patches/cn-uplink-fallback.patch` in the donor daemon crate.
 Perform native target builds on the configured QNX build host. Supply the
 channel-parser helper as `--channel-autoconf` when the base card has the
 older parser. A current CN base already includes the fix.
 
 ```sh
-python3 wireless-us/package_cn_saved.py --profile "$profile" --install-only \
+python3 wireless-us/package_saved.py --profile "$profile" --install-only \
   --uplink-daemon "$daemon" "$regional_full_r2_zip" "$efs50" "$efs70" "$output_zip"
 python3 wireless-us/gem_gate.py "$output_zip"
 ```
@@ -277,7 +277,7 @@ On the QNX build host, use the CN daemon tree with the uplink fallback and the
 CN Bluetooth graft build that resolves against the stock MU0815 btstack.
 Apply the daemon and graft portions of Audi commit
 [`039670b`](https://github.com/luka-dev/mib2q-carplay-rgi/commit/039670bd2ad0410f0cded4497bbec3147302a6cd)
-and apply `wireless-us/cn-settings-mode.patch` with `git apply -p1` from the
+and apply `wireless-us/history/patches/cn-settings-mode.patch` with `git apply -p1` from the
 directory containing `daemon/`. Apply Audi commit
 [`5de7216`](https://github.com/luka-dev/mib2q-carplay-rgi/commit/5de7216b60e952a8d38e627970c34af9d401e7c2)
 with `git apply -p2` from that same directory to remove duplicate iAP2 transport
@@ -286,7 +286,7 @@ identification checks. Build the ARM daemon and graft and verify the graft
 against the stock CN btstack before packing.
 
 ```sh
-python3 wireless-us/refresh_qnx_shell.py --cn-pairing-retry "$daemon" "$btstack" \
+python3 wireless-us/history/refresh_qnx_shell.py --cn-pairing-retry "$daemon" "$btstack" \
   "$cn_native_pf_order_zip" "$output_zip"
 ```
 
@@ -297,18 +297,18 @@ incoming CarPlay RFCOMM path. Collect evidence before Reset, including
 whether the iPhone offered CarPlay.
 
 For the CN callback trial, build the add-ons on the build host with
-`wireless-us/hmi/PatchCnBluetooth.java`, the exact CN stock JAR, and both
-current wired add-ons. Compile `CnBluetoothProbe.java` for the Java 1.4 target
-and run `CnBluetoothProbeTest` against both outputs. Apply
-`wireless-us/cn-admission-retry.patch` and
-`wireless-us/cn-graft-diagnostics.patch` from the respective build
+`wireless-us/hmi/PatchBluetooth.java`, the exact CN stock JAR, and both
+current wired add-ons. Compile `Pcm4acBluetoothProbe.java` for the Java 1.4 target
+and run `Pcm4acBluetoothProbeTest` against both outputs. Apply
+`wireless-us/history/patches/cn-admission-retry.patch` and
+`wireless-us/history/patches/cn-graft-diagnostics.patch` from the respective build
 directories containing `daemon/` and `graft/`. Pass the rebuilt daemon
 and btstack to `--cn-pairing-retry`, adding
 `--cn-hmi-callback "$stage6_jar" "$stage7_jar"` to the command above.
 Install one of the wired options from the new card before starting the
 wireless trial so the PCM loads the updated callback on reboot.
 
-Apply `wireless-us/cn-cleanup-recovery.patch` after the admission patch
+Apply `wireless-us/history/patches/cn-cleanup-recovery.patch` after the admission patch
 for the CN cleanup trial. Run the `cn_reconnect_phone_test` daemon tests
 on the build host. A simulated iPhone negotiates iAP2 through the bridge,
 authenticates with an MFi test provider, requests the Wi-Fi configuration
@@ -331,10 +331,10 @@ this implementation.
 | Cluster destination | Correct output, layer/displayable, geometry, priority and stock ownership behavior | Profile JSON, `native/pcm4_mu1476_display.*` |
 | HMI takeover | Brand-specific display manager, navigation contexts, declaration acknowledgement and restoration of current stock requests | `hmi/tools/PatchPorsche.java`, `ProjectionBridge.java` |
 | Phone advertisement | Auxiliary descriptor, UUID, stream111 negotiation, accepted port/path and feature URLs | `native/pcm4_airplay_hook.c`, `native/pcm4_command.h` |
-| Layout | Real visible aperture, pixel canvas, physical millimetres, speed/ETA/turn UI and stock overlays | Profile JSON and [safe-area guide](../stage6/SAFE_AREA.md) |
-| Persistent settings | Actual storage interface, namespace/key ownership and flush/readback semantics | `stage6/java/local/pcm4/Stage6Settings.java`, `stage6/tools/PatchStage6.java` |
-| Native settings UI | Actual CAR screen factory, widgets, focus/Back handling and lifecycle | `stage7/tools/PatchStage7.java`, `stage7/java/local/pcm4/Stage7Page.java` |
-| Deployment/recovery | Startup scripts, filesystem mounts, boot ordering, originals, manifests and self-contained recovery | `integration/`, `stage6/complete.sh`, package builders |
+| Layout | Real visible aperture, pixel canvas, physical millimetres, speed/ETA/turn UI and stock overlays | Profile JSON and [safe-area guide](../wired/installer/SAFE_AREA.md) |
+| Persistent settings | Actual storage interface, namespace/key ownership and flush/readback semantics | `wired/installer/java/local/pcm4/Stage6Settings.java`, `wired/installer/tools/PatchStage6.java` |
+| Native settings UI | Actual CAR screen factory, widgets, focus/Back handling and lifecycle | `wired/settings-page/tools/PatchStage7.java`, `wired/settings-page/java/local/pcm4/Stage7Page.java` |
+| Deployment/recovery | Startup scripts, filesystem mounts, boot ordering, originals, manifests and self-contained recovery | `integration/`, `wired/installer/complete.sh`, package builders |
 
 Current storage uses namespace `20547`, profile key `1295253505` and probe key
 `1295253506`, with tagged values. Those are a project convention, not a universal

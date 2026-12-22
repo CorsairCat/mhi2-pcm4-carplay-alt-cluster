@@ -13,11 +13,11 @@ The [EU K5126_1 / MU1394 wired port record](EU_K5126_MU1394_WIRED_PORT.md)
 covers the wired Alt Screen release through v0.4.2.
 The [v0.4 wired release audit](research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
 checks the CN, EU and US ZIPs against the returned vehicle logs.
-The [complete installer reference](../stage6/COMPLETE_INSTALL.md) records current payload/recovery behavior.
+The [complete installer reference](../wired/installer/COMPLETE_INSTALL.md) records current payload/recovery behavior.
 The regional menu offers **Install Wired CarPlay + Alt Screen** and
 **Install Alt Screen without CAR page**.
 
-[Safe-area configuration](../stage6/SAFE_AREA.md) covers next-connection profile changes.
+[Safe-area configuration](../wired/installer/SAFE_AREA.md) covers next-connection profile changes.
 
 ## Engineering archive
 
