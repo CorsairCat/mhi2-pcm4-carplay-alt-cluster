@@ -22,9 +22,9 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Features
 
-- **Wireless CarPlay** (v0.6.15-alpha, test version):
+- **Wireless CarPlay** (v0.7.4-alpha, test version):
   - uses the PCM's own Wi‑Fi and Bluetooth;
-  - the car dials known phones automatically;
+  - new iPhones pair through the voice key or the settings page; the car dials known phones automatically;
   - track info and Siri work over wireless;
   - sends the car's speed, acceleration and yaw rate to the iPhone, so CarPlay Maps keeps your position in tunnels and car parks where GPS drops out. Acceleration and yaw start after the car calibrates them during a short drive; switch them off with **Motion data** on the CarPlay settings page.
 - **Cluster map:** the iPhone draws a separate CarPlay navigation view for the instrument cluster. It is not a mirror of the center screen.
@@ -47,7 +47,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-| Region | PCM4 firmware | Wireless v0.6.15-alpha | Wired v0.4.7 |
+| Region | PCM4 firmware | Wireless v0.7.4-alpha | Wired v0.4.7 |
 | --- | --- | --- | --- |
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes | Yes |
 | CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes (not car-tested) | — |
@@ -60,19 +60,22 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Download
 
-### Wireless v0.6.15-alpha (test version)
+### Wireless v0.7.4-alpha (test version)
 
 > [!WARNING]
-> **v0.6.15-alpha is a test pre-release. Use it with caution.**
+> **v0.7.4-alpha is a test pre-release. Use it with caution.**
 > - It changes system files on the PCM.
 > - CN P1502 and EU have never been tested in a car.
 > - Make sure you can open the GEM and know how to restore stock before installing.
 > - For the stable version, use wired v0.4.7.
 
-[Download v0.6.15-alpha][wireless-alpha]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.7.4-alpha][wireless-alpha]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 **Known issues**
-- **CN MU0815:** in rare cases the start-up screen stays blank while the camera and CarPlay still work. 0.6.15 includes a fix that has not been tested in a car.
+- **CN cars with modified firmware:** a CN P1502 whose `smartphone_integrator` carries the known third-party FEC patch installs with a warning, but wireless CarPlay may be refused if CarPlay depends on that patch. Code CarPlay with M.I.B. + FEC instead and restore the stock file. Any other modified file is refused and nothing is changed.
+- **CN wireless:** a session can drop a few minutes in after the iPhone's Bluetooth link drops; a cable connection brings it back. Cause still open.
+- **CN P1502:** start-up can hang at the logo with wireless installed. Cause still open; Restore stock returns the car to stock.
+- **CN MU0815:** in rare cases the start-up screen stays blank while the camera and CarPlay still work. A fix is included but not yet tested in a car.
 - **Cluster:** switching back to map plus directions during a drive doesn't work yet.
 - **Not tested:** a wired and a wireless phone at the same time.
 
@@ -251,5 +254,5 @@ no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 [eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.7-sd.zip
 [us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-us-mu1476-wired-alt-screen-v0.4.7-sd.zip
 [wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/SHA256SUMS.txt
-[wireless-alpha]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.6.15-alpha
+[wireless-alpha]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.4-alpha
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
