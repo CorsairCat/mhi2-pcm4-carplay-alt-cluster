@@ -7,6 +7,7 @@
 #include "pcm4_profile.h"
 #include "pcm4_identity.h"
 #include "pcm4_video_output.h"
+#include "pcm4_cluster_display.h"
 #define PCM4_TRACE_PATH "/tmp/pcm4-runtime.log"
 #include "pcm4_trace.h"
 #include "pcm4_health.h"
@@ -40,25 +41,26 @@ static void runtime_health(const struct pcm4_projection *p,uint64_t generation,i
         (unsigned long long)p->perf_worst_us,(unsigned long long)p->last_frame_ms,(unsigned long long)p->last_heartbeat_ms,p->ready_published);
     pcm4_health_write(path,fields);
 }
-
-#ifndef PCM4_HOST_TEST
-static int supported_nvss(const char *path)
+/* standard: the unchanged full-output 448x448 configuration. cayenne: the
+ * stream (0.7.7: 480x512) decoded and drawn into 0,0,240x256 of output 0,
+ * where the stock Cayenne variant places its cropped kombi map; the video
+ * mixer scales by 1/2 in both directions. */
+static void cluster_config(struct pcm4_display_config *c,unsigned profile)
 {
-    static const char *const hashes[] = {
-        PCM4_CFG_NVSS_HASH,
-        "5aa4c683f85ba82045b197032646748035fa7a36fbc142798a9bbb55f3e96521", /* CN MU0815 */
-        "b57f3eb1697c6846d06a1c546ad8b06834c630ccfac88c6ea6787dd5ccc41475", /* EU MU1394 */
-    };
-    char digest[65];
-    size_t i;
-
-    if (pcm4_identity_digest(path,digest)) return 0;
-    for (i=0; i<sizeof(hashes)/sizeof(hashes[0]); i++)
-        if (!strcmp(digest,hashes[i])) return 1;
-    return 0;
+    static const struct pcm4_display_config standard={PCM4_CFG_OUTPUT,448,448,PCM4_CFG_PRIORITY,PCM4_CFG_LAYER,{PCM4_CFG_WIDTH,PCM4_CFG_HEIGHT,PCM4_CFG_FPS},{0,0,448,448}};
+    *c=standard;
+    if(profile==PCM4_CLUSTER_CAYENNE) {
+        c->video.width=PCM4_CAYENNE_STREAM_WIDTH;c->video.height=PCM4_CAYENNE_STREAM_HEIGHT;
+        c->destination.width=PCM4_CAYENNE_WIDTH;c->destination.height=PCM4_CAYENNE_HEIGHT;
+    }
 }
-#endif
-
+static int cluster_invalid_logged;
+static unsigned cluster_current(void)
+{
+    struct pcm4_cluster_profile c=pcm4_cluster_load();
+    if(c.source==2 && !cluster_invalid_logged){cluster_invalid_logged=1;pcm4_trace("cluster-profile-invalid-standard",0,0);}
+    return c.profile;
+}
 int main(int argc,char **argv)
 {
     struct sockaddr_in address;int server=-1,fd=-1,rc=1,yes=1,owns_marker=0;
@@ -84,7 +86,7 @@ int main(int argc,char **argv)
         supervisor=(pid_t)value;if(!owner_alive())return 2;
     }
 #ifndef PCM4_HOST_TEST
-    if(!supported_nvss(argv[2])){pcm4_trace("nvss-identity-failed",0,0);return 2;}
+    if(pcm4_identity_file(argv[2],PCM4_CFG_NVSS_HASH)){pcm4_trace("nvss-identity-failed",0,0);return 2;}
 #endif
     signal(SIGINT,stop);signal(SIGTERM,stop);signal(SIGPIPE,SIG_IGN);
     if(pcm4_ready_init(&marker,PCM4_CFG_MARKER))return 2;
@@ -123,6 +125,12 @@ int main(int argc,char **argv)
         if(fd<0) {
             fd=accept(server,NULL,NULL);if(fd<0)continue;
             if(fd>=FD_SETSIZE){close(fd);fd=-1;continue;}
+            {struct pcm4_display_config next;cluster_config(&next,cluster_current());
+             /* A held picture is only reattached with the same geometry. */
+             if(reconnect_until && (next.video.width!=config.video.width || next.video.height!=config.video.height ||
+                next.destination.width!=config.destination.width || next.destination.height!=config.destination.height))
+                {pcm4_trace("runtime-cluster-profile-changed",generation,0);goto session_end;}
+             if(!reconnect_until){config=next;if(next.video.width!=PCM4_CFG_WIDTH)pcm4_trace("runtime-cluster-profile-cayenne",next.video.width,next.video.height);}}
             pcm4_trace("runtime-client-connected",reconnect_until?generation:generation+1,0);
             if(!reconnect_until){if(generation==INT64_MAX)goto done;generation++;}
             stage="display-open";pcm4_trace("display-open-begin",PCM4_CFG_OUTPUT,PCM4_CFG_LAYER);last_frames=0;

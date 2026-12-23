@@ -702,7 +702,7 @@ public final class Pcm4acPageTest {
                 waiting.managePaint(); waiting.managePaint();
                 check(waiting.line1.getText().equals("Arrival time") && waiting.line2.getText().equals("Unavailable")
                     && !waiting.descriptionFailed, "both labels after connect and paints");
-                check(bare.subtitles().equals("11/11"), "subtitles count " + bare.subtitles());
+                check(bare.subtitles().equals("12/12"), "subtitles count " + bare.subtitles());
                 String w = Pcm4acPage.where(new NullPointerException());
                 check(w.startsWith("java.lang.NullPointerException at local.pcm4.Pcm4acPageTest.main:"), "health frame " + w);
                 /* 0.6.6 last-mode guard: CAR (7) is never left as the last mode by our page. */
@@ -775,8 +775,8 @@ public final class Pcm4acPageTest {
             check(panel.getX() == 319 && panel.getWidth() == 481 && panel.getChildren().size() == Pcm4acPage.ORDER.length, "list place");
             for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                 check(panel.getChildren().get(i) == panel.rows[Pcm4acPage.ORDER[i]], "order " + i);
-            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 11
-                && Pcm4acPage.ROWS == 11, "Connect Wireless CarPlay first, no Back item");
+            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 12
+                && Pcm4acPage.ROWS == 12, "Connect Wireless CarPlay first, no Back item");
             check(panel.status.getParent() == Pcm4acPage.find(root, "titleBar") && panel.popup.getParent() == root, "status, popup attached");
             check(!panel.status.isVisible() && !panel.popup.isVisible(), "hidden until opened");
             de.audi.atip.base.IFrameworkAccess savedFramework = Widget.framework;
@@ -786,7 +786,7 @@ public final class Pcm4acPageTest {
             entry.fireEvent();
             entry.fireEvent();   // already open: no second guard call
             check(opened.lastmode == 40 && opened.sets == 1, "page open hands CAR to Home once");
-            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=11/11; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
+            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=12/12; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
             lastmode = null; Widget.framework = savedFramework;
             check(panel.open && Widget.focus == panel && !list.isVisible() && car.isVisible() && panel.status.isVisible(), "open, car stays");
             savingRecheck(panel);
@@ -810,7 +810,33 @@ public final class Pcm4acPageTest {
                 && panel.rows[8].subtitle().indexOf('\n') < 0, "descriptions");
             check(panel.rows[5].tick.isChecked() && !panel.rows[6].tick.isChecked() && panel.rows[7].tick.isChecked()
                 && panel.rows[8].tick.isChecked() && panel.rows[9].tick.isChecked(), "defaults shown");
-            check(panel.rows.length == 11, "no status or hint items");
+            check(panel.rows.length == 12, "no status or hint items");
+            // 0.7.7: the Version row, last, from the install record.
+            check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION
+                && panel.rows[Pcm4acPage.VERSION].tick == null, "version row last, no switch");
+            {
+                File rec = File.createTempFile("pcm4-installed-", "");
+                Pcm4acPage.Text en = new Pcm4acPage.Text(java.util.Locale.ENGLISH);
+                Pcm4acPage.Text zh = new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE);
+                java.io.FileOutputStream o = new java.io.FileOutputStream(rec);
+                o.write("# Written by carplay.sh\nversion=0.7.7\nregion=mu1476\npackage=full\n".getBytes("US-ASCII")); o.close();
+                check(en.version(Pcm4acPage.installed(rec.getPath())).equals("v0.7.7 · Wireless")
+                    && zh.version(Pcm4acPage.installed(rec.getPath())).equals("v0.7.7 · 无线"), "version wireless");
+                o = new java.io.FileOutputStream(rec);
+                o.write("version=0.7.7\nregion=mu0815\npackage=trial\n".getBytes("US-ASCII")); o.close();
+                check(en.version(Pcm4acPage.installed(rec.getPath())).equals("v0.7.7 · Wireless"), "version trial");
+                o = new java.io.FileOutputStream(rec);
+                o.write("version=0.7.7\nregion=mu1394\npackage=alt-screen\n".getBytes("US-ASCII")); o.close();
+                check(en.version(Pcm4acPage.installed(rec.getPath())).equals("v0.7.7 · Wired"), "version wired");
+                o = new java.io.FileOutputStream(rec);
+                o.write("version=0.7.7;rm\npackage=full\n".getBytes("US-ASCII")); o.close();
+                check(en.version(Pcm4acPage.installed(rec.getPath())).equals("Unavailable"), "version rejects junk");
+                rec.delete();
+                check(en.version(Pcm4acPage.installed(rec.getPath())).equals("Unavailable"), "version without record");
+                String status = panel.status.getText();
+                panel.selected(Pcm4acPage.VERSION);
+                check(panel.status.getText().equals(status), "version row does nothing");
+            }
             check(panel.rows[Pcm4acPage.MODE].tick == null && panel.rows[Pcm4acPage.PAIR].tick == null
                 && panel.rows[Pcm4acPage.CLUSTER].tick != null && panel.rows[Pcm4acPage.SPEED].tick != null, "ticks");
             /* 0.6.16: Connect Wireless CarPlay; without the wireless runtime (no
