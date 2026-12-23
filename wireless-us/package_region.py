@@ -576,7 +576,7 @@ Built from shared parts and the {conf['region']} region config
   receiver asks the iPhone again: first the same view request, then stop and
   show. At most twice per session. Trace: cluster-nudge.
 - Start wait (0.7.9): CarPlay settings page, Wireless start wait: the
-  iPhone must be on the car Wi-Fi 15 s (default), 10 s or 5 s before wireless
+  iPhone must be on the car Wi-Fi 15 s (default), 10 s, 5 s or 1 s before wireless
   CarPlay starts (/mnt/persist/pcm4-wireless/wifi-settle.conf). The stall
   watchdog no longer closes Bluetooth while the car is holding the start.
 - GPS (0.7.8): location, speed and motion are offered on the Wi-Fi iAP2

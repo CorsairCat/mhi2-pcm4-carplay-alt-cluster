@@ -233,7 +233,7 @@ keep
 printf 'eap=2\nvehicle=yes\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 wait=15" ] || fail "invalid values applied: $(fstate)"
-# 0.7.9: Wireless start wait (wait=5|10|15 -> wifi-settle.conf seconds=N)
+# 0.7.9: Wireless start wait (wait=1|5|10|15 -> wifi-settle.conf seconds=N)
 printf 'wait=5\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/wifi-settle.conf")" = "seconds=5" ] || fail "wait=5 not written"
@@ -242,11 +242,15 @@ grep -q 'setting wait=5: wifi-settle.conf written' "$t/out.log" || fail "wait lo
 printf 'tbt=0\nwait=10\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/wifi-settle.conf")" = "seconds=10" ] && [ -f "$state/cluster-tbt.disabled" ] || fail "wait=10 with tbt"
-for bad in 'wait=7' 'wait=0' 'wait=5;rm' 'wait=' 'wait=105'; do
+for bad in 'wait=7' 'wait=0' 'wait=5;rm' 'wait=' 'wait=105' 'wait=11' 'wait=01'; do
     printf '%s\n' "$bad" > "$t/r/tmp/pcm4-flags-request"
     keep
     [ "$(cat "$state/wifi-settle.conf")" = "seconds=10" ] || fail "bad wait applied: $bad"
 done
+printf 'wait=1\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ "$(cat "$state/wifi-settle.conf")" = "seconds=1" ] || fail "wait=1 not written"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=0 wait=1" ] || fail "state after wait=1: $(fstate)"
 printf 'tbt=1\nwait=15\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/wifi-settle.conf" ] || fail "wait=15 kept the file"

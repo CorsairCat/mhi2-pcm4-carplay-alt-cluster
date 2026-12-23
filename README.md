@@ -42,7 +42,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
   - map, instructions or both;
   - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits; from 0.7.7 the iPhone draws the 958 map at 480×512 and the PCM scales it down, so apps look sharp);
   - turn hints, speed limit and arrival time;
-  - the wireless start wait (from 0.7.9): how long the car waits after the iPhone joins its Wi‑Fi before CarPlay starts, 15 s (default), 10 s or 5 s.
+  - the wireless start wait (from 0.7.9): how long the car waits after the iPhone joins its Wi‑Fi before CarPlay starts, 15 s (default), 10 s, 5 s or 1 s, picked in a popup.
 
   The last row shows the installed version and whether it is the wired or the wireless build.
 

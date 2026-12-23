@@ -99,12 +99,12 @@ diff -ruN a/daemon/src/stall_watch.rs b/daemon/src/stall_watch.rs
      #[test]
 diff -ruN a/daemon/src/wifi_settle.rs b/daemon/src/wifi_settle.rs
 --- a/daemon/src/wifi_settle.rs	2026-12-21 21:29:38.851694984 -0800
-+++ b/daemon/src/wifi_settle.rs	2026-12-23 14:46:22.854109875 -0800
++++ b/daemon/src/wifi_settle.rs	2026-12-23 15:21:30.348497500 -0800
 @@ -13,6 +13,12 @@
  //! A redial (the phone already on the Wi-Fi) or a car without station data
  //! (`CP_STA_MONITOR=0`) is not held. The hold is per RFCOMM generation.
  //!
-+//! 0.7.9: the wait is set on the CarPlay settings page (5, 10 or 15 s; the
++//! 0.7.9: the wait is set on the CarPlay settings page (15, 10, 5 or 1 s; the
 +//! root keeper writes `wifi-settle.conf`, `seconds=N`, next to the policy
 +//! store). Read when a hold begins, so a change applies to the next start.
 +//! The cap stays `MAX_HOLD_MS` past the wait. While a hold runs the stall
@@ -118,7 +118,7 @@ diff -ruN a/daemon/src/wifi_settle.rs b/daemon/src/wifi_settle.rs
  pub(crate) const SETTLE_MS: u64 = 15_000;
  pub(crate) const MAX_HOLD_MS: u64 = 25_000;
 +/// The settings page offers these waits (seconds).
-+pub(crate) const CHOICES: [u64; 3] = [5, 10, 15];
++pub(crate) const CHOICES: [u64; 4] = [1, 5, 10, 15];
 +
 +/// `seconds=N` with N one of `CHOICES`; anything else is the default.
 +pub(crate) fn parse_settle_ms(text: Option<&str>) -> u64 {
@@ -270,7 +270,7 @@ diff -ruN a/daemon/src/wifi_settle.rs b/daemon/src/wifi_settle.rs
                  ),
              }
              true
-@@ -200,6 +274,30 @@
+@@ -200,6 +274,42 @@
      }
  
      #[test]
@@ -278,6 +278,8 @@ diff -ruN a/daemon/src/wifi_settle.rs b/daemon/src/wifi_settle.rs
 +        assert_eq!(parse_settle_ms(None), 15_000);
 +        assert_eq!(parse_settle_ms(Some("seconds=5\n")), 5_000);
 +        assert_eq!(parse_settle_ms(Some("seconds=10")), 10_000);
++        assert_eq!(parse_settle_ms(Some("seconds=1")), 1_000);
++        assert_eq!(parse_settle_ms(Some("seconds=2")), 15_000);
 +        assert_eq!(parse_settle_ms(Some("seconds=7")), 15_000, "only the page's choices");
 +        assert_eq!(parse_settle_ms(Some("seconds=0")), 15_000);
 +        assert_eq!(parse_settle_ms(Some("junk")), 15_000);
@@ -295,6 +297,16 @@ diff -ruN a/daemon/src/wifi_settle.rs b/daemon/src/wifi_settle.rs
 +        assert_eq!(s.check_with(2, Some(0), 0, Some(5_000)), Verdict::HoldBegan(None));
 +        assert_eq!(s.check_with(2, Some(0), 14_999, None), Verdict::Holding);
 +        assert_eq!(s.check_with(2, Some(0), 15_000, None), Verdict::Released { held_ms: 15_000, age_ms: None });
++        // 1 s wait: released 1 s after the join.
++        let mut s = WifiSettle::default();
++        s.observe(Some(1), 20_000);
++        assert_eq!(s.check_with(3, Some(1), 20_200, Some(1_000)), Verdict::HoldBegan(Some(200)));
++        assert_eq!(s.check_with(3, Some(1), 20_999, None), Verdict::Holding);
++        assert_eq!(s.check_with(3, Some(1), 21_000, None), Verdict::Released { held_ms: 800, age_ms: Some(1_000) });
++        // Already on the Wi-Fi longer than the wait: no hold.
++        let mut s = WifiSettle::default();
++        s.observe(Some(1), 0);
++        assert_eq!(s.check_with(4, Some(1), 2_000, Some(1_000)), Verdict::Go(Some(2_000)));
 +    }
 +
 +    #[test]

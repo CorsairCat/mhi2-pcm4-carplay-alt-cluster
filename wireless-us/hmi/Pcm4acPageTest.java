@@ -192,7 +192,7 @@ public final class Pcm4acPageTest {
         com.elektrobit.hmi.widgets.core.renderer.ImageRenderer fr = (com.elektrobit.hmi.widgets.core.renderer.ImageRenderer)fade.getRenderer();
         check(fade.getWidgetName().equals("pcm4ac-page-fade") && fade.getX() == 0 && fade.getY() == 50 && fade.getWidth() == 800
             && fade.getHeight() == 360 && fr.scaleMode == 1 && fr.scaleY == 360f && fr.ids.length == 1 && fr.ids[0] == 1100203
-            && fr.getBitmapWidths()[0] == 800 && fr.getBitmapHeights()[0] == 1 && root.getChildren().size() == 8 + L
+            && fr.getBitmapWidths()[0] == 800 && fr.getBitmapHeights()[0] == 1 && root.getChildren().size() == 9 + L
             && root.getChildren().indexOf(fade) == 1 + L, "own fade " + root.getChildren().indexOf(fade));
         Widget carFade = Pcm4acPage.find(root, "gradientOverlay");
         check(c.carFade == carFade && carFade.isVisible() && !fade.isVisible(), "CAR fade untouched until shown");
@@ -313,7 +313,7 @@ public final class Pcm4acPageTest {
         ScreenWidget plain = stock();
         p = page(plain);
         check(p.cockpit == null && Pcm4acPage.Cockpit.note.equals("cockpit off: fade bitmaps absent")
-            && plain.getChildren().size() == 8, "fade bitmap missing: stock tree (both popups)");
+            && plain.getChildren().size() == 9, "fade bitmap missing: stock tree (three popups)");
         p.show();
         check(Pcm4acPage.find(plain, "carImage").isVisible() && p.open && Pcm4acPage.find(plain, "gradientOverlay").isVisible()
             && Pcm4acPage.find(plain, "pcm4ac-page-fade") == null, "fade bitmap missing: stock picture, CAR fade untouched");
@@ -624,13 +624,12 @@ public final class Pcm4acPageTest {
             Pcm4acPage.Flags.requestPath = new File(dir, "missing/req").getPath();
             check(!f.request(1, false, 20000L) && f.current(20001L)[1], "failed request");
             Pcm4acPage.Flags.requestPath = request.getPath();
-            /* 0.7.9: the start wait (wait=5|10|15) rides on the same request. */
+            /* 0.7.9: the start wait (wait=15|10|5|1) rides on the same request. */
             check(Pcm4acPage.Flags.parseWait(null) == 15 && Pcm4acPage.Flags.parseWait("wait=5\n") == 5
                 && Pcm4acPage.Flags.parseWait("tbt=1\nwait=10\n") == 10 && Pcm4acPage.Flags.parseWait("wait=7\n") == 15
                 && Pcm4acPage.Flags.parseWait("wait=5;x\n") == 15 && Pcm4acPage.Flags.parseWait(" wait = 5 ") == 15
+                && Pcm4acPage.Flags.parseWait("wait=1\n") == 1 && Pcm4acPage.Flags.parseWait("wait=0\n") == 15
                 && Pcm4acPage.Flags.parse("wait=5\n")[0], "parse wait; switches ignore it");
-            check(Pcm4acPage.Flags.nextWait(15) == 10 && Pcm4acPage.Flags.nextWait(10) == 5 && Pcm4acPage.Flags.nextWait(5) == 15
-                && Pcm4acPage.Flags.nextWait(3) == 15, "wait cycle");
             request.delete();
             Pcm4acPage.Flags g = new Pcm4acPage.Flags();
             Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=15\n");
@@ -815,7 +814,7 @@ public final class Pcm4acPageTest {
             redrawCheck(panel);
             /* No stock bitmap files: no cockpit, the 0.6.1 look, the stock tree as it was. */
             check(panel.cockpit == null && Pcm4acPage.Cockpit.note.startsWith("cockpit off: bitmap")
-                && root.getChildren().size() == 8 && root.getChildren().get(1) == car, "no cockpit without bitmaps (two popups)");
+                && root.getChildren().size() == 9 && root.getChildren().get(1) == car, "no cockpit without bitmaps (three popups)");
             check(((Label)Pcm4acPage.find(root, "screenTitleLabel")).getText().equals("CarPlay settings"), "title");
             String[] names = { "Vehicle data", "Car app", "Motion data", "Map zoom", "Turn guidance" };
             for (int i = 0; i < 5; i++) {
@@ -859,23 +858,54 @@ public final class Pcm4acPageTest {
                 panel.selected(Pcm4acPage.VERSION);
                 check(panel.status.getText().equals(status), "version row does nothing");
             }
-            /* 0.7.9: Wireless start wait, before Version, no switch; tap 15 -> 10 -> 5 -> 15. */
+            /* 0.7.9: Wireless start wait, before Version, no switch; a popup with 15 / 10 / 5 / 1 s. */
             {
                 Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
                 check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 2] == Pcm4acPage.WAIT && wait.tick == null
                     && wait.text.getText().equals("Wireless start wait"), "wait row place");
                 request.delete(); state.delete();
                 panel.record = null; panel.refresh();
-                check(wait.subtitle().equals("15 s · tap to change") && wait.isEnabled(), "wait default " + wait.subtitle());
-                panel.selected(Pcm4acPage.WAIT);
-                check(read(request).equals("wait=10\n") && wait.subtitle().equals("10 s · tap to change"), "tap -> 10 " + read(request));
-                panel.selected(Pcm4acPage.WAIT);
-                check(read(request).equals("wait=5\n") && wait.subtitle().equals("5 s · tap to change"), "tap -> 5");
-                panel.selected(Pcm4acPage.WAIT);
-                check(read(request).equals("wait=15\n") && wait.subtitle().equals("15 s · tap to change"), "tap -> 15");
-                check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED wait=15") >= 0, "wait health");
-                check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(10).equals("10 秒 · 点按更改")
-                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(5).equals("5 s · tippen zum Ändern"), "wait text");
+                check(wait.subtitle().equals("15 s") && wait.isEnabled(), "wait default " + wait.subtitle());
+                Pcm4acPage.Popup waits = panel.waits;
+                check(waits.getParent() == root && !waits.isVisible(), "wait popup attached, hidden");
+                wait.fireEvent();
+                check(waits.open && waits.isVisible() && Widget.focus == waits.list && panel.shownPopup() == waits
+                    && !panel.popup.open && !panel.profiles.open && !request.exists(), "wait popup open, nothing queued");
+                check(waits.getX() == 5 && waits.getY() == 20 && waits.getWidth() == 790 && waits.getHeight() == 417, "wait popup geometry");
+                check(waits.heading.getText().equals("Wireless start wait") && waits.names.length == 4
+                    && waits.names[0].getText().equals("15 s (default)") && waits.names[1].getText().equals("10 s")
+                    && waits.names[2].getText().equals("5 s") && waits.names[3].getText().equals("1 s"), "wait choices");
+                check(waits.ticks[0].isChecked() && !waits.ticks[1].isChecked() && !waits.ticks[2].isChecked() && !waits.ticks[3].isChecked(), "15 ticked");
+                {
+                    java.util.ArrayList kids = root.getChildren();
+                    check(kids.get(kids.size() - 1) == waits, "wait popup topmost");
+                }
+                check(Pcm4acPage.back(root, new KeyEvent(15), true) && !waits.isVisible() && panel.open && Widget.focus == panel
+                    && !request.exists(), "back closes wait popup");
+                wait.fireEvent();
+                waits.choices[0].fireEvent();
+                check(!waits.isVisible() && !request.exists(), "same wait: nothing queued");
+                wait.fireEvent();
+                waits.choices[3].fireEvent();
+                check(!waits.isVisible() && Widget.focus == panel && read(request).equals("wait=1\n") && wait.subtitle().equals("1 s"), "choose 1 " + read(request));
+                check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED wait=1") >= 0, "wait health");
+                wait.fireEvent();
+                check(waits.ticks[3].isChecked() && !waits.ticks[0].isChecked(), "pending 1 ticked");
+                waits.ticks[1].fireEvent();
+                check(read(request).equals("wait=10\n") && wait.subtitle().equals("10 s"), "tick 10 " + read(request));
+                wait.fireEvent();
+                waits.closer.fireEvent();
+                check(!waits.open && Widget.focus == panel && read(request).equals("wait=10\n"), "wait close button");
+                wait.fireEvent();
+                waits.choices[2].fireEvent();
+                check(read(request).equals("wait=5\n") && wait.subtitle().equals("5 s"), "choose 5");
+                wait.fireEvent();
+                waits.choices[0].fireEvent();
+                check(read(request).equals("wait=15\n") && wait.subtitle().equals("15 s"), "choose 15");
+                check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(10).equals("10 秒")
+                    && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(15, true).equals("15 秒（默认）")
+                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(15, true).equals("15 s (Standard)")
+                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(5, true).equals("5 s"), "wait text");
                 panel.record = new String[]{"0.7.9", "alt-screen"}; panel.refresh();
                 check(wait.subtitle().equals("Wireless CarPlay not installed") && !wait.isEnabled(), "wired: no wait");
                 panel.record = null; request.delete(); panel.refresh();
