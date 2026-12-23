@@ -33,6 +33,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
   - uses the PCM's own Wi‑Fi and Bluetooth;
   - new iPhones pair through the voice key or the settings page; the car dials known phones automatically;
   - track info and Siri work over wireless;
+  - sends the car's GPS position to the iPhone over the Wi‑Fi CarPlay link (from 0.7.8; 0.7.7 offered it on Bluetooth, where current iPhones' requests were lost, so Maps used the phone's own GPS). An iPhone that never opens the Wi‑Fi link gets it over Bluetooth from its second connection;
   - sends the car's speed, acceleration and yaw rate to the iPhone, so CarPlay Maps keeps your position in tunnels and car parks where GPS drops out. Acceleration and yaw start after the car calibrates them during a short drive; switch them off with **Motion data** on the CarPlay settings page.
 - **Cluster map:** the iPhone draws a separate CarPlay navigation view for the instrument cluster. It is not a mirror of the center screen.
 - **CarPlay settings page** in CAR > CarPlay settings. It controls:
