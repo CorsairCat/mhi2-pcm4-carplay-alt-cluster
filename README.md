@@ -41,7 +41,8 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
   - the cluster map on or off;
   - map, instructions or both;
   - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits; from 0.7.7 the iPhone draws the 958 map at 480×512 and the PCM scales it down, so apps look sharp);
-  - turn hints, speed limit and arrival time.
+  - turn hints, speed limit and arrival time;
+  - the wireless start wait (from 0.7.9): how long the car waits after the iPhone joins its Wi‑Fi before CarPlay starts, 15 s (default), 10 s or 5 s.
 
   The last row shows the installed version and whether it is the wired or the wireless build.
 
@@ -58,7 +59,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-All of these are covered by the one v0.7.8 card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
+All of these are covered by the one v0.7.9 card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
 
 | Region | PCM4 firmware | Tested in a car |
 | --- | --- | --- |
@@ -75,7 +76,7 @@ All of these are covered by the one v0.7.8 card: wired CarPlay with the cluster 
 
 ## Download
 
-[Download v0.7.8][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.7.9][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 - **Wired only:** select **Install Alt Screen only**: wired CarPlay, the cluster map and the settings page, no wireless.
 - **Wired + wireless:** select **Install or upgrade CarPlay**.
@@ -96,6 +97,7 @@ All of these are covered by the one v0.7.8 card: wired CarPlay with the cluster 
 - **JP MU0816 (one report):** wireless CarPlay sometimes shows up on the iPhone but doesn't connect, and iPhone settings shows the car under another car's name. Under investigation; logs from the log card help.
 - **Cluster:** switching back to map plus directions during a drive doesn't work yet.
 - **Car GPS to the iPhone (new in 0.7.8):** not yet tested in a car.
+- **Wireless start wait and the stall watchdog fix (new in 0.7.9):** not yet tested in a car.
 - **Not tested:** a wired and a wireless phone at the same time.
 
 ## Install
@@ -249,5 +251,5 @@ attribution. Third-party notices and licenses still apply. This license grants
 no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.8
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.9
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip

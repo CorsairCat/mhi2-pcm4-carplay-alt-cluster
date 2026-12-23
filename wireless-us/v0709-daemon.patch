@@ -1,0 +1,303 @@
+diff -ruN a/daemon/src/lib.rs b/daemon/src/lib.rs
+--- a/daemon/src/lib.rs	2026-12-23 12:08:54.541114427 -0800
++++ b/daemon/src/lib.rs	2026-12-23 14:46:22.854109875 -0800
+@@ -1052,7 +1052,7 @@
+         || receiver.cleanup_pending()
+         || waiting_for_bss
+         || waiting_for_hmi
+-        // 0.7.2: the phone's Wi-Fi link must be 15 s old (wifi_settle.rs).
++        // 0.7.2: the phone's Wi-Fi link must be settled (wifi_settle.rs; 0.7.9: 5/10/15 s).
+         || (!replies.is_empty() && link.generation().is_some_and(|g| wifi_settle::hold(g, now_ms)));
+     let mut accepted_replies = Vec::new();
+     for reply in replies {
+@@ -1790,6 +1790,7 @@
+     let mut pending_connects = PendingConnectSlots::default();
+     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
+     let mut location_watch = location_link::Watch::default();
++    wifi_settle::set_policy_path(&policy_path);
+     let cold_peers = recovery::read_eligible_peers(&policy_path);
+     if !cold_peers.is_empty() {
+         lost_link.arm_boot_peers(cold_peers, time_ms());
+@@ -2053,6 +2054,7 @@
+                 || wired_active
+                 || receiver.cleanup_pending(),
+             stations: wifi_ie::ap_station_count(),
++            settle_hold: link.generation().is_some_and(wifi_settle::holding),
+         };
+         if stall_view.status == stall_watch::Status::Unavailable
+             && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
+diff -ruN a/daemon/src/stall_watch.rs b/daemon/src/stall_watch.rs
+--- a/daemon/src/stall_watch.rs	2026-12-21 19:14:30.770265737 -0800
++++ b/daemon/src/stall_watch.rs	2026-12-23 14:46:28.230207546 -0800
+@@ -67,6 +67,9 @@
+     pub busy: bool,
+     /// `uap0` station count, if sampled.
+     pub stations: Option<usize>,
++    /// 0.7.9: the phone's CarPlay offer is held by the Wi-Fi settle wait
++    /// (wifi_settle.rs); the phone is waiting on the car, not stalled.
++    pub settle_hold: bool,
+ }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+@@ -247,6 +250,17 @@
+         if view.busy {
+             return Action::None;
+         }
++        if view.settle_hold {
++            // 0.7.9: before, this read "Available, no 0x4300" 2 s after the
++            // join and closed BT while the car itself held the offer (US
++            // MU1476 0.7.7: 2 needless redials in 2 of 4 boots). The stall
++            // clocks restart when the hold ends.
++            if w.available_since.is_some() {
++                w.available_since = None;
++            }
++            w.joined_at = None;
++            return Action::None;
++        }
+         // Recovery 2 after an unanswered Wi-Fi attempt.
+         if let Some(at) = w.probed_at {
+             let hold = !w.new_phone || now.saturating_sub(w.opened) >= NEW_PHONE_HOLD_MS;
+@@ -348,7 +362,38 @@
+     const B: [u8; 6] = [0x20, 1, 2, 3, 4, 5];
+ 
+     fn view(generation: Option<u32>, status: Status, stations: Option<usize>) -> View {
+-        View { generation, hmi_waiting: false, status, started: false, busy: false, stations }
++        View { generation, hmi_waiting: false, status, started: false, busy: false, stations, settle_hold: false }
++    }
++
++    #[test]
++    fn settle_hold_is_not_a_stall() {
++        // US MU1476 0.7.7 boot 2: link, Available + 0x4300 held, join, then
++        // 2 s later the watch closed BT. Now nothing happens while held.
++        let peer = [1, 2, 3, 4, 5, 6];
++        let mut w = StallWatch::default();
++        w.requested(peer, 0);
++        w.connected(1, Some(peer), 400, true, false, Some(0));
++        let mut v = view(Some(1), Status::Available, Some(0));
++        v.settle_hold = true;
++        assert_eq!(w.step(3_300, v), Action::None);
++        v.stations = Some(1);
++        for t in (4_800..20_000).step_by(500) {
++            assert_eq!(w.step(t, v), Action::None, "t={t}");
++        }
++        // Hold over and the session starts: watch ends quietly.
++        v.settle_hold = false;
++        v.started = true;
++        assert_eq!(w.step(20_500, v), Action::None);
++        // Hold over but nothing starts: the clocks run from the end of the hold.
++        let mut w = StallWatch::default();
++        w.requested(peer, 0);
++        w.connected(1, Some(peer), 400, true, false, Some(0));
++        let mut v = view(Some(1), Status::Available, Some(1));
++        v.settle_hold = true;
++        assert_eq!(w.step(10_000, v), Action::None);
++        v.settle_hold = false;
++        assert_eq!(w.step(30_000, v), Action::None, "clocks restart at the end of the hold");
++        assert!(matches!(w.step(32_100, v), Action::WifiProbe { .. }));
+     }
+ 
+     #[test]
+diff -ruN a/daemon/src/wifi_settle.rs b/daemon/src/wifi_settle.rs
+--- a/daemon/src/wifi_settle.rs	2026-12-21 21:29:38.851694984 -0800
++++ b/daemon/src/wifi_settle.rs	2026-12-23 14:46:22.854109875 -0800
+@@ -13,6 +13,12 @@
+ //! A redial (the phone already on the Wi-Fi) or a car without station data
+ //! (`CP_STA_MONITOR=0`) is not held. The hold is per RFCOMM generation.
+ //!
++//! 0.7.9: the wait is set on the CarPlay settings page (5, 10 or 15 s; the
++//! root keeper writes `wifi-settle.conf`, `seconds=N`, next to the policy
++//! store). Read when a hold begins, so a change applies to the next start.
++//! The cap stays `MAX_HOLD_MS` past the wait. While a hold runs the stall
++//! watchdog stands aside (`holding`): the phone's 0x4300 is waiting on us.
++//!
+ //! Logged (no identifiers): when a station joins and leaves the car Wi-Fi with
+ //! how long it stayed, and for every CarPlay start how long the phone had
+ //! been on the Wi-Fi.
+@@ -21,6 +27,39 @@
+ 
+ pub(crate) const SETTLE_MS: u64 = 15_000;
+ pub(crate) const MAX_HOLD_MS: u64 = 25_000;
++/// The settings page offers these waits (seconds).
++pub(crate) const CHOICES: [u64; 3] = [5, 10, 15];
++
++/// `seconds=N` with N one of `CHOICES`; anything else is the default.
++pub(crate) fn parse_settle_ms(text: Option<&str>) -> u64 {
++    text.and_then(|t| {
++        t.lines().rev().find_map(|l| {
++            l.trim().strip_prefix("seconds=").and_then(|v| v.trim().parse::<u64>().ok())
++        })
++    })
++    .filter(|s| CHOICES.contains(s))
++    .map_or(SETTLE_MS, |s| s * 1000)
++}
++
++static SETTLE_FILE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
++
++/// The policy store's path; the wait file sits next to it.
++pub(crate) fn set_policy_path(policy_path: &std::path::Path) {
++    if let Ok(mut f) = SETTLE_FILE.lock() {
++        *f = Some(policy_path.with_file_name("wifi-settle.conf"));
++    }
++}
++
++fn configured_settle_ms() -> u64 {
++    let path = SETTLE_FILE.lock().ok().and_then(|f| f.clone());
++    let text = path.and_then(|p| {
++        use std::io::Read;
++        let mut s = String::new();
++        std::fs::File::open(p).ok()?.take(256).read_to_string(&mut s).ok()?;
++        Some(s)
++    });
++    parse_settle_ms(text.as_deref())
++}
+ 
+ #[derive(Debug, Default, Clone, PartialEq, Eq)]
+ pub(crate) struct WifiSettle {
+@@ -30,6 +69,8 @@
+     held: Option<(u32, u64)>,
+     /// Generation already released (no further holds or logs for it).
+     released: Option<u32>,
++    /// The wait for the current hold (0 = SETTLE_MS).
++    settle_ms: u64,
+ }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+@@ -69,7 +110,27 @@
+         }
+     }
+ 
++    fn wait_ms(&self) -> u64 {
++        if self.settle_ms == 0 { SETTLE_MS } else { self.settle_ms }
++    }
++
++    /// True while `generation`'s offer is held.
++    pub fn is_holding(&self, generation: u32) -> bool {
++        matches!(self.held, Some((g, _)) if g == generation)
++    }
++
+     pub fn check(&mut self, generation: u32, stations: Option<usize>, now: u64) -> Verdict {
++        self.check_with(generation, stations, now, None)
++    }
++
++    /// `settle_ms`: the configured wait, taken when a hold begins.
++    pub fn check_with(
++        &mut self,
++        generation: u32,
++        stations: Option<usize>,
++        now: u64,
++        settle_ms: Option<u64>,
++    ) -> Verdict {
+         self.observe(stations, now);
+         let age = self.joined_at.map(|at| now.saturating_sub(at));
+         if self.released == Some(generation) {
+@@ -83,7 +144,12 @@
+             Some((g, at)) if g == generation => (at, false),
+             _ => (now, true),
+         };
+-        if age.is_some_and(|a| a >= SETTLE_MS) || now.saturating_sub(began) >= MAX_HOLD_MS {
++        if fresh {
++            self.settle_ms = settle_ms.unwrap_or(SETTLE_MS);
++        }
++        let wait = self.wait_ms();
++        let cap = MAX_HOLD_MS - SETTLE_MS + wait;
++        if age.is_some_and(|a| a >= wait) || now.saturating_sub(began) >= cap {
+             self.released = Some(generation);
+             self.held = None;
+             if fresh {
+@@ -91,7 +157,7 @@
+             }
+             return Verdict::Released {
+                 held_ms: now.saturating_sub(began),
+-                age_ms: age.filter(|a| *a >= SETTLE_MS),
++                age_ms: age.filter(|a| *a >= wait),
+             };
+         }
+         self.held = Some((generation, began));
+@@ -103,8 +169,15 @@
+     joined_at: None,
+     held: None,
+     released: None,
++    settle_ms: 0,
+ });
+ 
++/// True while the offer of `generation` is held for the Wi-Fi settle wait
++/// (no side effects; the stall watchdog asks this every loop).
++pub(crate) fn holding(generation: u32) -> bool {
++    SETTLE.lock().is_ok_and(|s| s.is_holding(generation))
++}
++
+ /// Called once per loop pass so the join time is taken when the sampler
+ /// first reports the phone, not when an offer arrives.
+ pub(crate) fn observe(now: u64) {
+@@ -117,7 +190,7 @@
+         Change::Joined => eprintln!(
+             "[wifi-settle] phone on the car Wi-Fi (stations={}); CarPlay may start {} s after this",
+             stations.unwrap_or(0),
+-            SETTLE_MS / 1000
++            configured_settle_ms() / 1000
+         ),
+         Change::Left(ms) => eprintln!("[wifi-settle] car Wi-Fi now empty; the phone was connected {ms} ms"),
+         Change::None => {}
+@@ -126,10 +199,13 @@
+ 
+ /// True while the offer of `generation` must wait. Logs the hold and release.
+ pub(crate) fn hold(generation: u32, now: u64) -> bool {
++    let fresh = !holding(generation);
++    let configured = fresh.then(configured_settle_ms);
+     let Ok(mut s) = SETTLE.lock() else {
+         return false;
+     };
+-    match s.check(generation, crate::wifi_ie::ap_station_count(), now) {
++    let wait_s = configured.unwrap_or(s.wait_ms()) / 1000;
++    match s.check_with(generation, crate::wifi_ie::ap_station_count(), now, configured) {
+         Verdict::Go(age) => {
+             match age {
+                 Some(a) => eprintln!(
+@@ -146,13 +222,11 @@
+         Verdict::HoldBegan(age) => {
+             match age {
+                 Some(a) => eprintln!(
+-                    "[wifi-settle] generation {generation}: holding the CarPlay start until the phone has been on the car Wi-Fi {} s (now {a} ms)",
+-                    SETTLE_MS / 1000
++                    "[wifi-settle] generation {generation}: holding the CarPlay start until the phone has been on the car Wi-Fi {wait_s} s (now {a} ms)"
+                 ),
+                 None => eprintln!(
+-                    "[wifi-settle] generation {generation}: holding the CarPlay start; phone not on the car Wi-Fi yet (need {} s, at most {} s)",
+-                    SETTLE_MS / 1000,
+-                    MAX_HOLD_MS / 1000
++                    "[wifi-settle] generation {generation}: holding the CarPlay start; phone not on the car Wi-Fi yet (need {wait_s} s, at most {} s)",
++                    (MAX_HOLD_MS - SETTLE_MS) / 1000 + wait_s
+                 ),
+             }
+             true
+@@ -200,6 +274,30 @@
+     }
+ 
+     #[test]
++    fn configured_wait_parses_and_applies() {
++        assert_eq!(parse_settle_ms(None), 15_000);
++        assert_eq!(parse_settle_ms(Some("seconds=5\n")), 5_000);
++        assert_eq!(parse_settle_ms(Some("seconds=10")), 10_000);
++        assert_eq!(parse_settle_ms(Some("seconds=7")), 15_000, "only the page's choices");
++        assert_eq!(parse_settle_ms(Some("seconds=0")), 15_000);
++        assert_eq!(parse_settle_ms(Some("junk")), 15_000);
++        let mut s = WifiSettle::default();
++        s.observe(Some(0), 0);
++        s.observe(Some(1), 10_000);
++        assert_eq!(s.check_with(1, Some(1), 11_000, Some(5_000)), Verdict::HoldBegan(Some(1_000)));
++        assert!(s.is_holding(1) && !s.is_holding(2));
++        // A later file change does not move a running hold.
++        assert_eq!(s.check_with(1, Some(1), 14_999, None), Verdict::Holding);
++        assert_eq!(s.check_with(1, Some(1), 15_000, None), Verdict::Released { held_ms: 4_000, age_ms: Some(5_000) });
++        assert!(!s.is_holding(1));
++        // 5 s wait: the cap is 15 s when the phone never joins.
++        let mut s = WifiSettle::default();
++        assert_eq!(s.check_with(2, Some(0), 0, Some(5_000)), Verdict::HoldBegan(None));
++        assert_eq!(s.check_with(2, Some(0), 14_999, None), Verdict::Holding);
++        assert_eq!(s.check_with(2, Some(0), 15_000, None), Verdict::Released { held_ms: 15_000, age_ms: None });
++    }
++
++    #[test]
+     fn hold_is_capped_when_the_phone_never_joins() {
+         let mut s = WifiSettle::default();
+         assert_eq!(s.check(2, Some(0), 40_000), Verdict::HoldBegan(None));

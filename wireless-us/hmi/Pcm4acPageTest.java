@@ -624,6 +624,28 @@ public final class Pcm4acPageTest {
             Pcm4acPage.Flags.requestPath = new File(dir, "missing/req").getPath();
             check(!f.request(1, false, 20000L) && f.current(20001L)[1], "failed request");
             Pcm4acPage.Flags.requestPath = request.getPath();
+            /* 0.7.9: the start wait (wait=5|10|15) rides on the same request. */
+            check(Pcm4acPage.Flags.parseWait(null) == 15 && Pcm4acPage.Flags.parseWait("wait=5\n") == 5
+                && Pcm4acPage.Flags.parseWait("tbt=1\nwait=10\n") == 10 && Pcm4acPage.Flags.parseWait("wait=7\n") == 15
+                && Pcm4acPage.Flags.parseWait("wait=5;x\n") == 15 && Pcm4acPage.Flags.parseWait(" wait = 5 ") == 15
+                && Pcm4acPage.Flags.parse("wait=5\n")[0], "parse wait; switches ignore it");
+            check(Pcm4acPage.Flags.nextWait(15) == 10 && Pcm4acPage.Flags.nextWait(10) == 5 && Pcm4acPage.Flags.nextWait(5) == 15
+                && Pcm4acPage.Flags.nextWait(3) == 15, "wait cycle");
+            request.delete();
+            Pcm4acPage.Flags g = new Pcm4acPage.Flags();
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=15\n");
+            check(g.currentWait(30000L) == 15, "wait from state");
+            check(g.requestWait(10, 30000L) && read(request).equals("wait=10\n"), "wait request " + read(request));
+            check(g.currentWait(30001L) == 10, "wait pending shown");
+            check(g.request(1, true, 30002L) && read(request).equals("eap=1\nwait=10\n"), "switch keeps wait " + read(request));
+            check(request.delete(), "keeper takes it");
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=1\nmotion=1\nzoom=1\ntbt=1\nwait=10\n");
+            check(g.currentWait(31000L) == 10, "wait applied");
+            check(g.requestWait(5, 32000L) && request.delete() && g.currentWait(32001L) == 5
+                && g.currentWait(32000L + Pcm4acPage.Flags.PENDING_MS) == 10, "lost wait request expires");
+            Pcm4acPage.Flags.requestPath = new File(dir, "missing/req").getPath();
+            check(!g.requestWait(5, 60000L) && g.currentWait(60001L) == 10, "failed wait request");
+            Pcm4acPage.Flags.requestPath = request.getPath();
 
             /* The page: the stock list place, 3 items a page, stock item tree, Connect first (0.6.16, no Back item). */
             state.delete();
@@ -702,7 +724,7 @@ public final class Pcm4acPageTest {
                 waiting.managePaint(); waiting.managePaint();
                 check(waiting.line1.getText().equals("Arrival time") && waiting.line2.getText().equals("Unavailable")
                     && !waiting.descriptionFailed, "both labels after connect and paints");
-                check(bare.subtitles().equals("12/12"), "subtitles count " + bare.subtitles());
+                check(bare.subtitles().equals("13/13"), "subtitles count " + bare.subtitles());
                 String w = Pcm4acPage.where(new NullPointerException());
                 check(w.startsWith("java.lang.NullPointerException at local.pcm4.Pcm4acPageTest.main:"), "health frame " + w);
                 /* 0.6.6 last-mode guard: CAR (7) is never left as the last mode by our page. */
@@ -775,8 +797,8 @@ public final class Pcm4acPageTest {
             check(panel.getX() == 319 && panel.getWidth() == 481 && panel.getChildren().size() == Pcm4acPage.ORDER.length, "list place");
             for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                 check(panel.getChildren().get(i) == panel.rows[Pcm4acPage.ORDER[i]], "order " + i);
-            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 12
-                && Pcm4acPage.ROWS == 12, "Connect Wireless CarPlay first, no Back item");
+            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 13
+                && Pcm4acPage.ROWS == 13, "Connect Wireless CarPlay first, no Back item");
             check(panel.status.getParent() == Pcm4acPage.find(root, "titleBar") && panel.popup.getParent() == root, "status, popup attached");
             check(!panel.status.isVisible() && !panel.popup.isVisible(), "hidden until opened");
             de.audi.atip.base.IFrameworkAccess savedFramework = Widget.framework;
@@ -786,7 +808,7 @@ public final class Pcm4acPageTest {
             entry.fireEvent();
             entry.fireEvent();   // already open: no second guard call
             check(opened.lastmode == 40 && opened.sets == 1, "page open hands CAR to Home once");
-            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=12/12; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
+            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=13/13; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
             lastmode = null; Widget.framework = savedFramework;
             check(panel.open && Widget.focus == panel && !list.isVisible() && car.isVisible() && panel.status.isVisible(), "open, car stays");
             savingRecheck(panel);
@@ -810,7 +832,7 @@ public final class Pcm4acPageTest {
                 && panel.rows[8].subtitle().indexOf('\n') < 0, "descriptions");
             check(panel.rows[5].tick.isChecked() && !panel.rows[6].tick.isChecked() && panel.rows[7].tick.isChecked()
                 && panel.rows[8].tick.isChecked() && panel.rows[9].tick.isChecked(), "defaults shown");
-            check(panel.rows.length == 12, "no status or hint items");
+            check(panel.rows.length == 13, "no status or hint items");
             // 0.7.7: the Version row, last, from the install record.
             check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION
                 && panel.rows[Pcm4acPage.VERSION].tick == null, "version row last, no switch");
@@ -836,6 +858,27 @@ public final class Pcm4acPageTest {
                 String status = panel.status.getText();
                 panel.selected(Pcm4acPage.VERSION);
                 check(panel.status.getText().equals(status), "version row does nothing");
+            }
+            /* 0.7.9: Wireless start wait, before Version, no switch; tap 15 -> 10 -> 5 -> 15. */
+            {
+                Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 2] == Pcm4acPage.WAIT && wait.tick == null
+                    && wait.text.getText().equals("Wireless start wait"), "wait row place");
+                request.delete(); state.delete();
+                panel.record = null; panel.refresh();
+                check(wait.subtitle().equals("15 s · tap to change") && wait.isEnabled(), "wait default " + wait.subtitle());
+                panel.selected(Pcm4acPage.WAIT);
+                check(read(request).equals("wait=10\n") && wait.subtitle().equals("10 s · tap to change"), "tap -> 10 " + read(request));
+                panel.selected(Pcm4acPage.WAIT);
+                check(read(request).equals("wait=5\n") && wait.subtitle().equals("5 s · tap to change"), "tap -> 5");
+                panel.selected(Pcm4acPage.WAIT);
+                check(read(request).equals("wait=15\n") && wait.subtitle().equals("15 s · tap to change"), "tap -> 15");
+                check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED wait=15") >= 0, "wait health");
+                check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(10).equals("10 秒 · 点按更改")
+                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(5).equals("5 s · tippen zum Ändern"), "wait text");
+                panel.record = new String[]{"0.7.9", "alt-screen"}; panel.refresh();
+                check(wait.subtitle().equals("Wireless CarPlay not installed") && !wait.isEnabled(), "wired: no wait");
+                panel.record = null; request.delete(); panel.refresh();
             }
             check(panel.rows[Pcm4acPage.MODE].tick == null && panel.rows[Pcm4acPage.PAIR].tick == null
                 && panel.rows[Pcm4acPage.CLUSTER].tick != null && panel.rows[Pcm4acPage.SPEED].tick != null, "ticks");

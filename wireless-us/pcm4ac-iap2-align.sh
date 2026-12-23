@@ -62,6 +62,10 @@
 #     zoom (A21 r3 cluster map zoom, read by the HMI's ClusterZoom) at the next
 #     zoom step; tbt (A21 r4 cluster turn-by-turn, read by the HMI's
 #     ClusterTbt) within a few seconds.
+#     0.7.9: wait=5|10|15 (Wireless start wait, seconds the phone must be on
+#     the car Wi-Fi before CarPlay starts) writes wifi-settle.conf
+#     (seconds=N; 15, the default, removes it); the daemon reads it when its
+#     next hold begins. The state file gains wait=N.
 #   - Motion calibration: /tmp/pcm4-motion-calibration (from the HMI; small,
 #     numbers only) is kept in motion-calibration; at boot the kept file is
 #     copied back to /tmp before the HMI looks for it.
@@ -487,6 +491,27 @@ apply_flag() {
     fi
 }
 
+# 0.7.9: wait=5|10|15 -> wifi-settle.conf (15 = default = no file).
+apply_wait() {
+    v=$(sed -n 's/^wait=\([0-9][0-9]*\)$/\1/p' "$flags_request" 2>/dev/null | sed -n '$p')
+    case $v in
+    5|10)
+        [ "$(settle_wait)" = "$v" ] && return 0
+        { echo "seconds=$v" > "$state/wifi-settle.conf.new" &&
+            mv -f "$state/wifi-settle.conf.new" "$state/wifi-settle.conf"; } 2>/dev/null &&
+            say "setting wait=$v: wifi-settle.conf written" ;;
+    15)
+        [ ! -f "$state/wifi-settle.conf" ] ||
+            { rm -f "$state/wifi-settle.conf" 2>/dev/null && say "setting wait=15: wifi-settle.conf removed"; } ;;
+    esac
+}
+
+# The wait the daemon will use: 5 or 10 from wifi-settle.conf, else 15.
+settle_wait() {
+    w=$(sed -n 's/^seconds=\([0-9][0-9]*\)$/\1/p' "$state/wifi-settle.conf" 2>/dev/null | sed -n '$p')
+    case $w in 5|10) echo "$w" ;; *) echo 15 ;; esac
+}
+
 flag_state() {
     v=1; [ ! -f "$state/vehicle-wireless.disabled" ] || v=0
     e=0; [ ! -f "$state/iap2-eap-wireless.enabled" ] || e=1
@@ -498,6 +523,7 @@ flag_state() {
     echo "motion=$m"
     echo "zoom=$z"
     echo "tbt=$t"
+    echo "wait=$(settle_wait)"
 }
 
 keep_once() {
@@ -507,6 +533,7 @@ keep_once() {
         apply_flag motion iap2-motion.disabled 0
         apply_flag zoom cluster-zoom.disabled 0
         apply_flag tbt cluster-tbt.disabled 0
+        apply_wait
     fi
     [ ! -e "$flags_request" ] || rm -f "$flags_request" 2>/dev/null
     flag_state > "$flags_state.new" 2>/dev/null && mv -f "$flags_state.new" "$flags_state" 2>/dev/null

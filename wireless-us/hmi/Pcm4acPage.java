@@ -53,16 +53,22 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * record (/mnt/persist/pcm4-carplay/installed, written by carplay.sh):
  * "v<version> · Wired" for the wired package, "· Wireless" for a wireless
  * trial or full install. Read once per page open; selecting it does nothing.
+ *
+ * 0.7.9: "Wireless start wait" (after Motion data): how long the iPhone must
+ * be on the car Wi-Fi before wireless CarPlay starts, 15 s (default), 10 s or
+ * 5 s; each tap moves to the next. Sent as wait=N with the switches
+ * (Flags); the keeper writes wifi-settle.conf and the daemon uses it at the
+ * next start. Unavailable with the wired package.
  */
 public final class Pcm4acPage {
     private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles";
     /* Item ids (rows[] index): 0-3 cluster controls, 4 cluster display
      * profile, 5-9 the wireless and cluster switches in Flags.KEYS order,
-     * 10 Connect Wireless CarPlay, 11 Version. ORDER is the list order: connect | cluster
-     * map, cluster view, cluster display, turn-by-turn | speed limit, ETA,
-     * map zoom | vehicle data, app channel, motion | version. */
-    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,ROWS=12;
-    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,VERSION};
+     * 10 Connect Wireless CarPlay, 11 Version, 12 Wireless start wait. ORDER is the list
+     * order: connect | cluster map, cluster view, cluster display, turn-by-turn |
+     * speed limit, ETA, map zoom | vehicle data, app channel, motion, start wait | version. */
+    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,WAIT=12,ROWS=13;
+    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,WAIT,VERSION};
     static final String INSTALL_RECORD="/mnt/persist/pcm4-carplay/installed";
     /** The install record's version and package, or null when absent or unreadable. */
     static String[] installed(String path) {
@@ -253,6 +259,8 @@ public final class Pcm4acPage {
             {"Saved - reconnect CarPlay to apply","Gespeichert. CarPlay neu verbinden.","Enregistré. Reconnectez CarPlay.","Salvato. Ricollega CarPlay.","Guardado. Reconecta CarPlay.","已保存，请重新连接 CarPlay","已儲存，請重新連接 CarPlay","保存済み。CarPlay を再接続"},
             {"Cluster map and options","Kombi-Karte und Optionen","Carte au combiné et options","Mappa nel quadro e opzioni","Mapa del cuadro y opciones","仪表盘地图和选项","儀錶板地圖和選項","メーター地図とオプション"},
             {"Version","Version","Version","Versione","Versión","版本","版本","バージョン"},
+            {"Wireless start wait","WLAN-Startwartezeit","Attente démarrage sans fil","Attesa avvio wireless","Espera de inicio inalámbrico","无线启动等待","無線啟動等待","ワイヤレス開始待ち"},
+            {"%s s · tap to change","%s s · tippen zum Ändern","%s s · toucher pour changer","%s s · tocca per cambiare","%s s · toca para cambiar","%s 秒 · 点按更改","%s 秒 · 點按更改","%s 秒 · タップで変更"},
             {"Wired","Kabelgebunden","Filaire","Cablato","Con cable","有线","有線","有線"},
             {"Wireless","Kabellos","Sans fil","Wireless","Inalámbrico","无线","無線","ワイヤレス"},
             {"Connect Wireless CarPlay","Wireless CarPlay verbinden","Connecter CarPlay sans fil","Collega CarPlay wireless","Conectar CarPlay inalámbrico","连接无线 CarPlay","連接無線 CarPlay","ワイヤレス CarPlay を接続"},
@@ -299,8 +307,14 @@ public final class Pcm4acPage {
                 case FLAG_ROW+3: return t("Map zoom");
                 case FLAG_ROW+4: return t("Turn guidance");
                 case VERSION: return t("Version");
+                case WAIT: return t("Wireless start wait");
                 default: return t("Connect Wireless CarPlay");
             }
+        }
+        /** The start wait subtitle: "15 s · tap to change". */
+        String waitName(int seconds) {
+            String text=t("%s s · tap to change");int at=text.indexOf("%s");
+            return at<0?seconds+" "+text:text.substring(0,at)+seconds+text.substring(at+2);
         }
         /** The Version subtitle: "v0.7.7 · Wired" or "v0.7.7 · Wireless"; Unavailable without a record. */
         String version(String[] record) {
@@ -543,6 +557,10 @@ public final class Pcm4acPage {
             rows[PAIR].setEnabled(pv[0]!=Pcm4acPairWindow.BUSY && pv[0]!=Pcm4acPairWindow.UNAVAILABLE);
             // 0.7.7: the installed package, read once per page open (show()).
             rows[VERSION].describe(labels.version(record));
+            // 0.7.9: the wireless start wait; the wired package has no wireless start.
+            boolean wired=record!=null && "alt-screen".equals(record[1]);
+            rows[WAIT].describe(wired?labels.t("Wireless CarPlay not installed"):labels.waitName(flags.currentWait(System.currentTimeMillis())));
+            rows[WAIT].setEnabled(!wired);
             // Unknown profile: only the first item stays live, to load the settings.
             rows[CLUSTER].setEnabled(!busy);
             for(int i=MODE;i<=ETA;i++)rows[i].setEnabled(known && !busy);
@@ -665,6 +683,13 @@ public final class Pcm4acPage {
         void refocus(){requestDDSFocus(this,getDDSFocusPriority());}
         void selected(int id) {
             if(id==VERSION)return;
+            if(id==WAIT) {
+                long now=System.currentTimeMillis();
+                int next=Flags.nextWait(flags.currentWait(now));
+                flagFailed=!flags.requestWait(next,now);refresh();
+                health((flagFailed?"NOT QUEUED ":"QUEUED ")+"wait="+next);
+                return;
+            }
             if(id==PAIR) {
                 Pcm4acPairWindow.toggle();refresh();
                 health("PAIR "+pairView()[0]);
@@ -1064,6 +1089,53 @@ public final class Pcm4acPage {
         static String statePath="/tmp/pcm4-flags-state",requestPath="/tmp/pcm4-flags-request";
         private final boolean[] pending=new boolean[KEYS.length],requested=new boolean[KEYS.length];
         private final long[] requestedAt=new long[KEYS.length];
+        /* 0.7.9: wait=5|10|15 (seconds), pending like a switch. */
+        static final int[] WAITS={15,10,5};
+        private int waitPending=15;private boolean waitRequested;private long waitAt;
+
+        /** The last wait=5|10|15 line; 15 without one. */
+        static int parseWait(String text) {
+            int wait=15;
+            if(text==null)return wait;
+            int start=0;
+            while(start<text.length()) {
+                int end=text.indexOf('\n',start);if(end<0)end=text.length();
+                String line=text.substring(start,end).trim();start=end+1;
+                if(!line.startsWith("wait="))continue;
+                String v=line.substring(5).trim();
+                for(int i=0;i<WAITS.length;i++)if(String.valueOf(WAITS[i]).equals(v))wait=WAITS[i];
+            }
+            return wait;
+        }
+        /** 15 -> 10 -> 5 -> 15. */
+        static int nextWait(int wait) {
+            for(int i=0;i<WAITS.length;i++)if(WAITS[i]==wait)return WAITS[(i+1)%WAITS.length];
+            return WAITS[0];
+        }
+        /** The wait the row shows now. */
+        synchronized int currentWait(long now) {
+            int wait=parseWait(readState());
+            if(!waitRequested)return wait;
+            boolean waiting=new File(requestPath).exists();
+            if(wait==waitPending && !waiting)waitRequested=false;
+            else if(waiting || (now>=waitAt && now-waitAt<PENDING_MS))return waitPending;
+            else waitRequested=false;
+            return wait;
+        }
+        /** Queues wait=seconds with any switch still pending. */
+        synchronized boolean requestWait(int seconds,long now) {
+            boolean was=waitRequested;int old=waitPending;long oldAt=waitAt;
+            waitPending=seconds;waitRequested=true;waitAt=now;
+            if(writeRequest())return true;
+            waitRequested=was;waitPending=old;waitAt=oldAt;return false;
+        }
+        private boolean writeRequest() {
+            StringBuffer b=new StringBuffer();
+            for(int k=0;k<KEYS.length;k++)if(requested[k])b.append(KEYS[k]).append('=').append(pending[k]?'1':'0').append('\n');
+            if(waitRequested)b.append("wait=").append(waitPending).append('\n');
+            try {replace(requestPath,b.toString());return true;}
+            catch(IOException failed){return false;}
+        }
 
         /** key=0|1 lines; anything else is ignored; a missing key keeps its default. */
         static boolean[] parse(String text) {
@@ -1100,10 +1172,8 @@ public final class Pcm4acPage {
         /** Queues key i = on (with any other key still pending). False if the request could not be written. */
         synchronized boolean request(int i,boolean on,long now) {
             pending[i]=on;requested[i]=true;requestedAt[i]=now;
-            StringBuffer b=new StringBuffer();
-            for(int k=0;k<KEYS.length;k++)if(requested[k])b.append(KEYS[k]).append('=').append(pending[k]?'1':'0').append('\n');
-            try {replace(requestPath,b.toString());return true;}
-            catch(IOException failed){requested[i]=false;return false;}
+            if(writeRequest())return true;
+            requested[i]=false;return false;
         }
         /** Write .new, then rename; File.renameTo has failed on the unit (A18), so fall back to one in-place write. */
         static void replace(String path,String value) throws IOException {
