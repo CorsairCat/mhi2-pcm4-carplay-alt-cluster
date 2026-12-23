@@ -203,7 +203,7 @@ def main():
         shutil.rmtree(mixed)
         # P1502 shares libairplay and the iAP2 files with US: one P1502 file
         # on a US unit (or the reverse) must match neither profile.
-        p1502 = "cn-p1502-mu1502"
+        p1502 = "mu1502"
         if p1502 in UNIVERSAL:
             for base, donor in ((us, p1502), (p1502, us)):
                 for path in ("/mnt/app/eso/bin/apps/btstack", "/mnt/app/eso/bin/apps/smartphone_integrator",
@@ -216,7 +216,7 @@ def main():
         # ER shares mm-ipod, the iAP2 driver and client and lsd.sh with US:
         # any one of its own firmware files on a US unit (or the reverse)
         # must match neither profile.
-        er = "er-k5126-mu1394"
+        er = "mu1394"
         if er in UNIVERSAL:
             for base, donor in ((us, er), (er, us)):
                 for path in ("/mnt/app/eso/lib/libairplay.so", "/mnt/app/armle/lib/libnvss_video.so",
@@ -228,6 +228,20 @@ def main():
                     target.write_bytes(units[donor].path(path).read_bytes())
                     expect_refusal(sd, mixed, f"{base} unit with {donor} {path}", path)
                     shutil.rmtree(mixed)
+        # 0.7.5: mu0816 is the MU0815 code relinked and mu1101 the MU1394 code
+        # relinked. Each shares libairplay, NvSS, NvMedia, mm-ipod, the iAP2
+        # files, lsd.sh and the PF profiles with its parent: any one of its own
+        # files on a parent unit (or the reverse) must match neither profile.
+        for child, parent in (("mu0816", cn), ("mu1101", er)):
+            if child in UNIVERSAL and parent in UNIVERSAL:
+                for base, donor in ((parent, child), (child, parent)):
+                    for path in ("/mnt/app/eso/bin/apps/btstack", "/mnt/app/eso/bin/apps/smartphone_integrator",
+                                 "/mnt/app/eso/bin/apps/dio_manager", "/eso/lib/libutil.so", "/ifs/lsd.jxe"):
+                        shutil.copytree(units[base].root, mixed)
+                        target = mixed / path.lstrip("/")
+                        target.write_bytes(units[donor].path(path).read_bytes())
+                        expect_refusal(sd, mixed, f"{base} unit with {donor} {path}", path)
+                        shutil.rmtree(mixed)
         twin = sd / SELECT / "profiles" / f"{cn}-twin"
         shutil.copytree(sd / SELECT / "profiles" / cn, twin)
         (twin / "profile.conf").write_text("label=twin\n")

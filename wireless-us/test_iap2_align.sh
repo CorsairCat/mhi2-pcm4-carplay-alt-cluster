@@ -273,7 +273,7 @@ rgd_case() {
     cat > "$t/r/mnt/app/root/pcm4-wireless/pcm4-mm-ipod" <<'EOF'
 #!/bin/sh
 case "$1" in
---pcm4-check) grep -qx known "$2" && echo us-mu1476 ;;
+--pcm4-check) grep -qx known "$2" && echo mu1476 ;;
 --pcm4-same) cmp -s "$2" "$3" ;;
 *) exit 127 ;;
 esac
@@ -287,7 +287,7 @@ rgd_case
 run 2
 cmp -s "$mmi" "$t/r/mnt/app/root/pcm4-wireless/pcm4-mm-ipod" || fail "launcher not linked over mm-ipod"
 grep -qx known "$rdir/mm-ipod.stock" && [ -f "$rdir/rgd.on" ] || fail "stock copy / rgd.on"
-grep -q 'mm-ipod launcher active (us-mu1476, switch on' "$t/out.log" || fail "launcher log"
+grep -q 'mm-ipod launcher active (mu1476, switch on' "$t/out.log" || fail "launcher log"
 # rejection with the component: the overlay stays, the marker is kept, align not blamed
 echo "msg IdentificationRejected" >> "$t/r/dev/shmem/iap2.log"
 echo "rejected=1 component=0x0010" > "$rdir/rgd.rejected"

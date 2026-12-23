@@ -16,10 +16,18 @@ profile, so the region gates can run on it.
 
 Four regions exist:
 
-- `cn-k0816-mu0815` is the reference region.
-- `us-mu1476` (US K5186_1) is the first port.
-- `cn-p1502-mu1502` (CN P1502) runs the US stack (r6e).
-- `er-k5126-mu1394` (ER K5126_1, label EU) is the US stack relinked (r6f).
+- `mu0815` (CN K0816) is the reference region.
+- `mu1476` (US K5186_1) is the first port.
+- `mu1502` (CN P1502) runs the US stack (r6e).
+- `mu1394` (ER K5126_1, label EU) is the US stack relinked (r6f).
+
+From 0.7.5 a profile id is the MU only. Until 0.7.4 these four were
+`cn-k0816-mu0815`, `us-mu1476`, `cn-p1502-mu1502` and `er-k5126-mu1394`; older
+cards, release folders and install records keep those names. The id names the
+conf file, the card and the universal card's profile folder, and is written to
+the install record and region.conf; nothing on a unit compares it, so a unit
+installed under an old id upgrades, restores and is recognised as before. The
+train and the market stay in each conf as data (`train=`, `label=`).
 
 Only CN K0816 has run on a car.
 
@@ -104,7 +112,7 @@ A CN fix whose US counterpart could not be pinned offline is switched OFF for th
 | A20 second finger from dio_manager | ON | US `sendTouchScreenHIDReport` at 0x15a0c0 matches CN 0x15aee8 (140 words, no masked differences). US call site: add 0x15a264, bl 0x15a268 → PLT 0x113488, return 0x15a26c; element-0 loads at 0x15a2c0/c4/d8/e0. US `HIDSingleTouchScreenFillReport` at 0x60b5c is the same 8 instructions as CN. The hook checks all eight words before using the site. |
 | A20r5 live Wi-Fi stop on RFCOMM handover | ON | Daemon. |
 | A20r6 stale device-gone, PCM delete forgets the phone | ON | Daemon and HMI. |
-| 0.6.15 wireless CarPlay audio boot hand-back | OFF | MU0815 only (`boot_audio_handback=on`, CN HMI add-on). US/P1502/ER keep the 0.6.14 HMI jars unchanged. |
+| 0.6.15 wireless CarPlay audio boot hand-back | ON from 0.7.5 | `boot_audio_handback=on`, add-on `3e889cab` (`PatchBootAudio` on the MU1476 classes; `TMDeviceControl` pin `1138e420`). `LastmodeHandler` (`b68f9737`), `StartupState` (`7b74b11c`), `AudioManager`, `TerminalModeBapCombi$AudioStateListener` and the `TerminalMode` / `TerminalModeAudio` entries of `hmi_startup.json` (lastmode 43, lastmode_audio 48, audio depends on the TerminalMode component) are the same in the MU0815, MU0816, MU1101, MU1394, MU1476 and MU1502 HMIs. Off until 0.7.4. |
 | 0.6.16 pairing window | ON | Every profile. US/P1502/ER share the US jars: the two newly hooked stock classes (`SDSHMIListener` cd8d70f1, `BTDSIController` ce301d62) and every other stock class the US jars replace are byte-identical in the US, P1502 and ER stock jars (checked 2026-12-20). The daemon gate is region-neutral. |
 | Native PF order | ON | The US and CN startup network/PF sections are identical; they differ only in REGION/supplier, icu, displaymanager and mnand. |
 | Pairing retry | ON | Applies to any PCM4 (no Java settings server). |
@@ -441,7 +449,7 @@ All other files, including the wired area, REGISTRY, BUILD_RECORD, both add-ons,
 Train `MHI2_CN_POG11_P1502`, framework 5.51.6.SR5, image
 `DEV_MMX2_PAG_CN_G11_056PROD` (firmware export 2026-12-17). A later CN
 firmware that runs the US MU1476 CarPlay stack, so the profile is the US one
-with this firmware's own files (`regions/cn-p1502-mu1502.conf`, label CN).
+with this firmware's own files (`regions/mu1502.conf`, label CN).
 
 | File | P1502 vs MU1476 | Port |
 | --- | --- | --- |
@@ -467,7 +475,7 @@ Not yet run on a P1502 car.
 
 Train `MHI2_ER_POG11_K5126_1`, framework 5.51.6 SR1 (2018-07-09), the same
 firmware the EU wired v0.4.x cards target. Source: the MU1394 AIO image
-(app50 and mifs50; app70 and mifs70 equal). `regions/er-k5126-mu1394.conf`,
+(app50 and mifs50; app70 and mifs70 equal). `regions/mu1394.conf`,
 menu label EU. ER is the MU1476 CarPlay code relinked at other addresses, so
 every US recipe applies, but most binaries have their own hashes.
 
@@ -490,7 +498,7 @@ renderer and library, refuses unless every input hash holds, and puts every
 EU v0.4.x build (dio_manager, renderer, library, add-on jars) in the known
 variant registry, so a car on any shipped EU wired card is recognised.
 
-The settings page that the wireless add-on draws has English and Chinese
+The settings page that the wireless add-on draws has English, Chinese and (0.7.5) Japanese
 text only. The EU wired v0.4.1+ page also has German, French, Italian and
 Spanish, so an EU car shows that page in English.
 
@@ -498,6 +506,53 @@ On the universal card, `test_universal_card.py` puts each ER-only file
 (libairplay, NvSS, NvMedia, btstack, SI, dio_manager, libutil, lsd.jxe,
 pf.conf) on a US unit (and the reverse) and requires a refusal.
 Not yet run on an ER car.
+
+## MU0816 (0.7.5)
+
+Profile `mu0816` (`regions/mu0816.conf`). Seen on train `MHI2_JP_POG11_P0816`
+(rel/CLU8_ASIA CL 10608687, framework 5.49.12 SR3, HMI
+`HMI_PAG_MIB2_H_JP_G11_C8_170801`), export from a JP-market car. Profiles are
+named by MU only; the train and market are data. MU0816 is the MU0815 code
+relinked, so the MU0815 recipe applies:
+
+| File | MU0816 vs MU0815 | Port |
+| --- | --- | --- |
+| libairplay, NvSS, NvMedia, mm-ipod, ipod-drvr-iap2, libiap2client, lsd.sh, PF profiles | identical | MU0815 values; `airplay210.profile` `b605f3e3`; wired runtime `eb1f1e6a` |
+| smartphone_integrator `15e1fc29` | MU0815 + 8 (same object layout and stopped-byte test) | SI patcher MU0816 mode (`6a121a72`, cave 0x1c7000, controller 0x1c6778, kick 0x17f968); `libsi_adapter.so` MU0816 header (counts as MU0815: state-18 release on) |
+| dio_manager `10c4396e` | relink (CDIOManager vtable 0x1a49e0; manager, SI and location code at the MU0815 addresses, now-playing moved +0x126c) | `dio_symbols.h` MU0816 arrays and now-playing row; second-finger site equals MU0815 0x15b094; wired `a044eb2e` (`tools/prepare_pcm4_loader.py`) |
+| btstack `6ef393f1` | MU0815 + 5 build-string runs | graft `0c1456cf` with the unmodified MU1476 patcher; firmware diff runs carried unchanged, 1.4 MB from any graft edit |
+| libutil `4a994a9d` | MU0815 + 4 ELF header bytes | identity row only |
+| lsd.jxe `eb730ac8` | all 745 classes the MU0815 add-ons touch identical | MU0815 jars; the wired `complete.sh` checks this jxe |
+| iap2.cfg `6bdcfff3` | model line only | overlaid at run time |
+
+Base card: `wireless-us/history/derive_relinked_base.py mu0816` (MU0815 base
+`f6e0b77a` in, `72e68a81` out). The settings page text is English, Chinese and Japanese
+(0.7.5: a `ja` column, chosen for PCM language ja). Not yet run on an MU0816 car.
+
+## MU1101 (0.7.5)
+
+Profile `mu1101` (`regions/mu1101.conf`). Seen on train `MHI2_CN_POG11_P1101`
+(dev/main CL 43378449, framework 5.51.6 SR1, HMI
+`HMI_PAG_MIB2_H_CN_G11_C10_183800`), export from a CN-market car. MU1101 is the
+MU1394 code relinked, so the MU1394 recipe applies:
+
+| File | MU1101 vs MU1394 | Port |
+| --- | --- | --- |
+| libairplay, NvSS, NvMedia, PF profiles, mm-ipod, ipod-drvr-iap2, libiap2client, lsd.sh | identical | MU1394 values; `airplay210.profile` `a0520230`; EU wired runtime `1d347b17` |
+| smartphone_integrator `b33dd55b` | MU1394 + 8 | SI patcher MU1101 mode (`35876410`, cave 0x1c9000, controller 0x1c7c40, kick 0x1808e8); `libsi_adapter.so` MU1101 header (PCM4, no state-18 release) |
+| dio_manager `17bde898` | same CDIOManager vtable as MU1394; only the now-playing code moved | `dio_symbols.h` MU1101 now-playing row (tried when the MU1394 row fails); wired `c0e5d47a` |
+| btstack `5fd2c581` | MU1394 + build strings + two trace line-number immediates (0x19d20/0x19d28, 20 KB from the graft edits) | graft `115ca1b9` |
+| libutil `41d40e1c`, lsd.jxe `c5171690` | differ; all classes the MU1476 add-ons touch identical to MU1394 | identity rows; US jars |
+| iap2.cfg `6ab1b4af` | own values | overlaid at run time |
+
+Base card: `derive_relinked_base.py mu1101` (MU1394 base `8aae3987` in,
+`87c304b9` out). As on MU1394, `pinch.c` has no MU1394/MU1101 second-finger
+site, so the hook reports one finger there although the conf says on
+(unchanged from 0.7.4 on MU1394). Not yet run on an MU1101 car.
+
+`test_universal_card.py` puts each of the five files that tell a child from its
+parent (btstack, SI, dio_manager, libutil, lsd.jxe) on the parent unit (and the
+reverse) and requires a refusal, for mu0816/MU0815 and mu1101/MU1394.
 
 ## Versions
 
@@ -526,6 +581,7 @@ and writes it to `pcm4-wireless/region.conf` (so it is in every evidence
 
 | Version | Former name | Contents |
 | --- | --- | --- |
+| 0.7.5 | — | Two more firmware profiles: `mu0816` (MU0815 relinked; seen on a JP-market car) and `mu1101` (MU1394 relinked; seen on a CN-market car), each with its own SI image, btstack graft, stock and wired dio_manager and identity; hook (`4a97e490`) and SI adapter (`0dd0daf9`) rebuilt with their rows (the four earlier profiles resolve as before). Install records the mm-ipod size of the RAM stock copy while the per-boot launcher link is in place, so the first boot after Install skips the firmware hash (`ident_sizes`; `ident_profile` no longer overwrites the caller's `ident_now`). New profiles are named by MU only. Boot audio hand-back (0.6.15) on every profile: `boot_audio_handback=on` and the `pcm4ac-boot-audio-handback` marker in us-mu1476, cn-p1502-mu1502, er-k5126-mu1394 and mu1101; MU1476-family add-on `3e889cab` (the 0.7.0 jar `e8356aca` stays a known upgrade). Marker and flush rules as on MU0815. Settings page in Japanese (`Pcm4acPage$Text` column `ja`, PCM language ja; MU0815-family add-on `461ed2fe`, 0.7.0 jar `05138ed9` a known upgrade; the MU0816 unit carries `UniversNextForPorsche*-J.ttf`). Profile ids are the MU only: `mu0815`, `mu1476`, `mu1502`, `mu1394` (were `cn-k0816-mu0815`, `us-mu1476`, `cn-p1502-mu1502`, `er-k5126-mu1394`); card names follow; `pcm4-mm-ipod` `49f6c417` and `libpcm4-iap2-rgd.so` `1e24a67d` are the r5 sources rebuilt with the new names in their log lines. Log card: `startup-log.txt` (system log channel BENCH_Startup, taken when the request is seen, every 20 s to 120 s and at each snapshot, merged without duplicates, first 1500 lines) and, when `/tmp/startupFinishedFlag` is absent at 120 s, `hmi-threads-120s.txt` (`pidin -p j9`; no signal is sent to the HMI). Host tested only. |
 | 0.6.2 | — | CarPlay settings page only (stage7 add-on; native binaries, stage6 and the GEM unchanged from 0.6.1). While the page is open the car picture is the stock System settings cockpit for the car type (`SettingsScreenFactory$103` bitmaps, CN 16 / ER 17 / US 21 / P1502 22 types) with a dark fade under the list from stock bitmaps 600150 and 1578; the right cluster dial shows our own preview of the current Cluster view (map, instructions or both; PNGs drawn by `wireless-us/hmi/mk_dial_art.py`, embedded in the add-on as `Stage7PageArt`, written to `/tmp` and loaded by file URI), hidden when Cluster CarPlay display is off or the settings are unknown. Any missing bitmap file, unknown car type or unwritable preview falls back to the stock car picture (0.6.1 look); `/tmp/pcm4-stage7-health` says `cockpit N types` or why it is off. The Cluster view item shows only the mode ("Tap to change" removed). New stage7 add-ons: US `ac13a861…`, CN `acc900b9…`; the 0.6.0/0.6.1 ones (`bc469025…`, `c3d71700…`) stay known upgrades, so GEM "Install or upgrade CarPlay" upgrades 0.6.1 with one press and one restart. Not yet car-tested. |
 | 0.6.4 | — | Wireless voice rate. Stock libairplay offers duplex voice input 0x10 (16 kHz mono) on CN, US, ER and P1502; the wireless advertisement replaced any input with Opus 16/24/48 kHz and the hook opens the stock microphone/phone path at the negotiated Opus rate, so a 24 or 48 kHz choice ran the 16 kHz voice path at the wrong rate (CN report: recorded voice on a call sounded strange; Log-0.6.2 showed the call on stream 100, 122–175 s, Bluetooth profiles already dropped). `advertisement.c` now offers only the Opus rate matching the stock input (`voice_rates.h`, host test), logs `voice input: Opus limited to the stock voice rate`; output masks unchanged. Hook `ec000135…` (stamp 2026-12-18_v064, `wireless-us/v064-hook-voice-rates.patch`). Note: the ER second-finger site (`er-r6f-hook-pinch.patch`) is in no shipped hook: it was edited into the tree after `f518b4ee` was built (verified by rebuilding f518b4ee byte for byte from the r6 pinch.c). HMI add-ons as 0.6.3. Not yet car-tested. |
 | 0.6.5 | — | Boot-time SD check for the CN black-screen reports. `pcm4-bootcard.sh` (installed, in payload) is started once per boot by `boot.sh` as its own detached, low-priority process (`nice -n 10` when present; RAM marker `/ramdisk/var/run/pcm4-bootcard`, state in `result.txt`/`pid` there, shown by Collect `bootcard.txt` and recover.sh). Nothing in the boot path waits for it; components start as in 0.6.4. It polls SD1/SD2 for up to 20 s: `pcm4-log.txt` → snapshots at 60/180/300 s to `pcm4-tests/bootlogs/boot-NNNN/` (card counter, 2 MB cap, keep 20, sync, privacy filters, SD-only remount; each snapshot also has `callbacks-hook.txt` = SMI/BT callback and hook logs with IDs/names/routes filtered, `pcm4-db-settings-a/-b`, add-on jar sha256 vs this version, and `display-NNNs.txt` = `dmdt gc`/`gs` (read-only queries, only the disassembled CN dmdt `b6aafec2…`, 5 s bound) plus filtered slog StartupState/Lastmode/DisplayManager lines; persisted lastmode/activeDevicePreference need a stock persistence client and are not captured); `pcm4-restore.txt` → rename to `-done` first (read-only card: skipped), wait 60 s, then GEM Restore stock (`carplay.sh restore`) from a verified RAM copy of the installed `restore-kit/` (card code never runs), log `pcm4-tests/logs/restore-at-boot-NNNN.txt`, stock at the next restart. No flash writes except the restore. Card inserted after boot: ignored until the next boot. Hook as 0.6.4. CAR settings page fix: 0.6.2–0.6.4 (`c48b5021…`/`a1b75cd3…`) threw NullPointerException in `MultiLine.splitText` because `Stage7Page.Panel.<init>` set row descriptions before the stock screen connected the widgets (terminal null), so the entry was rolled back (emulator-proven); `Row.describe` now keeps the text pending until `getTerminalImpl()!=null` (applied from `refresh`/`show`), and ERROR health lines carry the top stack frame. Stage7 add-ons CN `8bfebd29…`, US `05df2ba0…` (`build-region-hmi.sh`, home `pcm4-v065`; stage6 unchanged `ff0a43b0…`/`7a734036…`); the 0.6.3/0.6.4 ones are known upgrades. Host tests `wireless-us/test_bootcard.py`, `Stage7FlagsTest` (stub MultiLine throws like the OEM one before connect). Not yet car-tested. |
@@ -560,10 +616,10 @@ From 0.7.0 the marker files, scripts and the feature note are `pcm4ac-*`
 
 ## US car test plan
 
-0. Universal card: "Check firmware profile (CN or US)" must print `Region: US MHI2_US_POG11_K5186_1 MU1476 (us-mu1476)`. If it says REFUSED, send `pcm4-select/detected.txt` (paths and sha256 only).
+0. Universal card: "Check firmware profile (CN or US)" must print `Region: US MHI2_US_POG11_K5186_1 MU1476 (mu1476)`. If it says REFUSED, send `pcm4-select/detected.txt` (paths and sha256 only).
 1. Run Install Wired CarPlay + Alt Screen, restart, run Install Wireless CarPlay, restart. Then check:
    - wireless connect;
-   - `region.txt` in evidence says `us-mu1476` and the detected region;
+   - `region.txt` in evidence says `mu1476` and the detected region;
    - `runtime.log` has "Identity: all firmware files match" and the seconds it took; the boot is not visibly slower.
 2. AAC media plays through nvmedia: the runtime log says "nvmedia AAC-LC ready".
 3. Disconnect and reconnect several times. SI cleanup must reach state 18 and recover without the release. Watch for a wedge (no event 19).

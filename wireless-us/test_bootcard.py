@@ -156,6 +156,23 @@ def main(card, firmware, stock, work, upgrade_from=None):
     dmdt.write_text('#!/bin/sh\necho "dmdt $1 IPL=$IPL_CONFIG_DIR"\n[ "$1" != gs ] || sleep 30\n')
     dmdt.chmod(0o755)
     env = dict(env, PCM4_BOOTCARD_DMDT_SHA256=hashlib.sha256(dmdt.read_bytes()).hexdigest())
+    # 0.7.5: stand-ins for the unit's sloginfo (prints the "ring" file) and pidin.
+    fakebin, ring = work / "fakebin", work / "ring.txt"
+    fakebin.mkdir()
+    (fakebin / "sloginfo").write_text(f'#!/bin/sh\ncat "{ring}" 2>/dev/null\n')
+    (fakebin / "pidin").write_text('#!/bin/sh\necho "pidin $*"\necho "  4102   7 ifs/jre/bin/j9  12 r CONDVAR    (0x7a8f10)"\n')
+    for tool in fakebin.iterdir():
+        tool.chmod(0o755)
+    env = dict(env, PATH=f"{fakebin}:{env.get('PATH') or os.environ['PATH']}")
+    early = ("Jan 01 00:00:01.552    5 10000     0 00:00:01.551 DisplayManager BENCH_Startup 2 -1 entering main\n"
+             "Jan 01 00:00:04.792    5 10107   1001 00:00:04.792 MMX BENCH_Startup: LastmodeHandler#initLastmode(0, 7)\n"
+             f"Jan 01 00:00:05.000    5 10107   1001 MMX BENCH_Startup: BTAPP device {MAC} name=Alice iPhone\n"
+             f"Jan 01 00:00:05.100    5 10107   1001 MMX BENCH_Startup: BTAPP peer {MAC} seen\n"
+             "Jan 01 00:00:05.200    5 10000     0 unrelated line\n")
+    late = ("Jan 01 00:00:04.792    5 10107   1001 00:00:04.792 MMX BENCH_Startup: LastmodeHandler#initLastmode(0, 7)\n"
+            "Jan 01 00:00:40.000    5 10107   1001 00:00:40.000 MMX BENCH_Startup: StartupManager#updateDomainState(Media, 0x17664)\n"
+            "Jan 01 00:01:10.000    5 10107   1001 00:01:10.000 MMX BENCH_Startup: StartupFinished#run() - HMI STARTUP FINISHED\n")
+    ring.write_text(early)
     flash = tree(unit)
 
     def boot(hook_body="", mount=None, expect_exit=0):
@@ -221,7 +238,8 @@ def main(card, firmware, stock, work, upgrade_from=None):
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
     assert names == ["callbacks-hook.txt", "display-060s.txt", "display-180s.txt", "display-300s.txt", "hmi-log.txt",
-                     "runtime.txt", "snap-060s.txt", "snap-180s.txt", "snap-300s.txt"], names
+                     "hmi-threads-120s.txt", "runtime.txt", "snap-060s.txt", "snap-180s.txt", "snap-300s.txt",
+                     "startup-log.txt"], names
     calls = (folder / "callbacks-hook.txt").read_text()
     assert "auto-deactivate skipped" in calls and "stale device-gone dropped id <id>" in calls, calls
     assert "Alice" not in calls and "460001234567890" not in calls and "Main Street" not in calls, calls
@@ -244,6 +262,40 @@ def main(card, firmware, stock, work, upgrade_from=None):
     env = dict(env, PCM4_BOOTCARD_DMDT_SHA256=hashlib.sha256(dmdt.read_bytes()).hexdigest())
     flash = tree(unit)
     checks.append("log card: 3 snapshots, privacy, callbacks/hook, dmdt gc/gs bounded")
+
+    # 4b. 0.7.5 start-up trace. The ring loses its early lines at 30 s and has
+    # later ones: startup-log.txt keeps every line once, in order, without
+    # identifiers; lines of other channels are not copied. The HMI start-up
+    # flag is absent, so the thread states are listed once at 120 s.
+    assert "HMI start-up NOT finished at 120s" in out and out.count("listing the HMI thread states") == 1, out
+    threads = (folder / "hmi-threads-120s.txt").read_text()
+    assert "thread states at 120s" in threads and "pidin -p j9" in threads and "CONDVAR" in threads, threads
+    card("pcm4-log.txt")
+    ring.write_text(early)
+    out = boot(f'[ "$t" != 30 ] || cat > "{ring}" <<"RING"\n{late}RING\n'
+               f'[ "$t" != 100 ] || : > "{unit}/tmp/startupFinishedFlag"\n')
+    folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
+    trace = (folder / "startup-log.txt").read_text().splitlines()
+    assert trace[0].startswith("== PCM start-up trace"), trace
+    keys = ["entering main", "initLastmode(0, 7)", "peer <redacted> seen", "updateDomainState(Media", "HMI STARTUP FINISHED"]
+    assert len(trace) == 6 and all(key in line for key, line in zip(keys, trace[1:])), trace
+    text = "".join(p.read_text() for p in folder.iterdir())
+    assert MAC not in text and "Alice" not in text and "unrelated" not in "\n".join(trace), text
+    assert "HMI start-up finished before 120s" in out and "NOT finished" not in out, out
+    assert not (folder / "hmi-threads-120s.txt").exists(), sorted(p.name for p in folder.iterdir())
+    # First 1500 lines only; a card seen at 130 s still gets the trace and the check.
+    (unit / "tmp/startupFinishedFlag").unlink()
+    ring.write_text("".join(f"Jan 01 00:00:{n % 60:02d}.{n:04d}  5 10107 1001 MMX BENCH_Startup: step {n}\n" for n in range(1800)))
+    shutil.rmtree(slot.parent, ignore_errors=True)
+    out = boot(f'[ "$t" -lt 130 ] || {{ mkdir -p "{slot}"; : > "{slot}/pcm4-log.txt"; }}\n')
+    trace = (folder / "startup-log.txt").read_text().splitlines()
+    assert len(trace) == 1501 and trace[1].endswith("step 0") and trace[-1].endswith("step 1499"), len(trace)
+    assert "HMI start-up NOT finished at 131s" in out and (folder / "hmi-threads-120s.txt").is_file(), out
+    ring.write_text(early)
+    card("pcm4-log.txt")
+    boot()
+    assert tree(unit) == flash
+    checks.append("start-up trace: early and late takes merged once, redacted, 1500 lines; thread states only when unfinished")
 
     # 5. 21 more boots: the counter goes on, only the last 20 folders stay.
     for _ in range(21):

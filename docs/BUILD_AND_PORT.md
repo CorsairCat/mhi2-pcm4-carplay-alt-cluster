@@ -258,7 +258,7 @@ python3 wireless-us/package_saved.py --profile "$profile" --install-only \
 python3 wireless-us/gem_gate.py "$output_zip"
 ```
 
-Use `cn-k0816-mu0815` or `us-mu1476` for `profile`. Follow the
+Use `cn-k0816-mu0815` or `us-mu1476` for `profile` (the ids of this older packager; the wireless region packager uses `mu0815` and `mu1476` from 0.7.5). Follow the
 [CN trial notes](CN_MU0815_RUNTIME_TRIAL.md) or
 [US trial notes](US_MU1476_RUNTIME_TRIAL.md) for the SD1 workflow. Omit
 `--install-only` to stage the saved firewall during **Test Wireless CarPlay**.

@@ -23,7 +23,7 @@ unset LD_PRELOAD 2>/dev/null || :
 label=CN
 train=MHI2_CN_POG11_K0816
 if [ -r "$root/region.conf" ]; then
-    v=$(sed -n 's/^label=\([A-Z][A-Z]*\)$/\1/p' "$root/region.conf" | sed -n 1p)
+    v=$(sed -n 's/^label=\([A-Z][A-Z0-9]*\)$/\1/p' "$root/region.conf" | sed -n 1p)
     [ -z "$v" ] || label=$v
     v=$(sed -n 's/^train=\([A-Za-z0-9_]*\)$/\1/p' "$root/region.conf" | sed -n 1p)
     [ -z "$v" ] || train=$v

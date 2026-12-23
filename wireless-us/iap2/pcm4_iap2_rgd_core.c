@@ -6,14 +6,14 @@
 
 static const rgd_profile_t profiles[] = {
     {
-        "cn-k0816-mu0815",
+        "mu0815",   /* until 0.7.4: "cn-k0816-mu0815" (log text only) */
         "7149a3e75b1b19e89021841759f420a6eced456b6c697a3dd1f0e436abea0b8c",
         "de99a7f4dd941589c6d5173b7601856275c4ea615229058ec84b8e3efa748d27",
         0x000a9af0u, 0x000ace80u, 0x000a98e0u, 0x000a98fcu, 0x00027e7cu,
         0x0002518cu, 0x000ae30cu, 0x000251bcu, 0x000ae36cu,
     },
     {
-        "us-mu1476",
+        "mu1476",   /* until 0.7.4: "us-mu1476" */
         "7b9a1a6beef7bc893bb5a824486f4ad5fc34912a0b894a6d24d171ab324a8cb7",
         "d5af4a342705bd7ac3498a080e24faf5702c6fc2960895f58aa2800268126464",
         0x000a9c40u, 0x000acfd0u, 0x000a9a34u, 0x000a9a50u, 0x00027fd0u,

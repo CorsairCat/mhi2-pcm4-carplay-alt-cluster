@@ -153,7 +153,7 @@ static void test_image(const char *dir, const char *region)
     p = rgd_profile_by_driver(sha);
     CHECK(p != NULL);
     if (!p) return;
-    CHECK(strncmp(p->name, region, 2) == 0);
+    CHECK(strcmp(p->name, strcmp(region, "cn") == 0 ? "mu0815" : "mu1476") == 0);
     {
         char esha[65];
         size_t n;

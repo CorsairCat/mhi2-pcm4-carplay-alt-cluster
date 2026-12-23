@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-US_CFG = HERE.parent / "private/analysis/region-iap2/us-mu1476-iap2.cfg"
+US_CFG = HERE.parent / "private/analysis/region-iap2/mu1476-iap2.cfg"
 UNIT_SERIAL = "MHI2Q-0011223344AA"
 
 STUBS = {

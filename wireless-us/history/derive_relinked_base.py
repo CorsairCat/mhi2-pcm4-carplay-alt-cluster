@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Derive the MU0816 and MU1101 region base cards (0.7.5) from relinked parents.
+
+    derive_relinked_base.py mu0816 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
+    derive_relinked_base.py mu1101 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
+
+MU0816 (seen on train MHI2_JP_POG11_P0816, rel/CLU8_ASIA, 5.49.12 SR3; export
+from a JP-market car) is the MU0815 code relinked: libairplay, NvSS, NvMedia,
+mm-ipod, the iAP2 driver and client, lsd.sh and the four factory PF profiles
+are the MU0815 files, and every HMI class the add-ons patch or link against is
+identical. Its btstack, smartphone_integrator, dio_manager, libutil and
+lsd.jxe differ (relinks and build strings). Parent: the MU0815 base card.
+
+MU1101 (seen on train MHI2_CN_POG11_P1101, dev/main, 5.51.6 SR1; export from
+a CN-market car) is the MU1394 code relinked: libairplay, NvSS, NvMedia, the
+PF profiles, mm-ipod and the iAP2 files equal MU1394, and the HMI classes are
+identical. Its btstack, smartphone_integrator, dio_manager, libutil and
+lsd.jxe differ. Parent: the MU1394 base card.
+
+For each, the parent card gets this firmware's own:
+  - SI image (si_wireless_patcher.py MU0816 / MU1101 mode, SIHX ABI 3 cave);
+  - stock dio_manager and wired dio_manager (tools/prepare_pcm4_loader.py);
+  - every installer, manifest, registry and record line that names the
+    parent's factory btstack and SI, stock and wired dio_manager, SI image or
+    (MU0816) lsd.jxe, and factory.sha256;
+  - the README stub (package_region.py writes the card READMEs).
+The airplay profile, saved-firewall profiles and wired payloads stay the
+parent's (same libairplay, NvSS and PF bytes). btstack is region-built.
+Every input is pinned; no parent value may remain after the swap.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "tools"))
+from card_zip import checked_card  # noqa: E402
+from card_parts import update_payload_manifest  # noqa: E402
+from package import digest  # noqa: E402
+from prepare_pcm4_loader import patch as wired_dio_patch  # noqa: E402
+
+PREFIX = "pcm4-wireless/"
+REGISTRY = "pcm4-tests/stage6/known-variants.manifest"
+RECORD = "pcm4-tests/stage6/BUILD_RECORD.json"
+PAGES = ("pcm4-tests/stage6/full/", "pcm4-tests/stage7/full/")
+
+PROFILES = {
+    "mu0816": {
+        "parent": "f6e0b77a53f0f96cb523038fe02a5b9e2703ba9ddf6023098eb9cff8700718ab",  # MU0815 base
+        "train": "MHI2_JP_POG11_P0816",
+        "mu": "0816",
+        "si_image": "6a121a723512a40295a47ede90a5e426aee5289f8bb3539124d47538712bcfba",
+        "stock_dio": "10c4396eea535befebb3298802a7d039dd8ca75258db7465660eb6bcee1a49db",
+        "wired_dio": "a044eb2eccedbf1a164e786fa0d7ea29b8beb8b2aafb85af90fec0e936ca5e5d",
+        # parent value -> this firmware's value
+        "swaps": {
+            # factory btstack
+            "641629de050e605e0c296e89854373f7bde941949a874e67c877f39608b429e7":
+                "6ef393f1b1b9b3a7e451b75bef54a179a4ad4180728ae7743672e0d00e5ba234",
+            # factory smartphone_integrator
+            "33ec5439cd276fc6bc198d87b7a8f69164089be0d468ccab8f399b12fc597e31":
+                "15e1fc29d85f32710a2bbc8d257437a3d0de2fbc13f827c5f2f72d4414f4986e",
+            # stock dio_manager
+            "c5e2503c7c50bf4da950d6033434306c00d7c51fb213b0360909b63ae14d5d66":
+                "10c4396eea535befebb3298802a7d039dd8ca75258db7465660eb6bcee1a49db",
+            # wired dio_manager
+            "6321ba7bf2ab7a69de79502a13e69655fb81aa2966727b45093c4718995ac1e2":
+                "a044eb2eccedbf1a164e786fa0d7ea29b8beb8b2aafb85af90fec0e936ca5e5d",
+            # wireless SI image
+            "826b3c11b640042e7c6d0265d24a4e1bd98fbc9d7bb2f96d324c57e846fc6260":
+                "6a121a723512a40295a47ede90a5e426aee5289f8bb3539124d47538712bcfba",
+            # /ifs/lsd.jxe (the wired complete.sh checks it)
+            "a6f22e6443d5f4611e1157a02c25d54ae7ddb36c7283eb588b4dcd3bb8fc39e5":
+                "eb730ac8ebb13d3cc46ae9829949b64a8ea77d9c442fd0bad350ba82a0826ba3",
+        },
+    },
+    "mu1101": {
+        "parent": "8aae39874614f66af1913bc50d73d4306e68dafdaf05668b309e4ae73fc5436e",  # MU1394 base
+        "train": "MHI2_CN_POG11_P1101",
+        "mu": "1101",
+        "si_image": "358764108f7e0822aefd8a52edd0e7de73cbe562f138858ff5de87380cb93b10",
+        "stock_dio": "17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5",
+        "wired_dio": "c0e5d47adc3b0d19360b26f8cd95aa707f89247f7f3410d3a8bd823de2853561",
+        "swaps": {
+            "cabbefc919b7bec8b6547c0354d50aee19bf70e954d48936e52ebe58025489fa":
+                "5fd2c581d2dad788812d2758ff4c99fbadc29e31baf3d9e53f35ea3dff8ae64c",
+            "c2dc3966a408729ca06599c1030fd4e6f6468232b5dd0ae7808b048075c1da53":
+                "b33dd55be332652ced99cfb8fec742ed79cff4462b6e59698184448477bc903b",
+            "16ce48ead8d6d9f20fd725dd185348189759183881090fe575af3fc261d23eef":
+                "17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5",
+            "e9c9429b8020205386254b50fc565cf0ad298e6e04441c3e7caee9d59e40057f":
+                "c0e5d47adc3b0d19360b26f8cd95aa707f89247f7f3410d3a8bd823de2853561",
+            "b2666b00430462b5ada6af9269576f0ac516301939c9ffbbbfb4592a39baa177":
+                "358764108f7e0822aefd8a52edd0e7de73cbe562f138858ff5de87380cb93b10",
+        },
+    },
+}
+# Text files of the base cards that may name a swapped value; any other file
+# naming one is an error (binaries, jars and payloads must not).
+TEXTS = (
+    PREFIX + "factory.sha256", REGISTRY, RECORD,
+    "pcm4-tests/stage6/full/install.sh", "pcm4-tests/stage7/full/install.sh",
+    "pcm4-tests/integration/install.sh", "pcm4-tests/stage6/complete.sh",
+    "pcm4-tests/stage6/full/manifest", "pcm4-tests/stage7/full/manifest",
+)
+
+README = """# MU{mu} region base card (derive_relinked_base.py)
+
+Intermediate card for package_region.py, region {region}: the {parent} base
+card with the MU{mu} SI image, dio_manager (stock and wired) and factory
+identities ({train}). Not for a unit as it is; install the v0.7.5 cards.
+"""
+
+
+def derive(region, parent, si_path, dio_path, output):
+    prof = PROFILES[region]
+    if digest(parent.read_bytes()) != prof["parent"]:
+        raise ValueError("Not the pinned parent base card.")
+    files = checked_card(parent)
+    si = si_path.read_bytes()
+    stock = dio_path.read_bytes()
+    if digest(si) != prof["si_image"] or digest(stock) != prof["stock_dio"]:
+        raise ValueError("Not the pinned SI image or stock dio_manager.")
+    wired = wired_dio_patch(stock)
+    if digest(wired) != prof["wired_dio"]:
+        raise ValueError("Wired dio_manager differs from the pinned build.")
+    swaps = prof["swaps"]
+    # Parent digests of every file, to follow them in BUILD_RECORD.json.
+    before = {name: digest(data) for name, (data, _) in files.items()}
+
+    def put(name, data):
+        files[name] = (data, files[name][1])
+
+    if swaps.get(digest(files[PREFIX + "wireless/smartphone_integrator"][0])) != prof["si_image"] or \
+            swaps.get(digest(files[PREFIX + "wireless/dio_manager"][0])) != prof["stock_dio"]:
+        raise ValueError("The parent's SI image or stock dio_manager is not the swapped one.")
+    put(PREFIX + "wireless/smartphone_integrator", si)
+    put(PREFIX + "wireless/dio_manager", stock)
+    for page in PAGES:
+        if swaps.get(digest(files[page + "dio_manager"][0])) != prof["wired_dio"]:
+            raise ValueError(f"{page}dio_manager: not the parent's wired dio_manager.")
+        put(page + "dio_manager", wired)
+
+    for name in TEXTS:
+        data = files[name][0]
+        for old, new in swaps.items():
+            data = data.replace(old.encode(), new.encode())
+        put(name, data)
+    for page in PAGES:
+        sums = page + "SHA256SUMS"
+        names = [row.split("  ", 1)[1] for row in files[sums][0].decode().splitlines()]
+        put(sums, "".join(f"{digest(files[page + n][0])}  {n}\n" for n in names).encode())
+    update_payload_manifest(files)
+    registry = sorted(set(files[REGISTRY][0].decode().splitlines()))
+    put(REGISTRY, ("\n".join(registry) + "\n").encode())
+
+    # BUILD_RECORD.json: values that were a parent file's digest follow that file.
+    record = json.loads(files[RECORD][0])
+    after = {name: digest(data) for name, (data, _) in files.items()}
+    for key, value in list(record.items()):
+        if isinstance(value, str):
+            moved = [n for n, d in before.items() if d == value and n != RECORD]
+            if moved and value not in swaps.values():
+                record[key] = after[moved[0]]
+    if "train" in record:
+        record["train"] = prof["train"]
+    if "mu" in record:
+        record["mu"] = prof["mu"]
+    if "known_variant_rows" in record:
+        record["known_variant_rows"] = len(registry)
+    record["region"] = f"MU{prof['mu']} ({prof['train']}, derive_relinked_base.py)"
+    put(RECORD, (json.dumps(record, indent=2) + "\n").encode())
+    put("README.md", README.format(region=region, mu=prof["mu"], train=prof["train"],
+                                   parent=prof["parent"][:8]).encode())
+
+    leftovers = [n for n, (d, _) in files.items() if n != "SHA256SUMS" and any(k.encode() in d for k in swaps)]
+    if leftovers:
+        raise ValueError(f"Parent values still named in {leftovers}")
+    missing = [v for v in swaps.values() if not any(v.encode() in d for d, _ in files.values())]
+    if missing:
+        raise ValueError(f"Swapped values named nowhere: {missing}")
+    files.pop("SHA256SUMS", None)
+    files["SHA256SUMS"] = ("".join(f"{digest(d)}  {n}\n" for n, (d, _) in sorted(files.items())).encode(),
+                           0o100644 << 16)
+    with ZipFile(output, "x", compression=ZIP_DEFLATED) as archive:
+        for name, (data, mode) in sorted(files.items()):
+            entry = ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = mode
+            archive.writestr(entry, data, compress_type=ZIP_DEFLATED)
+    checked_card(output)
+    print(digest(output.read_bytes()), output)
+    print("wired dio_manager", digest(wired))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("region", choices=sorted(PROFILES))
+    for name in ("parent", "si", "dio", "output"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    if args.output.exists():
+        raise SystemExit("Refusing existing output")
+    derive(args.region, args.parent, args.si, args.dio, args.output)

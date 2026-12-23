@@ -21,7 +21,9 @@ import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.BasicVerifier;
 
 /**
- * 0.6.15, CN MU0815 HMI only: wireless CarPlay audio (48) boot hand-back.
+ * Wireless CarPlay audio (48) boot hand-back. 0.6.15: the MU0815 HMI add-on;
+ * 0.7.5: every add-on (the MU1476 code family starts up through the same
+ * LastmodeHandler and StartupState classes, byte for byte).
  *
  *   PatchBootAudio stock.jar input-addon.jar helper-classes-dir output.jar
  *
@@ -35,6 +37,8 @@ import org.objectweb.asm.tree.analysis.BasicVerifier;
  *  - TerminalModeBapCombi$AudioStateListener.audioFocusChanged(Z) and
  *    TMDeviceControl.setConnectionStateByDSIState(I) (the PatchSmi classes,
  *    whose stock bytes are pinned): Pcm4acBootAudio.focus / dsi at method entry.
+ *    TMDeviceControl has one pin per code family (MU0815, MU1476), the same two
+ *    as PatchSmi / PatchUsSmi; the other two classes are the same in both.
  * Nothing else in the add-on changes; Pcm4acBootAudio*.class is added.
  */
 public final class PatchBootAudio implements Opcodes {
@@ -56,6 +60,8 @@ public final class PatchBootAudio implements Opcodes {
         STOCK.put(LISTENER, "3465dccfaadaf2b5e079808dcc6bb98f1fbb0cd3759702e7ef23eff86cbd9337");
         STOCK.put(CONTROL, "86c4f9e4fa425690f6463f2ea9d73f528cbdc3c09402a22341270910ba90b310");
     }
+    /** TMDeviceControl in the MU1476 code family (PatchUsSmi's pin for the same class). */
+    static final String CONTROL_MU1476 = "1138e42093792bd12b1a78ec096bb58bcc6a1ac35a2ae30d4a9c7b5797498c39";
 
     static void check(boolean ok, String message) {
         if (!ok) throw new IllegalArgumentException(message);
@@ -134,7 +140,7 @@ public final class PatchBootAudio implements Opcodes {
     }
 
     static byte[] patchLastmode(byte[] stock) throws Exception {
-        check(STOCK.get(LMH).equals(sha256(stock)), "unexpected CN stock LastmodeHandler");
+        check(STOCK.get(LMH).equals(sha256(stock)), "unexpected stock LastmodeHandler");
         ClassNode c = node(stock);
         check(c.version >= 46 && c.version <= 49, "LastmodeHandler version " + c.version);
         // Stock accessors the new method relies on.
@@ -208,7 +214,7 @@ public final class PatchBootAudio implements Opcodes {
             check(input.getJarEntry(LMH + ".class") == null, "input add-on already shadows LastmodeHandler");
 
             byte[] listenerStock = read(stock, LISTENER + ".class");
-            check(STOCK.get(LISTENER).equals(sha256(listenerStock)), "unexpected CN stock " + LISTENER);
+            check(STOCK.get(LISTENER).equals(sha256(listenerStock)), "unexpected stock " + LISTENER);
             checkAccessor(node(read(stock, COMBI + ".class")), "access$800", "(L" + COMBI + ";)L" + ICONTEXT + ";", "context");
             InsnList focus = new InsnList();
             focus.add(new VarInsnNode(ILOAD, 1));
@@ -220,7 +226,9 @@ public final class PatchBootAudio implements Opcodes {
 
             String controlPin = STOCK.get(CONTROL);
             byte[] controlStock = read(stock, CONTROL + ".class");
-            check(controlPin != null && controlPin.equals(sha256(controlStock)), "unexpected CN stock " + CONTROL);
+            String controlSha = sha256(controlStock);
+            check(controlPin != null && (controlPin.equals(controlSha) || CONTROL_MU1476.equals(controlSha)),
+                "unexpected stock " + CONTROL);
             InsnList dsi = new InsnList();
             dsi.add(new VarInsnNode(ALOAD, 0));
             dsi.add(new VarInsnNode(ILOAD, 1));
