@@ -48,16 +48,37 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * a CarPlay session, the timeout or a second tap); its subtitle shows the
  * window's state. The "Back to vehicle settings" item is gone: the Back key
  * closes the page as before.
+ *
+ * 0.7.7: a last "Version" row shows the installed package from the install
+ * record (/mnt/persist/pcm4-carplay/installed, written by carplay.sh):
+ * "v<version> · Wired" for the wired package, "· Wireless" for a wireless
+ * trial or full install. Read once per page open; selecting it does nothing.
  */
 public final class Pcm4acPage {
     private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles";
     /* Item ids (rows[] index): 0-3 cluster controls, 4 cluster display
      * profile, 5-9 the wireless and cluster switches in Flags.KEYS order,
-     * 10 Connect Wireless CarPlay. ORDER is the list order: connect | cluster
+     * 10 Connect Wireless CarPlay, 11 Version. ORDER is the list order: connect | cluster
      * map, cluster view, cluster display, turn-by-turn | speed limit, ETA,
-     * map zoom | vehicle data, app channel, motion. */
-    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,ROWS=11;
-    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2};
+     * map zoom | vehicle data, app channel, motion | version. */
+    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,ROWS=12;
+    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,VERSION};
+    static final String INSTALL_RECORD="/mnt/persist/pcm4-carplay/installed";
+    /** The install record's version and package, or null when absent or unreadable. */
+    static String[] installed(String path) {
+        String text;
+        try {text=Pcm4acSettings.read(path,512);}catch(Throwable absent){return null;}
+        String version=null,pack=null;int at=0;
+        while(at<text.length()) {
+            int end=text.indexOf('\n',at);if(end<0)end=text.length();
+            String line=text.substring(at,end).trim();at=end+1;
+            if(line.startsWith("version="))version=line.substring(8);
+            else if(line.startsWith("package="))pack=line.substring(8);
+        }
+        if(version==null || version.length()==0 || version.length()>16 || pack==null)return null;
+        for(int i=0;i<version.length();i++){char c=version.charAt(i);if(!(c=='.' || (c>='0' && c<='9')))return null;}
+        return new String[]{version,pack};
+    }
     /* CAR colorArrays[2] (normal, disabled, focused): the stock info text colour. */
     static final int[] INFO_COLORS={-2430480,-12170416,-2430480};
     private Pcm4acPage() { }
@@ -231,6 +252,9 @@ public final class Pcm4acPage {
             {"Cayenne 958 · after reconnect","Cayenne 958 · neu verbinden","Cayenne 958 · reconnexion","Cayenne 958 · ricollega","Cayenne 958 · reconectar","Cayenne 958 · 重连后生效","Cayenne 958 · 重連後生效","Cayenne 958 · 再接続後"},
             {"Saved - reconnect CarPlay to apply","Gespeichert. CarPlay neu verbinden.","Enregistré. Reconnectez CarPlay.","Salvato. Ricollega CarPlay.","Guardado. Reconecta CarPlay.","已保存，请重新连接 CarPlay","已儲存，請重新連接 CarPlay","保存済み。CarPlay を再接続"},
             {"Cluster map and options","Kombi-Karte und Optionen","Carte au combiné et options","Mappa nel quadro e opzioni","Mapa del cuadro y opciones","仪表盘地图和选项","儀錶板地圖和選項","メーター地図とオプション"},
+            {"Version","Version","Version","Versione","Versión","版本","版本","バージョン"},
+            {"Wired","Kabelgebunden","Filaire","Cablato","Con cable","有线","有線","有線"},
+            {"Wireless","Kabellos","Sans fil","Wireless","Inalámbrico","无线","無線","ワイヤレス"},
             {"Connect Wireless CarPlay","Wireless CarPlay verbinden","Connecter CarPlay sans fil","Collega CarPlay wireless","Conectar CarPlay inalámbrico","连接无线 CarPlay","連接無線 CarPlay","ワイヤレス CarPlay を接続"},
             {"Tap, then pick this car on iPhone","Tippen, Auto am iPhone wählen","Touchez et choisissez sur iPhone","Tocca, poi scegli l’auto su iPhone","Toca y elige el coche en el iPhone","点按后在 iPhone 上选择本车","點按後在 iPhone 上選擇本車","タップして iPhone で車を選択"},
             {"Visible · %t · tap to stop","Sichtbar %t · tippen zum Beenden","Visible · %t · toucher : arrêt","Visibile · %t · tocca per fermare","Visible · %t · toca para parar","可被发现 · %t · 点按停止","可被發現 · %t · 點按停止","検出可能 · %t · タップで停止"},
@@ -274,8 +298,14 @@ public final class Pcm4acPage {
                 case FLAG_ROW+2: return t("Motion data");
                 case FLAG_ROW+3: return t("Map zoom");
                 case FLAG_ROW+4: return t("Turn guidance");
+                case VERSION: return t("Version");
                 default: return t("Connect Wireless CarPlay");
             }
+        }
+        /** The Version subtitle: "v0.7.7 · Wired" or "v0.7.7 · Wireless"; Unavailable without a record. */
+        String version(String[] record) {
+            if(record==null)return t("Unavailable");
+            return "v"+record[0]+" · "+("alt-screen".equals(record[1])?t("Wired"):t("Wireless"));
         }
         /** Mode names in popup order: 0 map only, 1 instructions only, 2 map + instructions. */
         String modeName(int choice) {
@@ -511,6 +541,8 @@ public final class Pcm4acPage {
             int[] pv=pairView();
             rows[PAIR].describe(labels.pair(pv));
             rows[PAIR].setEnabled(pv[0]!=Pcm4acPairWindow.BUSY && pv[0]!=Pcm4acPairWindow.UNAVAILABLE);
+            // 0.7.7: the installed package, read once per page open (show()).
+            rows[VERSION].describe(labels.version(record));
             // Unknown profile: only the first item stays live, to load the settings.
             rows[CLUSTER].setEnabled(!busy);
             for(int i=MODE;i<=ETA;i++)rows[i].setEnabled(known && !busy);
@@ -557,9 +589,10 @@ public final class Pcm4acPage {
             String d=labels.t(description);
             return p<0?d+"\n"+labels.t("Unavailable"):((p>>shift)&3)==0?d+"\n"+labels.t("Follows the phone"):d;
         }
+        String[] record;
         void show() {
             if(open)return;
-            flagFailed=false;uiRefused=false;
+            flagFailed=false;uiRefused=false;record=installed(INSTALL_RECORD);
             refresh();stockTitle=title==null?null:title.getText();stockVisible=stock.isVisible();
             // The OEM scroll reset moves only the first item. Lay out the
             // entire list before showing it or handing focus back to it.
@@ -631,6 +664,7 @@ public final class Pcm4acPage {
         /** Hands the knob back to the page after the popup closes. */
         void refocus(){requestDDSFocus(this,getDDSFocusPriority());}
         void selected(int id) {
+            if(id==VERSION)return;
             if(id==PAIR) {
                 Pcm4acPairWindow.toggle();refresh();
                 health("PAIR "+pairView()[0]);

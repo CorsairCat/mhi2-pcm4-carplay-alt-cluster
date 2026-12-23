@@ -29,7 +29,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Features
 
-- **Wireless CarPlay** (v0.7.6-alpha, test version):
+- **Wireless CarPlay** (v0.7.7, test version):
   - uses the PCM's own Wi‑Fi and Bluetooth;
   - new iPhones pair through the voice key or the settings page; the car dials known phones automatically;
   - track info and Siri work over wireless;
@@ -38,8 +38,10 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 - **CarPlay settings page** in CAR > CarPlay settings. It controls:
   - the cluster map on or off;
   - map, instructions or both;
-  - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits);
+  - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits; from 0.7.7 the iPhone draws the 958 map at 480×512 and the PCM scales it down, so apps look sharp);
   - turn hints, speed limit and arrival time.
+
+  The last row shows the installed version and whether it is the wired or the wireless build.
 
   It follows the PCM language: English, German, French, Italian, Spanish, Chinese and Japanese.
 - **Safe install:**
@@ -54,13 +56,13 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-| Region | PCM4 firmware | Wireless v0.7.6-alpha | Wired v0.4.7 |
+| Region | PCM4 firmware | Wireless v0.7.7 | Wired v0.4.7 |
 | --- | --- | --- | --- |
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes | Yes |
 | CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes (not car-tested) | — |
-| CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes (not car-tested) | — |
+| CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes | — |
 | EU | `MHI2_ER_POG11_K5126_1` / MU1394 | Yes (not car-tested) | Yes |
-| JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes (trial ran in a car; install not yet confirmed) | — |
+| JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes | — |
 | US | `MHI2_US_POG11_K5186_1` / MU1476 | Yes | Yes |
 
 - **Not sure which firmware you have?** Every card checks the PCM's firmware before it changes anything, so a card for the wrong firmware just refuses.
@@ -69,22 +71,23 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Download
 
-### Wireless v0.7.6-alpha (test version)
+### Wireless v0.7.7 (test version)
 
 > [!WARNING]
-> **v0.7.6-alpha is a test pre-release. Use it with caution.**
+> **v0.7.7 is still a test version. Use it with caution.**
 > - It changes system files on the PCM.
-> - CN P1101, CN P1502 and EU have never been tested in a car; JP has run only the trial.
+> - CN P1101 (MU1101) and EU (MU1394) have never been tested in a car.
 > - Make sure you can open the GEM and know how to restore stock before installing.
 > - For the stable version, use wired v0.4.7.
 
-[Download v0.7.6-alpha][wireless-alpha]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.7.7][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 **Known issues**
 - **CN cars with modified firmware:** a CN P1502 whose `smartphone_integrator` carries the known third-party FEC patch installs with a warning, but wireless CarPlay may be refused if CarPlay depends on that patch. Code CarPlay with M.I.B. + FEC instead and restore the stock file. Any other modified file is refused and nothing is changed.
 - **CN wireless:** a session can drop a few minutes in after the iPhone's Bluetooth link drops; a cable connection brings it back. Cause still open.
 - **CN P1502:** start-up can hang at the logo with wireless installed. Cause still open; Restore stock returns the car to stock.
 - **Black start-up screen:** in rare cases the start-up screen stays blank while the camera and CarPlay still work (seen on CN MU0815). A fix is included for every firmware version but not yet tested in a car.
+- **JP MU0816 (one report):** wireless CarPlay sometimes shows up on the iPhone but doesn't connect, and iPhone settings shows the car under another car's name. Under investigation; logs from the log card help.
 - **Cluster:** switching back to map plus directions during a drive doesn't work yet.
 - **Not tested:** a wired and a wireless phone at the same time.
 
@@ -123,7 +126,7 @@ Upgrading from an earlier v0.4.x keeps your settings: install over it. Full inst
 - **Wireless:** **Restore stock** in the GEM, or, without the GEM, the restore card from the release.
 - **Wired:** **Restore Stock CarPlay Files**, wait for **PASS**, then fully restart the PCM.
 - **REFUSED:** nothing was changed, and the message says why (usually the firmware doesn't match).
-- **Wireless problems:** run **Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4-tests/logs/` folder to an issue. The logs contain no phone or car identifiers.
+- **Wireless problems:** run **Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4ac-kit/logs/` folder (wireless) or `pcm4-tests/logs/` (wired) to an issue. The logs contain no phone or car identifiers.
 
 ## Firmware not listed?
 
@@ -183,7 +186,7 @@ it for the terminal 1 navigation contexts 72–77 while readiness is fresh. Unli
 the stock context 74 = [22,33], it does not combine the stock intersection and
 map displayables. Requests for other pages pass through.
 
-Cluster video: 448×448 at up to 30 fps, default safe area 240×360 at (104,44), advertised as 110×110 mm. Native turn arrows and speed-limit fields need a separate Porsche guidance data path and are follow-on work.
+Cluster video: 448×448 at up to 30 fps, default safe area 240×360 at (104,44), advertised as 110×110 mm. Cayenne 958 (from wireless 0.7.7): 480×512 requested from the iPhone, safe area 256×412 at (112,50), scaled by half in hardware into the 958 cluster window at 0,0 240×256. Native turn arrows and speed-limit fields need a separate Porsche guidance data path and are follow-on work.
 
 ## For developers
 
@@ -263,5 +266,5 @@ no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 [eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.7-sd.zip
 [us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-us-mu1476-wired-alt-screen-v0.4.7-sd.zip
 [wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/SHA256SUMS.txt
-[wireless-alpha]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.6-alpha
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.7
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
