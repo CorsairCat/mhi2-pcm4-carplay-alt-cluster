@@ -38,8 +38,10 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 - **CarPlay settings page** in CAR > CarPlay settings. It controls:
   - the cluster map on or off;
   - map, instructions or both;
-  - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits);
+  - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits; from 0.7.7 the iPhone draws the 958 map at 480×512 and the PCM scales it down, so apps look sharp);
   - turn hints, speed limit and arrival time.
+
+  The last row shows the installed version and whether it is the wired or the wireless build.
 
   It follows the PCM language: English, German, French, Italian, Spanish, Chinese and Japanese.
 - **Safe install:**
@@ -85,6 +87,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 - **CN wireless:** a session can drop a few minutes in after the iPhone's Bluetooth link drops; a cable connection brings it back. Cause still open.
 - **CN P1502:** start-up can hang at the logo with wireless installed. Cause still open; Restore stock returns the car to stock.
 - **Black start-up screen:** in rare cases the start-up screen stays blank while the camera and CarPlay still work (seen on CN MU0815). A fix is included for every firmware version but not yet tested in a car.
+- **JP MU0816 (one report):** wireless CarPlay sometimes shows up on the iPhone but doesn't connect, and iPhone settings shows the car under another car's name. Under investigation; logs from the log card help.
 - **Cluster:** switching back to map plus directions during a drive doesn't work yet.
 - **Not tested:** a wired and a wireless phone at the same time.
 
@@ -123,7 +126,7 @@ Upgrading from an earlier v0.4.x keeps your settings: install over it. Full inst
 - **Wireless:** **Restore stock** in the GEM, or, without the GEM, the restore card from the release.
 - **Wired:** **Restore Stock CarPlay Files**, wait for **PASS**, then fully restart the PCM.
 - **REFUSED:** nothing was changed, and the message says why (usually the firmware doesn't match).
-- **Wireless problems:** run **Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4-tests/logs/` folder to an issue. The logs contain no phone or car identifiers.
+- **Wireless problems:** run **Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4ac-kit/logs/` folder (wireless) or `pcm4-tests/logs/` (wired) to an issue. The logs contain no phone or car identifiers.
 
 ## Firmware not listed?
 
