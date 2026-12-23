@@ -78,10 +78,11 @@ ident_profile() {
                 # the stock mm-ipod before linking is checked instead.
                 ident_stock=$ident_prefix/ramdisk/var/run/pcm4-iap2/mm-ipod.stock
                 ident_launcher=$ident_prefix/mnt/app/root/pcm4-wireless/pcm4-mm-ipod
+                # 0.7.5: own names; the callers keep their size record in ident_now.
                 if [ -f "$ident_stock" ] && [ -f "$ident_launcher" ] && [ -f "$ident_file" ]; then
-                    ident_now=$(ident_digest "$ident_file") || ident_now=
-                    ident_ours=$(ident_digest "$ident_launcher") || ident_ours=
-                    if [ -n "$ident_now" ] && [ "$ident_now" = "$ident_ours" ]; then
+                    ident_pod_now=$(ident_digest "$ident_file") || ident_pod_now=
+                    ident_pod_ours=$(ident_digest "$ident_launcher") || ident_pod_ours=
+                    if [ -n "$ident_pod_now" ] && [ "$ident_pod_now" = "$ident_pod_ours" ]; then
                         ident_file=$ident_stock
                     fi
                 fi
@@ -133,13 +134,42 @@ ident_size() {
     echo "$ident_bytes $1"
 }
 
+# 0.7.5: the ipod row, as ident_profile reads it. While the r5 per-boot link
+# makes PATH read as our launcher (Install on a live system), the size is the
+# RAM stock copy's, printed under PATH: at boot (before the link) PATH is the
+# stock file, so the record matches. Same launcher test as ident_profile,
+# without hashing unless both sizes are equal. Linked with no stock copy:
+# fails, nothing is recorded and the first boot checks every file.
+ident_size_ipod() {
+    ident_sz_line=$(ident_size "$1") || return 1
+    ident_sz_stock=$ident_prefix/ramdisk/var/run/pcm4-iap2/mm-ipod.stock
+    ident_sz_ours=$ident_prefix/mnt/app/root/pcm4-wireless/pcm4-mm-ipod
+    if [ -f "$1" ] && [ -f "$ident_sz_ours" ]; then
+        ident_sz_mine=$(ident_size "$ident_sz_ours") || return 1
+        if [ "${ident_sz_line%% *}" = "${ident_sz_mine%% *}" ]; then
+            ident_sz_a=$(ident_hash "$1") || return 1
+            ident_sz_b=$(ident_hash "$ident_sz_ours") || return 1
+            if [ "$ident_sz_a" = "$ident_sz_b" ]; then
+                [ -f "$ident_sz_stock" ] || return 1
+                ident_sz_line=$(ident_size "$ident_sz_stock") || return 1
+                ident_sz_line="${ident_sz_line%% *} $1"
+            fi
+        fi
+    fi
+    echo "$ident_sz_line"
+}
+
 ident_sizes() {
     [ -f "$1" ] && [ -s "$1" ] || return 1
     cat "$1" || return 1
     while read -r ident_kind ident_path ident_allowed ident_extra; do
         case "$ident_kind" in ''|'#'*) continue ;; esac
         case "$ident_path" in /*) ;; *) return 1 ;; esac
-        ident_size "$ident_prefix$ident_path" || return 1
+        if [ "$ident_kind" = ipod ]; then
+            ident_size_ipod "$ident_prefix$ident_path" || return 1
+        else
+            ident_size "$ident_prefix$ident_path" || return 1
+        fi
     done < "$1"
     # The hmi row reads lsd.jxe instead while development_activated is set.
     ident_size "$ident_prefix/mnt/app/eso/hmi/lsd/development_activated" || return 1

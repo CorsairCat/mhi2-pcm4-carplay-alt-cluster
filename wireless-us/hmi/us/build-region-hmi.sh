@@ -14,7 +14,7 @@
 #   wired add-on jar
 #   -> PatchBluetooth  (Bluetooth app listener; stock class identical in CN and US)
 #   -> PatchSmi (cn) | PatchUsSmi (us: PatchSmi with 6 US pins)
-#   -> cn only, 0.6.15: PatchBootAudio (MU0815 wireless CarPlay audio boot
+#   -> 0.6.15 (cn), 0.7.5 (us too): PatchBootAudio (wireless CarPlay audio boot
 #                         hand-back: LastmodeHandler.restoreLastmode, plus focus and
 #                         session hooks on two PatchSmi classes; Pcm4acBootAudio helper)
 #   -> PatchVehicle    (ServiceManagerImpl identical in CN and US)
@@ -45,7 +45,7 @@ cn) STOCK_SHA=3b38e5f544bb3d6cad3781b197324d3cbbc6dea140971431e31ede8a0dce55d6
     S7_TIME=${S7_TIME:-2026-12-17 04:23:18 UTC} ;;
 us) STOCK_SHA=f85ce4608c41d4da33586efb2a85e2c1c3d4149b715c4c5b62b13fec5067fa50
     S7_SHA=7b9c2faebc9caec92566e5d14996bffe71dcd4c6da56f0482e00956795a2e843
-    SMI=PatchUsSmi; MAXTYPE=20; BOOTAUDIO=0
+    SMI=PatchUsSmi; MAXTYPE=20; BOOTAUDIO=1
     S7_TIME=${S7_TIME:-2026-12-17 00:00:00 UTC} ;;
 *) echo "region cn|us" >&2; exit 2 ;;
 esac

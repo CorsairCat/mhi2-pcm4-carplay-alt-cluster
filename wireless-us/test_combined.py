@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -212,10 +213,36 @@ def one_press(sd, unit, originals, jar, old_jar, environment):
     (state / "trial.pending").replace(state / "trial.consumed")
     ram.mkdir(parents=True)
     (ram / "active").touch()
-    press("install", error="Not confirmed yet")
+    output = press("install", error="Not confirmed yet")
+    assert "the CarPlay service is not ready yet" in output, output
     assert not (state / "enabled").exists()
-    # manage.sh install (promotion) is tested by test_saved_firewall.py; model its result.
-    (state / "enabled").touch()
+    # 0.7.6: a verified wireless session confirms the trial with no live
+    # firewall readback (filter.applied absent, as on MU0816 with no
+    # /tmp/dhcp.opts). Relative bind: the socket path limit is 104-108 bytes.
+    (unit / "tmp").mkdir(exist_ok=True)
+    assert not (ram / "filter.applied").exists()
+    here = os.getcwd()
+    live = subprocess.Popen(["sleep", "60"])
+    try:
+        with socket.socket(socket.AF_UNIX) as listener:
+            os.chdir(unit / "tmp")
+            try:
+                listener.bind("carplay_si_control.sock")
+            finally:
+                os.chdir(here)
+            (ram / "runtime.pid").write_text(f"{live.pid}\n")
+            press("install", error="complete a session before installing")
+            if (card / "pcm4ac-media-receipt").is_file():
+                (ram / "session.media").write_text(f"{live.pid} {live.pid} 2 3 4 {live.pid}\n")
+            else:
+                (ram / "session.verified").write_text("1\n")
+            press("install", ("live readback not available on this boot",
+                              "Wireless CarPlay enabled for future boots.", f"DONE: CarPlay v"))
+        assert (state / "enabled").is_file()
+    finally:
+        live.terminate()
+        live.wait()
+        (unit / "tmp/carplay_si_control.sock").unlink(missing_ok=True)
     (state / "pairing").mkdir(exist_ok=True)
     (state / "pairing/phone").write_text("kept")
     reboot()

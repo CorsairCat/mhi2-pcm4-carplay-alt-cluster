@@ -38,6 +38,18 @@
 #                     a busy boot had lost its first 13 s by 86 s).
 #                     The restore request waits the same way before its
 #                     rename.
+#                     0.7.5: the PCM's own start-up trace (system log
+#                     channel BENCH_Startup: start-up queue, last mode,
+#                     domain states, "HMI STARTUP FINISHED") is taken into
+#                     RAM when the request is seen, then every 20 s until
+#                     120 s and at each snapshot, merged without duplicates
+#                     (startup-log.txt, first 1500 lines). If the HMI has
+#                     not set /tmp/startupFinishedFlag by 120 s, the HMI
+#                     process's thread states (pidin, a read-only query) go
+#                     to hmi-threads-120s.txt. No signal is sent to the HMI:
+#                     SIGQUIT left the MU0815 J9 running in the emulator but
+#                     wrote no thread dump anywhere (stderr is the serial
+#                     console), so there is nothing to collect that way.
 #   neither           a card without a request stops the watch 60 s after
 #                     it appeared (requests go on the card that is in the
 #                     slot at start-up, or one inserted before any card);
@@ -78,6 +90,13 @@ log_until=240
 card_grace=60
 # 0.6.14: how long a read-only card is retried (s after start).
 write_wait=120
+# 0.7.5: start-up trace takes (every $startup_every s until $startup_until s,
+# then with each snapshot), lines kept, and when an unfinished HMI start-up
+# gets its thread states listed.
+startup_every=20
+startup_until=120
+startup_lines=1500
+startup_flag=$tmp/startupFinishedFlag
 # Display manager query tool: only this verified build runs (CN K0816/MU0815
 # /eso/bin/apps/dmdt 2.11.27). Its "gc" and "gs" commands were disassembled:
 # connect, CDMDTInterface::getContexts / getSystemInformation, disconnect,
@@ -314,6 +333,77 @@ stock_hmi_lines() {
         tail -n 160 | redact_ids
 }
 
+# 0.7.5: the PCM's own start-up trace. The system log is a fixed-size ring (a
+# busy boot had lost its first 13 s by 86 s), so the lines are taken early and
+# often into RAM ($gate/startup.txt) and merged: a line already kept is not
+# added again, and only the first $startup_lines lines are kept. Each take is
+# a child of its own (this script runs under nice); nothing waits for it
+# except a snapshot, for at most 10 s, and a take still running when the next
+# one is due is stopped. Identifiers are redacted as in the other logs.
+startup_pattern='BENCH_Startup|StartupManager|StartupState|STARTUP FINISHED|[Ll]astmode|LastMode|WaitFor|enqueue start|trying AGAIN|not calling unlock'
+startup_pid=
+# The launchers start this script under nice where the unit has it (MU1476);
+# the MU0815 unit has no nice, so there the log reader runs one priority step
+# down through the stock on(1), as lsd.sh starts the HMI with on -p.
+startup_low=
+if ! command -v nice >/dev/null 2>&1 && command -v on >/dev/null 2>&1; then startup_low='on -p 9'; fi
+startup_take() {
+    command -v sloginfo >/dev/null 2>&1 || return 0
+    if [ -n "$startup_pid" ] && kill -0 "$startup_pid" 2>/dev/null; then
+        kill "$startup_pid" 2>/dev/null || :
+        say 'start-up trace: a take ran over and was stopped'
+    fi
+    (
+        $startup_low sloginfo -t 2>/dev/null | grep -E "$startup_pattern" | redact_ids > "$gate/startup.take" 2>/dev/null
+        [ -f "$gate/startup.txt" ] || : > "$gate/startup.txt"
+        cat "$gate/startup.txt" "$gate/startup.take" 2>/dev/null |
+            awk -v max="$startup_lines" '!seen[$0]++ { if (++n <= max) print }' > "$gate/startup.new" 2>/dev/null &&
+            mv -f "$gate/startup.new" "$gate/startup.txt" 2>/dev/null
+        rm -f "$gate/startup.take" "$gate/startup.new" 2>/dev/null
+    ) &
+    startup_pid=$!
+    # Host tests: no race with the test clock.
+    [ -z "$hook" ] || wait "$startup_pid" 2>/dev/null || :
+}
+
+# A snapshot waits for the take it started, at most 10 s.
+startup_copy() {
+    startup_take
+    n=0
+    while [ -n "$startup_pid" ] && kill -0 "$startup_pid" 2>/dev/null && [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    plain_file "$gate/startup.txt" || return 0
+    {
+        echo '== PCM start-up trace (system log, merged takes, identifiers redacted)'
+        cat "$gate/startup.txt"
+    } > "$1/startup-log.txt" 2>/dev/null || :
+}
+
+# 0.7.5: HMI start-up not finished at $startup_until s (the stock HMI creates
+# $startup_flag when its start-up queue is done): list the thread states of
+# the HMI process once. pidin only reads the process table; no signal is sent
+# (the unit's J9 writes its SIGQUIT thread dump to its own stderr, which this
+# script cannot read). Bounded to 10 s.
+startup_checked=
+startup_check() {
+    [ -z "$startup_checked" ] || return 0
+    startup_checked=1
+    if [ -e "$startup_flag" ]; then
+        say "HMI start-up finished before ${t}s"
+        return 0
+    fi
+    say "HMI start-up NOT finished at ${t}s (no startupFinishedFlag): listing the HMI thread states"
+    command -v pidin >/dev/null 2>&1 || { say 'pidin unavailable'; return 0; }
+    bounded 10 "$gate/hmi-threads.raw" pidin -p j9
+    {
+        echo "== HMI (j9) thread states at ${t}s: start-up not finished (pidin -p j9, read-only)"
+        head -n 400 "$gate/hmi-threads.raw" 2>/dev/null | redact
+    } > "$gate/hmi-threads.txt" 2>/dev/null || :
+    rm -f "$gate/hmi-threads.raw"
+}
+
 tmp_copy() {
     [ -f "$tmp/$1" ] && [ ! -L "$tmp/$1" ] || { echo "-- $1: absent"; return 0; }
     echo "-- $1"
@@ -335,8 +425,9 @@ status_snapshot() {
     uptime 2>/dev/null || echo 'uptime unavailable'
     echo '== flags'
     if [ -d "$root" ]; then
-        presence "$ram" decided active runtime-started runtime.pid firewall.saved identity.running
+        presence "$ram" decided active runtime-started runtime.pid firewall.saved identity.running filter.applied
         presence "$state" enabled trial.pending trial.consumed resetting
+        presence "$tmp" dhcp.opts carplay_si_control.sock
     else
         echo 'wireless CarPlay: not installed'
     fi
@@ -400,6 +491,10 @@ write_logs() {
         tail -n 600 "$ram/wifi-ap.log" | redact > "$dir/wifi-ap.txt" 2>/dev/null || :
     fi
     tmp_copy pcm4-hmi.log 300 > "$dir/hmi-log.txt" 2>/dev/null || :
+    startup_copy "$dir"
+    if plain_file "$gate/hmi-threads.txt"; then
+        cp "$gate/hmi-threads.txt" "$dir/hmi-threads-${startup_until}s.txt" 2>/dev/null || :
+    fi
     {
         log_copy pcm4-smi-callback.log 800
         log_copy pcm4-boot-audio.log 100
@@ -456,9 +551,12 @@ boot_logs() {
         mkdir -p "$staged" 2>/dev/null || { say 'cannot stage in RAM: no logs'; return 0; }
         dir=$staged
     fi
+    startup_take
     for when in $log_times; do
         while [ "$t" -lt "$when" ]; do
             tick
+            if [ "$t" -le "$startup_until" ] && [ $((t % startup_every)) = 0 ]; then startup_take; fi
+            [ "$t" -lt "$startup_until" ] || startup_check
             [ -n "$staged" ] || continue
             [ $((t % 5)) = 0 ] || continue
             if ! plain_file "$sd/pcm4-log.txt"; then

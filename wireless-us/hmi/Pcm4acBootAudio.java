@@ -12,8 +12,8 @@ import java.io.IOException;
 import java.util.Hashtable;
 
 /**
- * 0.6.15, MU0815 profile only: a boot whose saved audio is CarPlay (48, or the
- * CarPlay screen app 43) left by a wireless session.
+ * 0.6.15 (MU0815), 0.7.5 (every profile; same start-up classes and entries): a boot whose
+ * saved audio is CarPlay (48, or the CarPlay screen app 43) left by a wireless session.
  *
  * The black boots on MU0815 all start with lastmode audio 48 while no CarPlay
  * session exists (the wireless daemon dials after HMI startup, about 45 s).

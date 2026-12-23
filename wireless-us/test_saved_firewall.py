@@ -197,8 +197,13 @@ def exercise(runtime_archive, saved_archive, stock, work):
                     media.write_text(f"1 {pid} 2 3 4 {pid}\n")
                     manage(saved, "install", "complete a session")
                     media.write_text(f"{pid} {pid} 2 3 4 {pid}\n")
-                manage(saved, "install")
+                # 0.7.6: no live readback (MU0816 never writes /tmp/dhcp.opts)
+                # does not block a verified session.
+                applied = receipt.read_bytes()
+                receipt.unlink()
+                assert "live readback not available" in manage(saved, "install")
                 assert (state / "enabled").is_file()
+                receipt.write_bytes(applied)
             finally:
                 process.terminate()
                 (ram / "runtime.pid").unlink()

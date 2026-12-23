@@ -665,6 +665,8 @@ public final class Pcm4acPageTest {
                     "entry one-line height " + first.description.getHeight() + "/" + column.getHeight() + "/" + first.getHeight());
                 check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).t("Cluster map and options").equals("仪表盘地图和选项")
                     && new Pcm4acPage.Text(java.util.Locale.TRADITIONAL_CHINESE).t("Cluster map and options").equals("儀錶板地圖和選項")
+                    && new Pcm4acPage.Text(java.util.Locale.JAPAN).t("Cluster map and options").equals("メーター地図とオプション")
+                    && new Pcm4acPage.Text(new java.util.Locale("ja", "")).t("Settings saved").equals("設定を保存しました")
                     && !new Pcm4acPage.Text(java.util.Locale.GERMAN).t("Cluster map and options").startsWith("Cluster"),
                     "entry description strings");
                 Pcm4acPage.Panel bare = new Pcm4acPage.Panel(new ListMenu(319, 50, 481, 360), null);
@@ -987,7 +989,8 @@ public final class Pcm4acPageTest {
                 { "fr", "CA", "Réglages CarPlay", "Données du véhicule", "App du véhicule", "Données de mouvement", "Zoom de la carte", "Guidage", "Autonomie · reconnexion", "Carte au combiné", "Afficher la carte au combiné", "Carte plus stable · reconnexion" },
                 { "it", "IT", "Impostazioni CarPlay", "Dati del veicolo", "App del veicolo", "Dati di movimento", "Zoom mappa", "Indicazioni di svolta", "Autonomia, carburante · ricollega", "Mappa nel quadro", "Mostra la mappa nel quadro", "Mappa più stabile · ricollega" },
                 { "es", "MX", "Ajustes de CarPlay", "Datos del vehículo", "App del vehículo", "Datos de movimiento", "Zoom del mapa", "Indicaciones de giro", "Autonomía, gasolina · reconectar", "Mapa en el cuadro", "Mostrar el mapa en el cuadro", "Mapa más estable · reconectar" },
-                { "ja", "JP", "CarPlay settings", "Vehicle data", "Car app", "Motion data", "Map zoom", "Turn guidance", "Range and fuel · after reconnect", "Cluster map", "Show the map in the cluster", "Steadier map · after reconnect" },
+                { "ja", "JP", "CarPlay 設定", "車両データ", "車両アプリ", "モーションデータ", "地図ズーム", "進路案内", "航続距離と燃料 · 再接続後", "メーター地図", "メーターに地図を表示", "地図位置を安定化 · 再接続後" },
+                { "ko", "KR", "CarPlay settings", "Vehicle data", "Car app", "Motion data", "Map zoom", "Turn guidance", "Range and fuel · after reconnect", "Cluster map", "Show the map in the cluster", "Steadier map · after reconnect" },
             };
             for (int k = 0; k < lang.length; k++) {
                 locale(new java.util.Locale(lang[k][0], lang[k][1]));
@@ -1011,10 +1014,10 @@ public final class Pcm4acPageTest {
             masks();
             cockpit(images, art, dir);
 
-            /* Every string has all seven languages; "Tap to change" is gone (0.6.2). */
+            /* Every string has all eight languages (0.7.5: ja); "Tap to change" is gone (0.6.2). */
             for (int i = 0; i < Pcm4acPage.Text.S.length; i++) {
-                check(Pcm4acPage.Text.S[i].length == 7, "columns " + Pcm4acPage.Text.S[i][0]);
-                for (int c = 0; c < 7; c++) check(Pcm4acPage.Text.S[i][c].length() > 0, "empty " + Pcm4acPage.Text.S[i][0]);
+                check(Pcm4acPage.Text.S[i].length == 8, "columns " + Pcm4acPage.Text.S[i][0]);
+                for (int c = 0; c < 8; c++) check(Pcm4acPage.Text.S[i][c].length() > 0, "empty " + Pcm4acPage.Text.S[i][0]);
                 check(!Pcm4acPage.Text.S[i][0].equals("Tap to change"), "Tap to change row");
             }
         } finally {

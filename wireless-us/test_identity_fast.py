@@ -173,6 +173,85 @@ def main():
         assert out == "wired BT" and "firmware files differ" in log, (out, log)
         lib.write_bytes(b"library-1")
 
+        # 0.7.5: Install on a live system sees mm-ipod through the r5 per-boot
+        # link (our launcher). The record carries the RAM stock copy's size
+        # under the row's path, so the first boot (no link yet) skips the hash.
+        sbin = unit / "mnt/app/armle/usr/sbin"
+        sbin.mkdir(parents=True)
+        mm = sbin / "mm-ipod"
+        stock_mm = b"stock mm-ipod binary, longer than the launcher" * 3
+        mm.write_bytes(stock_mm)
+        launcher = root / "pcm4-mm-ipod"
+        launcher.write_bytes(b"#!launcher\n")
+        iap2_ram = unit / "ramdisk/var/run/pcm4-iap2"
+        iap2_ram.mkdir(parents=True, exist_ok=True)
+        stock_copy = iap2_ram / "mm-ipod.stock"
+        write_manifest(f"\nipod /mnt/app/armle/usr/sbin/mm-ipod {sha(stock_mm)}")
+
+        def link_launcher():
+            stock_copy.write_bytes(stock_mm)
+            mm.unlink()
+            mm.symlink_to(launcher)
+
+        def unlink_launcher(copy=True):
+            mm.unlink()
+            mm.write_bytes(stock_mm)
+            stock_copy.unlink(missing_ok=True)
+
+        # Region card: installer check with the link active.
+        saved.unlink(missing_ok=True)
+        passed.unlink(missing_ok=True)
+        link_launcher()
+        out = install()
+        assert "Firmware identity holds; recorded for the first boot." in out and saved.is_file(), out
+        assert f"{len(stock_mm)} {mm}" in saved.read_text(), saved.read_text()
+        assert "match ipod /mnt/app/armle/usr/sbin/mm-ipod" in card_log.read_text(), card_log.read_text()
+        unlink_launcher()
+        out, log = boot()
+        assert out == "wireless BT" and "hash skipped" in log and "all firmware files match" not in log, (out, log)
+
+        # Universal card: select's record taken with the link active is the same.
+        saved.unlink()
+        link_launcher()
+        select_run()
+        assert f"{len(stock_mm)} {mm}" in passed.read_text(), passed.read_text()
+        out = install()
+        assert "checked by this card on this boot" in out and saved.is_file(), out
+        unlink_launcher()
+        out, log = boot()
+        assert out == "wireless BT" and "hash skipped" in log, (out, log)
+
+        # Linked with no stock copy: no record, the first boot checks every file.
+        saved.unlink()
+        passed.unlink()
+        link_launcher()
+        stock_copy.unlink()
+        out = install()
+        assert "sizes could not be read" in out and not saved.exists(), out
+        unlink_launcher()
+        out, log = boot()
+        assert out == "wireless BT" and "all firmware files match" in log and "hash skipped" not in log, (out, log)
+
+        # Recorded with the link, then mm-ipod changes: full check, wired.
+        saved.unlink()
+        link_launcher()
+        out = install()
+        assert saved.is_file(), out
+        unlink_launcher()
+        mm.write_bytes(stock_mm + b"x")
+        out, log = boot()
+        assert out == "wired BT" and "firmware files differ" in log and "hash skipped" not in log, (out, log)
+        mm.write_bytes(stock_mm)
+        out, log = boot()
+        assert out == "wireless BT" and "all firmware files match" in log, (out, log)
+
+        # Not linked at install (stock file in place): stock size as before.
+        saved.unlink()
+        out = install()
+        assert f"{len(stock_mm)} {mm}" in saved.read_text(), out
+        out, log = boot()
+        assert "hash skipped" in log, log
+
         # Wireless off: no identity work at all.
         (state / "enabled").unlink()
         out, log_text = subprocess.run(["true"]), None
@@ -183,7 +262,8 @@ def main():
     print("PASS identity fast path: full check saves sizes, unchanged sizes skip the hash, "
           "size/manifest/development switch rehash, mismatch drops the cache and stays wired; "
           "0.6.17 install record (select or installer check) skips the first-boot hash, "
-          "stale record rechecked, mismatch at install records nothing")
+          "stale record rechecked, mismatch at install records nothing; "
+          "0.7.5 mm-ipod launcher link at install records the stock copy size (no copy: no record)")
 
 
 if __name__ == "__main__":

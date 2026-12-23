@@ -11,7 +11,12 @@ from compare_audi_interfaces import file_offset
 # EU wired v0.4.x cards ship).
 EXPECTED={'0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706',
           '68d4ba4758b0b94cbd1a8ddee5374d64fe87fdd6cf00f44ccb52891ea78083e9',
-          '16ce48ead8d6d9f20fd725dd185348189759183881090fe575af3fc261d23eef'}
+          '16ce48ead8d6d9f20fd725dd185348189759183881090fe575af3fc261d23eef',
+          # 0.7.5: MU0816 (MU0815 relinked; same RPATH form, output a044eb2e)
+          # and MU1101 (MU1394 relinked; output c0e5d47a). The same edit on
+          # the MU0815 stock (c5e2503c) gives its wired 6321ba7b.
+          '10c4396eea535befebb3298802a7d039dd8ca75258db7465660eb6bcee1a49db',
+          '17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5'}
 DEPENDENCY=b'/mnt/app/root/pcm4-projection/libpcm4-carplay.so'
 
 def patch(source):

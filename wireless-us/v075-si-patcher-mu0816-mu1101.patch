@@ -1,0 +1,80 @@
+--- /home/chengyu/dev/pcm4-qnx-toolchain/pcm4-region/er-si/si_wireless_patcher.py	2026-12-17 19:23:04.772408032 -0800
++++ si_wireless_patcher.py	2026-12-22 13:05:36.621165419 -0800
+@@ -117,6 +117,32 @@
+     0x1808e0: 0x17f960,
+ }
+ 
++# MU0816 (seen on train P0816, JP-market car; rel/CLU8_ASIA, 5.49.12 SR3) smartphone_integrator
++# 15e1fc29: the CN MU0815 code relinked. Every MU0815 signature and call site
++# sits at its CN address + 8, except handler_event (0x1302f4 -> 0x132cfc,
++# its first BL reaches the same ev_ctor at another address); record_ctor and
++# the re-arm tail differ only in BL displacements. Same object layout as CN:
++# job slot +0x14, kick at 0x17f968 with the CN byte test at +88.
++PCM4_MU0816_SI_SHA256 = '15e1fc29d85f32710a2bbc8d257437a3d0de2fbc13f827c5f2f72d4414f4986e'
++PCM4_MU0816_REARM_POST = binascii.unhexlify('08c08ce2000c8de900c08de521cefeebf004c4e1f4d08de2')
++PCM4_MU0816_SI_SIGNATURES = {name: (va + 8, code) for name, (va, code) in PCM4_MU0815_SI_SIGNATURES.items()}
++PCM4_MU0816_SI_SIGNATURES['handler_event'] = (0x132cfc, '70402de90040a0e10150a0e151f8ffeb082094e5040bd4ed00c095e50010a0e3040bc0ed1cc080e5082080e57040bde8')
++PCM4_MU0816_SI_SIGNATURES['record_ctor'] = (0x169e48, '70402de9170bdfed0040a0e1020bc0ed0050a0e3200080e2b051c4e10560a0e1b251c4e11450c4e51550c4e51650c4e5185084e51c5084e5afacfeeb480084e2adacfeeb700084e2abacfeeb0030e0e39c5084e50400a0e1a050c4e5983084e57080bde8')
++PCM4_MU0816_SI_SITES = {us: cn + 8 for us, cn in PCM4_MU0815_SI_SITES.items()}
++
++# MU1101 (seen on train P1101, CN-market car; dev/main, 5.51.6 SR1) smartphone_integrator b33dd55b:
++# the ER MU1394 code relinked. Every MU1394 signature and call site sits at
++# its MU1476 address + 8, except handler_event (0x1267e8 -> 0x126cf8, same
++# bytes); record_ctor and the re-arm tail differ only in BL displacements.
++# Same object layout as ER/US: job slot +0x1c, kick at 0x1808e8 with the US
++# word test at +88.
++PCM4_MU1101_SI_SHA256 = 'b33dd55be332652ced99cfb8fec742ed79cff4462b6e59698184448477bc903b'
++PCM4_MU1101_REARM_POST = binascii.unhexlify('08c08ce2000c8de900c08de5b5b1feebf004c4e1f4d08de2')
++PCM4_MU1101_SI_SIGNATURES = {name: (va + 8, code) for name, (va, code) in PCM4_MU1394_SI_SIGNATURES.items()}
++PCM4_MU1101_SI_SIGNATURES['handler_event'] = (0x126cf8, PCM4_MU1394_SI_SIGNATURES['handler_event'][1])
++PCM4_MU1101_SI_SIGNATURES['record_ctor'] = (0x16ae98, '70402de9170bdfed0040a0e1020bc0ed0050a0e3200080e2b051c4e10560a0e1b251c4e11450c4e51550c4e51650c4e5185084e51c5084e5bdadfeeb480084e2bbadfeeb700084e2b9adfeeb0030e0e39c5084e50400a0e1a050c4e5983084e57080bde8')
++PCM4_MU1101_SI_SITES = {us: us + 8 for us in PCM4_MU0815_SI_SITES}
++
+ JOB_PROLOGUE = binascii.unhexlify('10402de90040a0e1080090e5')
+ 
+ SI_SIGS = (
+@@ -337,7 +363,17 @@
+     is_pcm4_mu1476 = stock_sha256 == PCM4_MU1476_SI_SHA256
+     is_pcm4_mu0815 = stock_sha256 == PCM4_MU0815_SI_SHA256
+     is_pcm4_mu1394 = stock_sha256 == PCM4_MU1394_SI_SHA256
+-    if is_pcm4_mu1394:
++    is_pcm4_mu0816 = stock_sha256 == PCM4_MU0816_SI_SHA256
++    is_pcm4_mu1101 = stock_sha256 == PCM4_MU1101_SI_SHA256
++    if is_pcm4_mu1101:
++        rearm_pre, rearm_new, rearm_post = (
++            PCM4_MU1476_REARM_PRE, PCM4_MU1476_REARM_NEW, PCM4_MU1101_REARM_POST,
++        )
++    elif is_pcm4_mu0816:
++        rearm_pre, rearm_new, rearm_post = (
++            PCM4_MU0815_REARM_PRE, PCM4_MU1476_REARM_NEW, PCM4_MU0816_REARM_POST,
++        )
++    elif is_pcm4_mu1394:
+         rearm_pre, rearm_new, rearm_post = (
+             PCM4_MU1476_REARM_PRE, PCM4_MU1476_REARM_NEW, PCM4_MU1394_REARM_POST,
+         )
+@@ -486,10 +522,14 @@
+ 
+     # 5. Resolve all 17 masked ARM signatures
+     sigs = {}
+-    if is_pcm4_mu1476 or is_pcm4_mu0815 or is_pcm4_mu1394:
++    if is_pcm4_mu1476 or is_pcm4_mu0815 or is_pcm4_mu1394 or is_pcm4_mu0816 or is_pcm4_mu1101:
+         signatures = (PCM4_MU0815_SI_SIGNATURES if is_pcm4_mu0815 else
++                      PCM4_MU0816_SI_SIGNATURES if is_pcm4_mu0816 else
++                      PCM4_MU1101_SI_SIGNATURES if is_pcm4_mu1101 else
+                       PCM4_MU1394_SI_SIGNATURES if is_pcm4_mu1394 else PCM4_MU1476_SI_SIGNATURES)
+-        sites = PCM4_MU0815_SI_SITES if is_pcm4_mu0815 else {}
++        sites = (PCM4_MU0815_SI_SITES if is_pcm4_mu0815 else
++                 PCM4_MU0816_SI_SITES if is_pcm4_mu0816 else
++                 PCM4_MU1101_SI_SITES if is_pcm4_mu1101 else {})
+         def site_at(us_address):
+             return sites.get(us_address, us_address)
+ 
+@@ -511,7 +551,7 @@
+         # The FakeConnect job calls slot +0x1c in Porsche. Its listener thunk
+         # dereferences the app argument and tail-calls the controller.
+         job_dispatch_off = v2f(loads, job_exec + 0x28)
+-        if job_dispatch_off is None or struct.unpack_from('<I', raw, job_dispatch_off)[0] != (0xe5933014 if is_pcm4_mu0815 else 0xe593301c):
++        if job_dispatch_off is None or struct.unpack_from('<I', raw, job_dispatch_off)[0] != (0xe5933014 if (is_pcm4_mu0815 or is_pcm4_mu0816) else 0xe593301c):
+             return None, 'Porsche FakeConnect job slot mismatch'
+         thunk_branch = sigs['listener_dispatch'] + 0xc
+         thunk_off = v2f(loads, thunk_branch)

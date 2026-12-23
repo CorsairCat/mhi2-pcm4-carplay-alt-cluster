@@ -2,8 +2,8 @@
 """Build a combined wireless CarPlay SD card for one region from shared parts.
 
     package_region.py --region all OUTPUT.zip            (universal card, the release)
-    package_region.py --region us-mu1476 OUTPUT.zip
-    package_region.py --region cn-k0816-mu0815 OUTPUT.zip [--compare A21.zip]
+    package_region.py --region mu1476 OUTPUT.zip
+    package_region.py --region mu0815 OUTPUT.zip [--compare A21.zip]
     package_region.py --region all --activate PROFILE UNIVERSAL.zip OUTPUT.zip
 
 The universal card holds every region card's shared files once and each
@@ -146,7 +146,7 @@ MARKERS = {
     "pcm4ac-alt-reconnect": b"Wireless Alt Screen via the paired stream-111 bridge; SI and daemon share the phone policy for Bluetooth reconnect.\n",
     "pcm4ac-drain-bound": b"Bound SI wireless drain and A9 evidence collection.\n",
     "pcm4ac-hmi-callback": b"Enable the CN Bluetooth callback for the active wireless trial.\n",
-    "pcm4ac-boot-audio-handback": b"0.6.15: saved CarPlay audio left by a wireless session is handed back at boot and on the first CarPlay audio focus (MU0815 HMI add-on).\n",
+    "pcm4ac-boot-audio-handback": b"0.6.15: saved CarPlay audio left by a wireless session is handed back at boot and on the first CarPlay audio focus (HMI add-on).\n",
     "pcm4ac-hmi-evidence": b"Java 1.4 SMI hooks, WLAN CarPlay HMI transition fixes and a searchable payload directory.\n",
     "pcm4ac-hmi-settle": b"Delay wireless ACTIVATE until the HMI has discovered the phone; SMI evidence.\n",
     "pcm4ac-iap2-align": b"Car data (range, outside temperature, range warning, speed) to the iPhone over wired and wireless iAP2; wired config offers wireless CarPlay; wireless identity matches the wired one.\n",
@@ -311,11 +311,10 @@ def region_config(name):
         raise ValueError("The pcm4ac-iap2-align marker must follow iap2_align.")
     if ("pcm4ac-alt-reconnect" in markers) != (conf["alt_screen_wireless"] == "on"):
         raise ValueError("The pcm4ac-alt-reconnect marker must follow alt_screen_wireless.")
-    # 0.6.15: the boot audio hand-back is built into the MU0815 HMI add-on only.
+    # 0.6.15: the boot audio hand-back is built into the HMI add-on (0.7.5: every profile's;
+    # replace_hmi checks that the add-on jar and this switch agree).
     if ("pcm4ac-boot-audio-handback" in markers) != (conf["boot_audio_handback"] == "on"):
         raise ValueError("The pcm4ac-boot-audio-handback marker must follow boot_audio_handback.")
-    if conf["boot_audio_handback"] == "on" and conf["si_layout"] != "mu0815":
-        raise ValueError("boot_audio_handback is for the MU0815 profile only.")
     return conf
 
 
@@ -517,7 +516,7 @@ def package(region, output):
             helpers.add(BT_LISTENER)
     check_zoom_jar(jar_path)
     check_tbt_jar(jar_path)
-    # 0.6.15: the boot audio hand-back (MU0815 add-on only) also replaces LastmodeHandler.
+    # 0.6.15: the boot audio hand-back also replaces LastmodeHandler (0.7.5: in every add-on).
     with ZipFile(BytesIO(jar_path.read_bytes())) as built:
         boot = {LASTMODE, BOOT_AUDIO} & set(built.namelist())
     if (conf["boot_audio_handback"] == "on") != (len(boot) == 2) or len(boot) == 1:
@@ -901,7 +900,14 @@ def identity_manifest(files, conf):
 # SI, stock dio_manager, libutil, lsd.jxe) tell it from MU1476. ER (MU1394)
 # differs from all three in libairplay, NvSS, NvMedia, SI, btstack, dio_manager,
 # libutil, lsd.jxe and the PF profiles.
-UNIVERSAL = ("cn-k0816-mu0815", "us-mu1476", "cn-p1502-mu1502", "er-k5126-mu1394")
+# 0.7.5: mu0816 is the MU0815 code relinked and mu1101 the MU1394 code
+# relinked; each differs from its parent in factory btstack and SI, stock
+# dio_manager, libutil and lsd.jxe, so no two profiles can both hold.
+# 0.7.5: profile ids are the MU only (until 0.7.4: cn-k0816-mu0815, us-mu1476,
+# cn-p1502-mu1502, er-k5126-mu1394). The id names the conf, the card and the
+# universal card's profile folder and is written to the install record; no
+# script compares it, so a unit installed under an old id upgrades as before.
+UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101")
 SELECT = "pcm4-select/"
 SELECT_SCRIPTS = {"select.sh": "region-select.sh", "identity-check.sh": "identity-check.sh"}
 
@@ -1079,9 +1085,9 @@ wired CarPlay files) and removes the add-ons. Restart PCM once.
 - Restore factory firewall: the firewall only, then restart
 - Verify SD1 writes
 """
-UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394)
+UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394, MU0816, MU1101)
 
-One SD card for four firmware profiles. Every PCM4 menu action first runs
+One SD card for six firmware profiles. Every PCM4 menu action first runs
 pcm4-select/select.sh on MMX. It hashes every file listed in each profile's
 pcm4-select/profiles/<profile>/identity.manifest (the firmware libraries,
 binaries, HMI image, iAP2 config and PF profiles the CarPlay stack patches,

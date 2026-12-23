@@ -1,0 +1,442 @@
+--- pcm4-v0702-hook/hook/wireless/receiver_bridge/dio_symbols.h	2026-12-17 19:33:54.172213217 -0800
++++ pcm4-v075-hook/hook/wireless/receiver_bridge/dio_symbols.h	2026-12-22 13:02:10.745102663 -0800
+@@ -1062,6 +1062,188 @@
+     {0xe5dd300eu, 0xffffffffu}, {0xe3130001u, 0xffffffffu},
+ };
+ 
++/* MU0816 (train P0816, seen on a JP-market unit; rel/CLU8_ASIA, 5.49.12 SR3) dio_manager 10c4396e: the CN
++ * MU0815 code relinked (CDIOManager vtable 0x1a49e0). Manager, property,
++ * SI and location code sit at the CN addresses; the now-playing cluster
++ * moved by +0x126c/+0x1268. Arrays below are the words of the MU0816 copy for
++ * the CN arrays that do not match as they are (branch displacements and
++ * literal offsets only; every branch reaches the same code or PLT entry). */
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_INIT[] = {
++    {0xe92d45f0u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe59f53a8u, 0xffffffffu},
++    {0xe24dd01cu, 0xffffffffu}, {0xe1a06001u, 0xffffffffu}, {0xe1a08002u, 0xffffffffu},
++    {0xe08f5005u, 0xffffffffu}, {0xebfef910u, 0xffffffffu}, {0xe5846050u, 0xffffffffu},
++    {0xe59f3390u, 0xffffffffu}, {0xe3a00e31u, 0xffffffffu}, {0xe7957003u, 0xffffffffu},
++    {0xe1a01007u, 0xffffffffu}, {0xebfe7eb6u, 0xffffffffu}, {0xe2841040u, 0xffffffffu},
++    {0xe1a06000u, 0xffffffffu}, {0xebffa33bu, 0xffffffffu}, {0xe3560000u, 0xffffffffu},
++    {0xe5846038u, 0xffffffffu}, {0x0a000085u, 0xffffffffu}, {0xe3a00070u, 0xffffffffu},
++    {0xe1a01007u, 0xffffffffu}, {0xebfe7eadu, 0xffffffffu}, {0xe1a06000u, 0xffffffffu},
++    {0xebffc893u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_SI_SVC_SETUP[] = {
++    {0xe92d4ff0u, 0xffffffffu}, {0xe59f42a8u, 0xffffffffu}, {0xe59f52a8u, 0xffffffffu},
++    {0xe1a06000u, 0xffffffffu}, {0xe08f4004u, 0xffffffffu}, {0xe24dd0acu, 0xffffffffu},
++    {0xe7940005u, 0xffffffffu}, {0xe1d033f8u, 0xffffffffu}, {0xe3530002u, 0xffffffffu},
++    {0xda000014u, 0xffffffffu}, {0xe3a0000fu, 0xffffffffu}, {0xebff265du, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_TRACK_QUEUE[] = {
++    {0xe5903018u, 0xffffffffu}, {0xe92d4010u, 0xffffffffu}, {0xe3530000u, 0xffffffffu},
++    {0x13a02000u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0x15802018u, 0xffffffffu},
++    {0x0a000007u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu},
++    {0xe1a00003u, 0xffffffffu}, {0xe3a01000u, 0xffffffffu}, {0xedc30b04u, 0xffffffffu},
++    {0xe5832008u, 0xffffffffu}, {0xe8bd4010u, 0xffffffffu}, {0xea003729u, 0xffffffffu},
++    {0xeb000259u, 0xffffffffu}, {0xe1a03000u, 0xffffffffu}, {0xeafffff4u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_PLAYBACK_QUEUE[] = {
++    {0xe590301cu, 0xffffffffu}, {0xe92d4010u, 0xffffffffu}, {0xe3530000u, 0xffffffffu},
++    {0x13a02000u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0x1580201cu, 0xffffffffu},
++    {0x0a000007u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu},
++    {0xe1a00003u, 0xffffffffu}, {0xe3a01000u, 0xffffffffu}, {0xedc30b04u, 0xffffffffu},
++    {0xe5832008u, 0xffffffffu}, {0xe8bd4010u, 0xffffffffu}, {0xea003749u, 0xffffffffu},
++    {0xeb00025bu, 0xffffffffu}, {0xe1a03000u, 0xffffffffu}, {0xeafffff4u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_ELAPSED[] = {
++    {0xe92d4070u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe1a05001u, 0xffffffffu},
++    {0xeb000255u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu},
++    {0xe3a01000u, 0xffffffffu}, {0xe580501cu, 0xffffffffu}, {0xedc00b04u, 0xffffffffu},
++    {0xe5802008u, 0xffffffffu}, {0xe8bd4070u, 0xffffffffu}, {0xea003758u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_TRACK_LAYOUT[] = {
++    {0xe3a03000u, 0xffffffffu}, {0xe1a00008u, 0xffffffffu}, {0xe5843028u, 0xffffffffu},
++    {0xe1a01007u, 0xffffffffu}, {0xe2846054u, 0xffffffffu}, {0xebffa635u, 0xffffffffu},
++    {0xe1a0000au, 0xffffffffu}, {0xe1a01007u, 0xffffffffu}, {0xe1a0500du, 0xffffffffu},
++    {0xebffa697u, 0xffffffffu}, {0xe1a02008u, 0xffffffffu}, {0xe1a0300au, 0xffffffffu},
++    {0xe28d8050u, 0xffffffffu}, {0xe1a0000du, 0xffffffffu}, {0xe1a01007u, 0xffffffffu},
++    {0xebffa5d4u, 0xffffffffu}, {0xe28da060u, 0xffffffffu}, {0xe1a00008u, 0xffffffffu},
++    {0xe1a01006u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_PLAYBACK_LAYOUT[] = {
++    {0xe280500cu, 0xffffffffu}, {0xe28d6010u, 0xffffffffu}, {0xe3a02000u, 0xffffffffu},
++    {0xe1a01005u, 0xffffffffu}, {0xe5802008u, 0xffffffffu}, {0xe5832000u, 0xffffffffu},
++    {0xe1a00006u, 0xffffffffu}, {0xe5832004u, 0xffffffffu}, {0xe28d4020u, 0xffffffffu},
++    {0xebffa660u, 0xffffffffu}, {0xe1a00004u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_LISTENER_OWNER[] = {
++    {0xe2840008u, 0xffffffffu}, {0xebff362fu, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_LISTENER_RESOLVE[] = {
++    {0xe92d4070u, 0xffffffffu}, {0xed2d8b02u, 0xffffffffu}, {0xe59f4050u, 0xffffffffu},
++    {0xec410b18u, 0xffffffffu}, {0xe59f504cu, 0xffffffffu}, {0xe08f4004u, 0xffffffffu},
++    {0xe7940005u, 0xffffffffu}, {0xebffa0e1u, 0xffffffffu}, {0xe3500000u, 0xffffffffu},
++    {0x0a000000u, 0xffffffffu}, {0xebffa34bu, 0xffffffffu}, {0xe59f3034u, 0xffffffffu},
++    {0xec510b18u, 0xffffffffu}, {0xe7942003u, 0xffffffffu}, {0xeb002adfu, 0xffffffffu},
++    {0xe1a06000u, 0xffffffffu}, {0xe7940005u, 0xffffffffu}, {0xebffa2a5u, 0xffffffffu},
++    {0xe3500000u, 0xffffffffu}, {0x0a000000u, 0xffffffffu}, {0xebffa0efu, 0xffffffffu},
++    {0xe1a00006u, 0xffffffffu}, {0xecbd8b02u, 0xffffffffu}, {0xe8bd8070u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_LISTENER_EXACT[] = {
++    {0xeb0003dau, 0xffffffffu}, {0xe3500000u, 0xffffffffu}, {0x0afffff9u, 0xffffffffu},
++    {0xe590301cu, 0xffffffffu}, {0xe285101cu, 0xffffffffu}, {0xe280001cu, 0xffffffffu},
++    {0xe5933004u, 0xffffffffu}, {0xe12fff33u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_TARGET_0[] = {
++    {0xe92d47f0u, 0xffffffffu}, {0xe59f40c8u, 0xffffffffu}, {0xe59f50c8u, 0xffffffffu},
++    {0xe1a06000u, 0xffffffffu}, {0xe08f4004u, 0xffffffffu}, {0xe1a07001u, 0xffffffffu},
++    {0xe7940005u, 0xffffffffu}, {0xebffa088u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_NP_TARGET_2[] = {
++    {0xe5926008u, 0xffffffffu}, {0xe7940005u, 0xffffffffu}, {0xebffa235u, 0xffffffffu},
++    {0xe3500000u, 0xffffffffu}, {0x0a000000u, 0xffffffffu}, {0xebffa07fu, 0xffffffffu},
++    {0xe1a00006u, 0xffffffffu}, {0xe8bd87f0u, 0xffffffffu}, {0xe5923004u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU0816_LOC_DISPATCH[] = {
++    {0xe92d4010u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe5900008u, 0xffffffffu},
++    {0xebfffef0u, 0xffffffffu}, {0xe3500000u, 0xffffffffu}, {0x0a000004u, 0xffffffffu},
++    {0xe5903004u, 0xffffffffu}, {0xe284101cu, 0xffffffffu}, {0xe2800004u, 0xffffffffu},
++    {0xe5933008u, 0xffffffffu}, {0xe12fff33u, 0xffffffffu}, {0xe3a00000u, 0xffffffffu},
++    {0xe8bd8010u, 0xffffffffu},
++};
++
++/* MU1101 (train P1101, seen on a CN-market unit; dev/main, 5.51.6 SR1) dio_manager 17bde898: the ER
++ * MU1394 code relinked, with the same CDIOManager vtable (0x1a6560) and the
++ * same manager, property, SI and location code at the ER addresses. Only the
++ * now-playing cluster moved (-0x4ae8, -0x5f9c, -0x5770, -0x6c28); the ER
++ * group-H row is tried first and this row only when the ER row does not
++ * match. Words differ from ER only in branch displacements. */
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_TRACK_PAYLOAD[] = {
++    {0xe92d4010u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe5900018u, 0xffffffffu},
++    {0xe3500000u, 0xffffffffu}, {0x0a000004u, 0xffffffffu}, {0xe280001cu, 0xffffffffu},
++    {0xeb0002c2u, 0xffffffffu}, {0xe5940018u, 0xffffffffu}, {0xe280001cu, 0xffffffffu},
++    {0xe8bd8010u, 0xffffffffu}, {0xebfffc0du, 0xffffffffu}, {0xe5840018u, 0xffffffffu},
++    {0xe280001cu, 0xffffffffu}, {0xe8bd8010u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_TRACK_QUEUE[] = {
++    {0xe5903018u, 0xffffffffu}, {0xe92d4010u, 0xffffffffu}, {0xe3530000u, 0xffffffffu},
++    {0x13a02000u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0x15802018u, 0xffffffffu},
++    {0x0a000007u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu},
++    {0xe1a00003u, 0xffffffffu}, {0xe3a01000u, 0xffffffffu}, {0xedc30b04u, 0xffffffffu},
++    {0xe5832008u, 0xffffffffu}, {0xe8bd4010u, 0xffffffffu}, {0xea004387u, 0xffffffffu},
++    {0xebfffc1au, 0xffffffffu}, {0xe1a03000u, 0xffffffffu}, {0xeafffff4u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_PLAYBACK_PAYLOAD[] = {
++    {0xe92d4010u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe590001cu, 0xffffffffu},
++    {0xe3500000u, 0xffffffffu}, {0x0a000004u, 0xffffffffu}, {0xe280001cu, 0xffffffffu},
++    {0xeb0002c3u, 0xffffffffu}, {0xe594001cu, 0xffffffffu}, {0xe280001cu, 0xffffffffu},
++    {0xe8bd8010u, 0xffffffffu}, {0xebfffc11u, 0xffffffffu}, {0xe584001cu, 0xffffffffu},
++    {0xe280001cu, 0xffffffffu}, {0xe8bd8010u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_PLAYBACK_QUEUE[] = {
++    {0xe590301cu, 0xffffffffu}, {0xe92d4010u, 0xffffffffu}, {0xe3530000u, 0xffffffffu},
++    {0x13a02000u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0x1580201cu, 0xffffffffu},
++    {0x0a000007u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu},
++    {0xe1a00003u, 0xffffffffu}, {0xe3a01000u, 0xffffffffu}, {0xedc30b04u, 0xffffffffu},
++    {0xe5832008u, 0xffffffffu}, {0xe8bd4010u, 0xffffffffu}, {0xea0043a7u, 0xffffffffu},
++    {0xebfffc1eu, 0xffffffffu}, {0xe1a03000u, 0xffffffffu}, {0xeafffff4u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_ELAPSED[] = {
++    {0xe92d4070u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe1a05001u, 0xffffffffu},
++    {0xebfffc1au, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu},
++    {0xe3a01000u, 0xffffffffu}, {0xe580501cu, 0xffffffffu}, {0xedc00b04u, 0xffffffffu},
++    {0xe5802008u, 0xffffffffu}, {0xe8bd4070u, 0xffffffffu}, {0xea0043b6u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_TRACK_LAYOUT[] = {
++    {0xe3a03000u, 0xffffffffu}, {0xe1a00008u, 0xffffffffu}, {0xe5843028u, 0xffffffffu},
++    {0xe1a01007u, 0xffffffffu}, {0xe2846054u, 0xffffffffu}, {0xebffb79du, 0xffffffffu},
++    {0xe1a0000au, 0xffffffffu}, {0xe1a01007u, 0xffffffffu}, {0xe1a0500du, 0xffffffffu},
++    {0xebffb7fcu, 0xffffffffu}, {0xe1a02008u, 0xffffffffu}, {0xe1a0300au, 0xffffffffu},
++    {0xe28d8050u, 0xffffffffu}, {0xe1a0000du, 0xffffffffu}, {0xe1a01007u, 0xffffffffu},
++    {0xebffb73cu, 0xffffffffu}, {0xe28da060u, 0xffffffffu}, {0xe1a00008u, 0xffffffffu},
++    {0xe1a01006u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_PLAYBACK_LAYOUT[] = {
++    {0xe280500cu, 0xffffffffu}, {0xe28d6010u, 0xffffffffu}, {0xe3a02000u, 0xffffffffu},
++    {0xe1a01005u, 0xffffffffu}, {0xe5802008u, 0xffffffffu}, {0xe5832000u, 0xffffffffu},
++    {0xe1a00006u, 0xffffffffu}, {0xe5832004u, 0xffffffffu}, {0xe28d4020u, 0xffffffffu},
++    {0xebffb7c8u, 0xffffffffu}, {0xe1a00004u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_LISTENER_OWNER[] = {
++    {0xe2840008u, 0xffffffffu}, {0xebff1b6bu, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_LISTENER_RESOLVE[] = {
++    {0xe92d4070u, 0xffffffffu}, {0xed2d8b02u, 0xffffffffu}, {0xe59f4050u, 0xffffffffu},
++    {0xec410b18u, 0xffffffffu}, {0xe59f504cu, 0xffffffffu}, {0xe08f4004u, 0xffffffffu},
++    {0xe7940005u, 0xffffffffu}, {0xebffbc90u, 0xffffffffu}, {0xe3500000u, 0xffffffffu},
++    {0x0a000000u, 0xffffffffu}, {0xebffbef1u, 0xffffffffu}, {0xe59f3034u, 0xffffffffu},
++    {0xec510b18u, 0xffffffffu}, {0xe7942003u, 0xffffffffu}, {0xeb003d00u, 0xffffffffu},
++    {0xe1a06000u, 0xffffffffu}, {0xe7940005u, 0xffffffffu}, {0xebffbe4eu, 0xffffffffu},
++    {0xe3500000u, 0xffffffffu}, {0x0a000000u, 0xffffffffu}, {0xebffbc9bu, 0xffffffffu},
++    {0xe1a00006u, 0xffffffffu}, {0xecbd8b02u, 0xffffffffu}, {0xe8bd8070u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_LISTENER_EXACT[] = {
++    {0xeb000206u, 0xffffffffu}, {0xe3500000u, 0xffffffffu}, {0x0afffff9u, 0xffffffffu},
++    {0xe590301cu, 0xffffffffu}, {0xe285101cu, 0xffffffffu}, {0xe280001cu, 0xffffffffu},
++    {0xe5933018u, 0xffffffffu}, {0xe12fff33u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_TARGET_0[] = {
++    {0xe92d47f0u, 0xffffffffu}, {0xe59f40c8u, 0xffffffffu}, {0xe59f50c8u, 0xffffffffu},
++    {0xe1a06000u, 0xffffffffu}, {0xe08f4004u, 0xffffffffu}, {0xe1a07001u, 0xffffffffu},
++    {0xe7940005u, 0xffffffffu}, {0xebffbc37u, 0xffffffffu},
++};
++static const struct dio_arm_word DIO_SIG_PCM4_MU1101_NP_TARGET_2[] = {
++    {0xe5926008u, 0xffffffffu}, {0xe7940005u, 0xffffffffu}, {0xebffbddeu, 0xffffffffu},
++    {0xe3500000u, 0xffffffffu}, {0x0a000000u, 0xffffffffu}, {0xebffbc2bu, 0xffffffffu},
++    {0xe1a00006u, 0xffffffffu}, {0xe8bd87f0u, 0xffffffffu}, {0xe5923004u, 0xffffffffu},
++};
++
+ static const struct dio_arm_word DIO_SIG_NP_TRACK[] = {
+     {0xe92d4070u, 0xffffffffu}, {0xe1a05001u, 0xffffffffu}, {0xe1a06000u, 0xffffffffu}, {0xeb000000u, 0xff000000u},
+     {0xe1a01005u, 0xffffffffu}, {0xedd60b04u, 0xffffffffu}, {0xe5962008u, 0xffffffffu}, {0xe4d13004u, 0xffffffffu},
+@@ -1178,6 +1360,106 @@
+     return count == 1u;
+ }
+ 
++/* Group H rows: payload, queue, playback payload, playback queue, elapsed,
++ * the two layouts, listener drop/owner/resolve/exact, and the three targets,
++ * in that order. Every entry must match exactly at its address. */
++struct dio_np_sig { uint32_t at; const struct dio_arm_word *sig; size_t len; };
++#define DIO_NP(addr, arr) { addr, arr, DIO_ARRAY_LEN(arr) }
++
++static const struct dio_np_sig DIO_NP_MU1476[14] = {
++    DIO_NP(0x125f80u, DIO_SIG_PCM4_NP_TRACK_PAYLOAD),
++    DIO_NP(0x125f38u, DIO_SIG_PCM4_NP_TRACK_QUEUE),
++    DIO_NP(0x125f00u, DIO_SIG_PCM4_NP_PLAYBACK_PAYLOAD),
++    DIO_NP(0x125eb8u, DIO_SIG_PCM4_NP_PLAYBACK_QUEUE),
++    DIO_NP(0x125e88u, DIO_SIG_PCM4_NP_ELAPSED),
++    DIO_NP(0x1273f8u, DIO_SIG_PCM4_NP_TRACK_LAYOUT),
++    DIO_NP(0x12733cu, DIO_SIG_PCM4_NP_PLAYBACK_LAYOUT),
++    DIO_NP(0x1261c8u, DIO_SIG_PCM4_NP_LISTENER_DROP),
++    DIO_NP(0x15cae0u, DIO_SIG_PCM4_NP_LISTENER_OWNER),
++    DIO_NP(0x126400u, DIO_SIG_PCM4_NP_LISTENER_RESOLVE),
++    DIO_NP(0x1259bcu, DIO_SIG_PCM4_NP_LISTENER_EXACT),
++    DIO_NP(0x126564u, DIO_SIG_PCM4_NP_TARGET_0),
++    DIO_NP(0x1265b0u, DIO_SIG_PCM4_NP_TARGET_1),
++    DIO_NP(0x1265fcu, DIO_SIG_PCM4_NP_TARGET_2),
++};
++
++static const struct dio_np_sig DIO_NP_MU0815[14] = {
++    DIO_NP(0x127b38u, DIO_SIG_PCM4_MU0815_NP_TRACK_PAYLOAD),
++    DIO_NP(0x127af0u, DIO_SIG_PCM4_MU0815_NP_TRACK_QUEUE),
++    DIO_NP(0x127ab8u, DIO_SIG_PCM4_MU0815_NP_PLAYBACK_PAYLOAD),
++    DIO_NP(0x127a70u, DIO_SIG_PCM4_MU0815_NP_PLAYBACK_QUEUE),
++    DIO_NP(0x127a40u, DIO_SIG_PCM4_MU0815_NP_ELAPSED),
++    DIO_NP(0x1275e4u, DIO_SIG_PCM4_MU0815_NP_TRACK_LAYOUT),
++    DIO_NP(0x127528u, DIO_SIG_PCM4_MU0815_NP_PLAYBACK_LAYOUT),
++    DIO_NP(0x128998u, DIO_SIG_PCM4_MU0815_NP_LISTENER_DROP),
++    DIO_NP(0x15c4e0u, DIO_SIG_PCM4_MU0815_NP_LISTENER_OWNER),
++    DIO_NP(0x128b84u, DIO_SIG_PCM4_MU0815_NP_LISTENER_RESOLVE),
++    DIO_NP(0x127d74u, DIO_SIG_PCM4_MU0815_NP_LISTENER_EXACT),
++    DIO_NP(0x128ce8u, DIO_SIG_PCM4_MU0815_NP_TARGET_0),
++    DIO_NP(0x128d34u, DIO_SIG_PCM4_MU0815_NP_TARGET_1),
++    DIO_NP(0x128d80u, DIO_SIG_PCM4_MU0815_NP_TARGET_2),
++};
++
++static const struct dio_np_sig DIO_NP_MU0816[14] = {
++    DIO_NP(0x128da4u, DIO_SIG_PCM4_MU0815_NP_TRACK_PAYLOAD),
++    DIO_NP(0x128d5cu, DIO_SIG_PCM4_MU0816_NP_TRACK_QUEUE),
++    DIO_NP(0x128d24u, DIO_SIG_PCM4_MU0815_NP_PLAYBACK_PAYLOAD),
++    DIO_NP(0x128cdcu, DIO_SIG_PCM4_MU0816_NP_PLAYBACK_QUEUE),
++    DIO_NP(0x128cacu, DIO_SIG_PCM4_MU0816_NP_ELAPSED),
++    DIO_NP(0x128850u, DIO_SIG_PCM4_MU0816_NP_TRACK_LAYOUT),
++    DIO_NP(0x128794u, DIO_SIG_PCM4_MU0816_NP_PLAYBACK_LAYOUT),
++    DIO_NP(0x129c00u, DIO_SIG_PCM4_MU0815_NP_LISTENER_DROP),
++    DIO_NP(0x15c4e0u, DIO_SIG_PCM4_MU0816_NP_LISTENER_OWNER),
++    DIO_NP(0x129decu, DIO_SIG_PCM4_MU0816_NP_LISTENER_RESOLVE),
++    DIO_NP(0x128fe0u, DIO_SIG_PCM4_MU0816_NP_LISTENER_EXACT),
++    DIO_NP(0x129f50u, DIO_SIG_PCM4_MU0816_NP_TARGET_0),
++    DIO_NP(0x129f9cu, DIO_SIG_PCM4_MU0815_NP_TARGET_1),
++    DIO_NP(0x129fe8u, DIO_SIG_PCM4_MU0816_NP_TARGET_2),
++};
++
++static const struct dio_np_sig DIO_NP_MU1394[14] = {
++    DIO_NP(0x128bfcu, DIO_SIG_PCM4_MU1394_NP_TRACK_PAYLOAD),
++    DIO_NP(0x128bb4u, DIO_SIG_PCM4_MU1394_NP_TRACK_QUEUE),
++    DIO_NP(0x128b7cu, DIO_SIG_PCM4_MU1394_NP_PLAYBACK_PAYLOAD),
++    DIO_NP(0x128b34u, DIO_SIG_PCM4_MU1394_NP_PLAYBACK_QUEUE),
++    DIO_NP(0x128b04u, DIO_SIG_PCM4_MU1394_NP_ELAPSED),
++    DIO_NP(0x12ac24u, DIO_SIG_PCM4_MU1394_NP_TRACK_LAYOUT),
++    DIO_NP(0x12ab68u, DIO_SIG_PCM4_MU1394_NP_PLAYBACK_LAYOUT),
++    DIO_NP(0x128e40u, DIO_SIG_PCM4_MU1394_NP_LISTENER_DROP),
++    DIO_NP(0x15caf8u, DIO_SIG_PCM4_MU1394_NP_LISTENER_OWNER),
++    DIO_NP(0x129078u, DIO_SIG_PCM4_MU1394_NP_LISTENER_RESOLVE),
++    DIO_NP(0x129e74u, DIO_SIG_PCM4_MU1394_NP_LISTENER_EXACT),
++    DIO_NP(0x1291dcu, DIO_SIG_PCM4_MU1394_NP_TARGET_0),
++    DIO_NP(0x129228u, DIO_SIG_PCM4_MU1394_NP_TARGET_1),
++    DIO_NP(0x129274u, DIO_SIG_PCM4_MU1394_NP_TARGET_2),
++};
++
++static const struct dio_np_sig DIO_NP_MU1101[14] = {
++    DIO_NP(0x124114u, DIO_SIG_PCM4_MU1101_NP_TRACK_PAYLOAD),
++    DIO_NP(0x1240ccu, DIO_SIG_PCM4_MU1101_NP_TRACK_QUEUE),
++    DIO_NP(0x124094u, DIO_SIG_PCM4_MU1101_NP_PLAYBACK_PAYLOAD),
++    DIO_NP(0x12404cu, DIO_SIG_PCM4_MU1101_NP_PLAYBACK_QUEUE),
++    DIO_NP(0x12401cu, DIO_SIG_PCM4_MU1101_NP_ELAPSED),
++    DIO_NP(0x124c88u, DIO_SIG_PCM4_MU1101_NP_TRACK_LAYOUT),
++    DIO_NP(0x124bccu, DIO_SIG_PCM4_MU1101_NP_PLAYBACK_LAYOUT),
++    DIO_NP(0x1236d0u, DIO_SIG_PCM4_MU1394_NP_LISTENER_DROP),
++    DIO_NP(0x15caf8u, DIO_SIG_PCM4_MU1101_NP_LISTENER_OWNER),
++    DIO_NP(0x123908u, DIO_SIG_PCM4_MU1101_NP_LISTENER_RESOLVE),
++    DIO_NP(0x12324cu, DIO_SIG_PCM4_MU1101_NP_LISTENER_EXACT),
++    DIO_NP(0x123a6cu, DIO_SIG_PCM4_MU1101_NP_TARGET_0),
++    DIO_NP(0x123ab8u, DIO_SIG_PCM4_MU1394_NP_TARGET_1),
++    DIO_NP(0x123b04u, DIO_SIG_PCM4_MU1101_NP_TARGET_2),
++};
++
++static int dio_np_row_matches(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
++                              const struct dio_np_sig *row)
++{
++    size_t i;
++    for (i = 0; i < 14u; ++i)
++        if (!dio_match_at(rx_mem, rx_va, rx_size, row[i].at, row[i].sig, row[i].len)) return 0;
++    return 1;
++}
++
+ int dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
+                                    const uint8_t *rw_mem, uint32_t rw_va, uint32_t rw_size,
+                                    dio_sym_lookup_fn lookup, void *lookup_ctx,
+@@ -1202,7 +1484,10 @@
+     out->fail_stage = 1;
+     vtv_mgr = lookup("_ZTVN3dio11CDIOManagerE", lookup_ctx);
+     if (!vtv_mgr) return 0;
+-    const int cn_mu0815 = vtv_mgr == 0x1a4858u;
++    /* MU0816 is the MU0815 code relinked: every CN behaviour
++     * (manager size 0x310, CN location callback, SI binding) applies. */
++    const int mu0816 = vtv_mgr == 0x1a49e0u;
++    const int cn_mu0815 = vtv_mgr == 0x1a4858u || mu0816;
+     const int er_mu1394 = vtv_mgr == 0x1a6560u;
+     const int pcm4 = cn_mu0815 || er_mu1394 || vtv_mgr == 0x1a65d8u;
+     out->dio_manager_vptr = vtv_mgr + 8u;
+@@ -1215,8 +1500,8 @@
+         out->manager_new_return = out->init_fn + 0x38u;
+         out->next_new_return = out->init_fn + 0x5cu;
+     } else if (cn_mu0815) {
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, 0x172884u, DIO_SIG_PCM4_MU0815_INIT,
+-                          DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_INIT))) return 0;
++        if (!dio_match_at(rx_mem, rx_va, rx_size, 0x172884u, mu0816 ? DIO_SIG_PCM4_MU0816_INIT : DIO_SIG_PCM4_MU0815_INIT,
++                          mu0816 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0816_INIT) : DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_INIT))) return 0;
+         out->init_fn = 0x172884u;
+         out->manager_new_size = 0x310u;
+         out->manager_new_return = 0x1728bcu;
+@@ -1261,7 +1546,7 @@
+     }
+     if (!dio_scan_unique_bytes(rx_mem, rx_va, rx_size, iface_literal, sizeof(iface_literal), &out->iface_prop))
+         return 0;
+-    if (pcm4 && out->iface_prop != (cn_mu0815 ? 0x1975a8u : er_mu1394 ? 0x198b24u : 0x198ab8u))
++    if (pcm4 && out->iface_prop != (mu0816 ? 0x197734u : cn_mu0815 ? 0x1975a8u : er_mu1394 ? 0x198b24u : 0x198ab8u))
+         return 0;
+ 
+     /* Group D: display dimensions, StartAirPlay, StopAirPlay */
+@@ -1378,8 +1663,8 @@
+     if (!dio_match_at(rx_mem, rx_va, rx_size, out->si_svc_init_fn, DIO_SIG_SI_SVC_INIT, DIO_ARRAY_LEN(DIO_SIG_SI_SVC_INIT)))
+         return 0;
+     if (pcm4) {
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, out->si_svc_setup_fn, (cn_mu0815 ? DIO_SIG_PCM4_MU0815_SI_SVC_SETUP : er_mu1394 ? DIO_SIG_PCM4_MU1394_SI_SVC_SETUP : DIO_SIG_PCM4_MU1476_SI_SVC_SETUP),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_SI_SVC_SETUP) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_SI_SVC_SETUP) : DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1476_SI_SVC_SETUP))))
++        if (!dio_match_at(rx_mem, rx_va, rx_size, out->si_svc_setup_fn, (mu0816 ? DIO_SIG_PCM4_MU0816_SI_SVC_SETUP : cn_mu0815 ? DIO_SIG_PCM4_MU0815_SI_SVC_SETUP : er_mu1394 ? DIO_SIG_PCM4_MU1394_SI_SVC_SETUP : DIO_SIG_PCM4_MU1476_SI_SVC_SETUP),
++                          (mu0816 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0816_SI_SVC_SETUP) : cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_SI_SVC_SETUP) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_SI_SVC_SETUP) : DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1476_SI_SVC_SETUP))))
+             return 0;
+     } else if (!dio_match_at(rx_mem, rx_va, rx_size, out->si_svc_setup_fn, DIO_SIG_SI_SVC_SETUP,
+                              DIO_ARRAY_LEN(DIO_SIG_SI_SVC_SETUP))) {
+@@ -1414,8 +1699,8 @@
+         vtv_iap = lookup("_ZTVN3dio15CIpodAP2ServiceE", lookup_ctx);
+         if (!vtv_iap || !job_table ||
+             !dio_read_u32(rw_mem, rw_va, rw_size, job_table + 0x10u, &dispatch) ||
+-            !dio_match_at(rx_mem, rx_va, rx_size, dispatch, (cn_mu0815 ? DIO_SIG_PCM4_MU0815_LOC_DISPATCH : er_mu1394 ? DIO_SIG_PCM4_MU1394_LOC_DISPATCH : DIO_SIG_PCM4_MU1476_LOC_DISPATCH),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_LOC_DISPATCH) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_LOC_DISPATCH) : DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1476_LOC_DISPATCH))) ||
++            !dio_match_at(rx_mem, rx_va, rx_size, dispatch, (mu0816 ? DIO_SIG_PCM4_MU0816_LOC_DISPATCH : cn_mu0815 ? DIO_SIG_PCM4_MU0815_LOC_DISPATCH : er_mu1394 ? DIO_SIG_PCM4_MU1394_LOC_DISPATCH : DIO_SIG_PCM4_MU1476_LOC_DISPATCH),
++                          (mu0816 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0816_LOC_DISPATCH) : cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_LOC_DISPATCH) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_LOC_DISPATCH) : DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1476_LOC_DISPATCH))) ||
+             !dio_read_u32(rw_mem, rw_va, rw_size, vtv_iap + (cn_mu0815 ? 0x20u : er_mu1394 ? 0x24u : 0x24u), &secondary_base) ||
+             secondary_base != 0xfffffffcu)
+             return 0;
+@@ -1465,42 +1750,19 @@
+ 
+     /* Group H: exact MU1476 queue and listener layout. */
+     if (pcm4) {
++        const struct dio_np_sig *row = cn_mu0815 ? (mu0816 ? DIO_NP_MU0816 : DIO_NP_MU0815)
++                                     : er_mu1394 ? DIO_NP_MU1394 : DIO_NP_MU1476;
+         out->fail_stage = 11;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127b38u : er_mu1394 ? 0x128bfcu : 0x125f80u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_TRACK_PAYLOAD : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_TRACK_PAYLOAD : DIO_SIG_PCM4_NP_TRACK_PAYLOAD),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_TRACK_PAYLOAD) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_TRACK_PAYLOAD) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_TRACK_PAYLOAD)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127af0u : er_mu1394 ? 0x128bb4u : 0x125f38u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_TRACK_QUEUE : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_TRACK_QUEUE : DIO_SIG_PCM4_NP_TRACK_QUEUE),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_TRACK_QUEUE) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_TRACK_QUEUE) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_TRACK_QUEUE)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127ab8u : er_mu1394 ? 0x128b7cu : 0x125f00u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_PLAYBACK_PAYLOAD : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_PLAYBACK_PAYLOAD : DIO_SIG_PCM4_NP_PLAYBACK_PAYLOAD),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_PLAYBACK_PAYLOAD) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_PLAYBACK_PAYLOAD) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_PLAYBACK_PAYLOAD)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127a70u : er_mu1394 ? 0x128b34u : 0x125eb8u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_PLAYBACK_QUEUE : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_PLAYBACK_QUEUE : DIO_SIG_PCM4_NP_PLAYBACK_QUEUE),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_PLAYBACK_QUEUE) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_PLAYBACK_QUEUE) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_PLAYBACK_QUEUE)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127a40u : er_mu1394 ? 0x128b04u : 0x125e88u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_ELAPSED : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_ELAPSED : DIO_SIG_PCM4_NP_ELAPSED),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_ELAPSED) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_ELAPSED) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_ELAPSED)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x1275e4u : er_mu1394 ? 0x12ac24u : 0x1273f8u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_TRACK_LAYOUT : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_TRACK_LAYOUT : DIO_SIG_PCM4_NP_TRACK_LAYOUT),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_TRACK_LAYOUT) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_TRACK_LAYOUT) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_TRACK_LAYOUT)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127528u : er_mu1394 ? 0x12ab68u : 0x12733cu), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_PLAYBACK_LAYOUT : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_PLAYBACK_LAYOUT : DIO_SIG_PCM4_NP_PLAYBACK_LAYOUT),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_PLAYBACK_LAYOUT) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_PLAYBACK_LAYOUT) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_PLAYBACK_LAYOUT)))) return 0;
+-        out->fail_stage = 12;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x128998u : er_mu1394 ? 0x128e40u : 0x1261c8u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_LISTENER_DROP : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_LISTENER_DROP : DIO_SIG_PCM4_NP_LISTENER_DROP),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_LISTENER_DROP) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_LISTENER_DROP) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_LISTENER_DROP)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x15c4e0u : er_mu1394 ? 0x15caf8u : 0x15cae0u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_LISTENER_OWNER : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_LISTENER_OWNER : DIO_SIG_PCM4_NP_LISTENER_OWNER),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_LISTENER_OWNER) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_LISTENER_OWNER) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_LISTENER_OWNER)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x128b84u : er_mu1394 ? 0x129078u : 0x126400u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_LISTENER_RESOLVE : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_LISTENER_RESOLVE : DIO_SIG_PCM4_NP_LISTENER_RESOLVE),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_LISTENER_RESOLVE) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_LISTENER_RESOLVE) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_LISTENER_RESOLVE)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x127d74u : er_mu1394 ? 0x129e74u : 0x1259bcu), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_LISTENER_EXACT : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_LISTENER_EXACT : DIO_SIG_PCM4_NP_LISTENER_EXACT),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_LISTENER_EXACT) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_LISTENER_EXACT) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_LISTENER_EXACT)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x128ce8u : er_mu1394 ? 0x1291dcu : 0x126564u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_TARGET_0 : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_TARGET_0 : DIO_SIG_PCM4_NP_TARGET_0),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_TARGET_0) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_TARGET_0) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_TARGET_0)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x128d34u : er_mu1394 ? 0x129228u : 0x1265b0u), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_TARGET_1 : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_TARGET_1 : DIO_SIG_PCM4_NP_TARGET_1),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_TARGET_1) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_TARGET_1) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_TARGET_1)))) return 0;
+-        if (!dio_match_at(rx_mem, rx_va, rx_size, (cn_mu0815 ? 0x128d80u : er_mu1394 ? 0x129274u : 0x1265fcu), (cn_mu0815 ? DIO_SIG_PCM4_MU0815_NP_TARGET_2 : er_mu1394 ? DIO_SIG_PCM4_MU1394_NP_TARGET_2 : DIO_SIG_PCM4_NP_TARGET_2),
+-                          (cn_mu0815 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU0815_NP_TARGET_2) : er_mu1394 ? DIO_ARRAY_LEN(DIO_SIG_PCM4_MU1394_NP_TARGET_2) : DIO_ARRAY_LEN(DIO_SIG_PCM4_NP_TARGET_2)))) return 0;
+-        out->np_track_payload = (cn_mu0815 ? 0x127b38u : er_mu1394 ? 0x128bfcu : 0x125f80u);
+-        out->np_track = (cn_mu0815 ? 0x127af0u : er_mu1394 ? 0x128bb4u : 0x125f38u);
+-        out->np_playback_payload = (cn_mu0815 ? 0x127ab8u : er_mu1394 ? 0x128b7cu : 0x125f00u);
+-        out->np_playback = (cn_mu0815 ? 0x127a70u : er_mu1394 ? 0x128b34u : 0x125eb8u);
+-        out->np_elapsed = (cn_mu0815 ? 0x127a40u : er_mu1394 ? 0x128b04u : 0x125e88u);
+-        out->np_resolve_listener = (cn_mu0815 ? 0x128ce8u : er_mu1394 ? 0x1291dcu : 0x126564u);
++        if (!dio_np_row_matches(rx_mem, rx_va, rx_size, row)) {
++            if (row != DIO_NP_MU1394 || !dio_np_row_matches(rx_mem, rx_va, rx_size, DIO_NP_MU1101)) return 0;
++            row = DIO_NP_MU1101;
++        }
++        out->np_track_payload = row[0].at;
++        out->np_track = row[1].at;
++        out->np_playback_payload = row[2].at;
++        out->np_playback = row[3].at;
++        out->np_elapsed = row[4].at;
++        out->np_resolve_listener = row[11].at;
+     } else {
+         out->fail_stage = 11;
+         if (!dio_scan_unique(rx_mem, rx_va, rx_size, DIO_SIG_NP_TRACK, DIO_ARRAY_LEN(DIO_SIG_NP_TRACK), &out->np_track))
+--- pcm4-v0702-hook/hook/wireless/receiver_bridge/test_dio_symbols.c	2026-12-12 16:39:23.784706447 -0800
++++ pcm4-v075-hook/hook/wireless/receiver_bridge/test_dio_symbols.c	2026-12-22 13:02:15.801203917 -0800
+@@ -166,6 +166,32 @@
+             assert(s.np_resolve_listener == 0x12a254u);
+         }
+ 
++        /* MU0816 (10c4396e): MU0815 code relinked. */
++        if (eq && strncmp(label, "MU0816", (size_t)(eq - label)) == 0) {
++            assert(s.dio_manager_vptr == 0x1a49e8u);
++            assert(s.init_fn == 0x172884u && s.manager_new_size == 0x310u);
++            assert(s.iface_caller == 0x15de10u && s.iface_prop == 0x197734u);
++            assert(s.stop_airplay_fn == 0x15641cu);
++            assert(s.prop_signal_entry == 0x1770b4u && s.prop_dtor_release == 0x15c2e8u);
++            assert(s.si_svc_vtable == 0x1a4fa8u && s.si_svc_notify_slot == 0x1a5008u);
++            assert(s.si_loc_primary_slot == 0x1a57c4u && s.si_loc_secondary_slot == 0x1a57d8u);
++            assert(s.si_loc_primary_fn == 0x179788u);
++            assert(s.np_track == 0x128d5cu && s.np_playback == 0x128cdcu && s.np_elapsed == 0x128cacu);
++            assert(s.np_track_payload == 0x128da4u && s.np_playback_payload == 0x128d24u);
++            assert(s.np_resolve_listener == 0x129f50u);
++        }
++        /* MU1101 (17bde898): MU1394 code relinked, same
++         * vtables; only the now-playing row differs from ER. */
++        if (eq && strncmp(label, "MU1101", (size_t)(eq - label)) == 0) {
++            assert(s.dio_manager_vptr == 0x1a6568u);
++            assert(s.init_fn == 0x172bb4u && s.manager_new_size == 0x580u);
++            assert(s.iface_caller == 0x15d3dcu && s.iface_prop == 0x198b24u);
++            assert(s.si_loc_primary_slot == 0x1a7404u && s.si_loc_secondary_slot == 0x1a7424u);
++            assert(s.np_track == 0x1240ccu && s.np_playback == 0x12404cu && s.np_elapsed == 0x12401cu);
++            assert(s.np_track_payload == 0x124114u && s.np_playback_payload == 0x124094u);
++            assert(s.np_resolve_listener == 0x123a6cu);
++        }
++
+         /* Negative tests on first image */
+         if (idx == 1) {
+             struct dio_symbols bad;
