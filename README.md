@@ -29,7 +29,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Features
 
-- **Wireless CarPlay** (v0.7.7-alpha, test version):
+- **Wireless CarPlay** (v0.7.7, test version):
   - uses the PCM's own Wi‑Fi and Bluetooth;
   - new iPhones pair through the voice key or the settings page; the car dials known phones automatically;
   - track info and Siri work over wireless;
@@ -54,7 +54,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-| Region | PCM4 firmware | Wireless v0.7.7-alpha | Wired v0.4.7 |
+| Region | PCM4 firmware | Wireless v0.7.7 | Wired v0.4.7 |
 | --- | --- | --- | --- |
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes | Yes |
 | CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes (not car-tested) | — |
@@ -69,16 +69,16 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Download
 
-### Wireless v0.7.7-alpha (test version)
+### Wireless v0.7.7 (test version)
 
 > [!WARNING]
-> **v0.7.7-alpha is a test pre-release. Use it with caution.**
+> **v0.7.7 is still a test version. Use it with caution.**
 > - It changes system files on the PCM.
 > - CN P1101 (MU1101) and EU (MU1394) have never been tested in a car.
 > - Make sure you can open the GEM and know how to restore stock before installing.
 > - For the stable version, use wired v0.4.7.
 
-[Download v0.7.7-alpha][wireless-alpha]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.7.7][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 **Known issues**
 - **CN cars with modified firmware:** a CN P1502 whose `smartphone_integrator` carries the known third-party FEC patch installs with a warning, but wireless CarPlay may be refused if CarPlay depends on that patch. Code CarPlay with M.I.B. + FEC instead and restore the stock file. Any other modified file is refused and nothing is changed.
@@ -263,5 +263,5 @@ no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 [eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.7-sd.zip
 [us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-us-mu1476-wired-alt-screen-v0.4.7-sd.zip
 [wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/SHA256SUMS.txt
-[wireless-alpha]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.7-alpha
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.7
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
