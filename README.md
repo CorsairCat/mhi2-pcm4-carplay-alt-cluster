@@ -29,7 +29,8 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Features
 
-- **Wireless CarPlay** (v0.7.7, test version):
+- **Wired CarPlay** with the cluster map and settings page: one card for every supported firmware (the card's **Install Alt Screen only**).
+- **Wireless CarPlay** (still a testing feature):
   - uses the PCM's own Wi‑Fi and Bluetooth;
   - new iPhones pair through the voice key or the settings page; the car dials known phones automatically;
   - track info and Siri work over wireless;
@@ -57,14 +58,16 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-| Region | PCM4 firmware | Wireless v0.7.7 | Wired v0.4.7 |
-| --- | --- | --- | --- |
-| CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes | Yes |
-| CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes (not car-tested) | — |
-| CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes | — |
-| EU | `MHI2_ER_POG11_K5126_1` / MU1394 | Yes (not car-tested) | Yes |
-| JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes | — |
-| US | `MHI2_US_POG11_K5186_1` / MU1476 | Yes | Yes |
+All of these are covered by the one v0.7.8 card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
+
+| Region | PCM4 firmware | Tested in a car |
+| --- | --- | --- |
+| CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes |
+| CN | `MHI2_CN_POG11_P1101` / MU1101 | No |
+| CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes |
+| EU | `MHI2_ER_POG11_K5126_1` / MU1394 | Wired only (wireless not car-tested) |
+| JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes |
+| US | `MHI2_US_POG11_K5186_1` / MU1476 | Yes |
 
 - **Not sure which firmware you have?** Every card checks the PCM's firmware before it changes anything, so a card for the wrong firmware just refuses.
 - **Other regions with the same MU** may work with the matching card, but untested and **at your own risk**. On any mismatch the card refuses and changes nothing.
@@ -72,16 +75,18 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Download
 
-### Wireless v0.7.7 (test version)
+[Download v0.7.8][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+
+- **Wired only:** select **Install Alt Screen only**: wired CarPlay, the cluster map and the settings page, no wireless.
+- **Wired + wireless:** select **Install or upgrade CarPlay**.
 
 > [!WARNING]
-> **v0.7.7 is still a test version. Use it with caution.**
-> - It changes system files on the PCM.
-> - CN P1101 (MU1101) and EU (MU1394) have never been tested in a car.
+> **Wireless CarPlay is still a testing feature. Use it with caution.**
+> - It changes system files on the PCM (Bluetooth and CarPlay services, firewall).
+> - CN P1101 (MU1101) and EU (MU1394) have never run wireless in a car.
+> - Until a wireless session is confirmed, every restart falls back to wired CarPlay.
 > - Make sure you can open the GEM and know how to restore stock before installing.
-> - For the stable version, use wired v0.4.7.
-
-[Download v0.7.7][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+> - If you only want the cluster map, use **Install Alt Screen only**.
 
 **Known issues**
 - **CN cars with modified firmware:** a CN P1502 whose `smartphone_integrator` carries the known third-party FEC patch installs with a warning, but wireless CarPlay may be refused if CarPlay depends on that patch. Code CarPlay with M.I.B. + FEC instead and restore the stock file. Any other modified file is refused and nothing is changed.
@@ -90,44 +95,25 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 - **Black start-up screen:** in rare cases the start-up screen stays blank while the camera and CarPlay still work (seen on CN MU0815). A fix is included for every firmware version but not yet tested in a car.
 - **JP MU0816 (one report):** wireless CarPlay sometimes shows up on the iPhone but doesn't connect, and iPhone settings shows the car under another car's name. Under investigation; logs from the log card help.
 - **Cluster:** switching back to map plus directions during a drive doesn't work yet.
+- **Car GPS to the iPhone (new in 0.7.8):** not yet tested in a car.
 - **Not tested:** a wired and a wireless phone at the same time.
-
-### Wired v0.4.7 (stable)
-
-| Region | Firmware | SD card |
-| --- | --- | --- |
-| CN | `MHI2_CN_POG11_K0816` / MU0815 | [CN wired Alt Screen ZIP][cn-wired] |
-| EU | `MHI2_ER_POG11_K5126_1` / MU1394 | [EU wired Alt Screen ZIP][eu-wired] |
-| US | `MHI2_US_POG11_K5186_1` / MU1476 | [US wired Alt Screen ZIP][us-wired] |
-
-[v0.4.7 SHA-256 checksums][wired-checksums] · [All releases][latest-release]
 
 ## Install
 
 You need the M.I.B. Green Engineering Menu (GEM); see [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash). Keep the engine running or a charger connected during every action. The card installs files through the GEM; it is not a firmware update.
 
-### Wireless
+1. Extract the universal card to SD1. In GEM, run **PCM4_CarPlay_Advanced → Check firmware profile**. The first line must name your firmware.
+2. Open **PCM4_CarPlay** and run **Back up CarPlay recovery files**; copy `pcm4ac-kit/backups/` off the card.
+3. **Wired only:** select **Install Alt Screen only**, wait for **DONE**, restart the PCM once and connect the iPhone by USB.
+4. **Wired + wireless:** turn on the car's Wi‑Fi first (**PHONE** → **OPT** → **Set phone** → **Wi‑Fi settings**), then follow `INSTALL.html` from the release.
 
-1. Turn on the car's Wi‑Fi: **PHONE** → **OPT** → **Set phone** → **Wi‑Fi settings**.
-2. Extract the universal card to SD1. In GEM, run **PCM4_CarPlay_Advanced → Check firmware profile**. The first line must name your firmware.
-3. Follow `INSTALL.html` from the release.
-
-### Wired
-
-1. Check the ZIP against the checksums. Extract it to the root of a FAT32 SD card and insert it in **SD1**.
-2. In GEM, open **PCM4_CN_Wired_CarPlay**, **PCM4_EU_Wired_CarPlay** or **PCM4_US_Wired_CarPlay**.
-3. Run **Back up CarPlay recovery files** and keep a copy of `pcm4-tests/backups/`.
-4. Select **Install Wired CarPlay + Alt Screen** (or **Install Alt Screen without CAR page** for GEM controls only) and wait for **PASS**.
-5. Fully restart the PCM and connect the iPhone by USB.
-
-Upgrading from an earlier v0.4.x keeps your settings: install over it. Full instructions: [Install through M.I.B.](docs/INSTALL_WITH_MIB.md).
+Upgrading from any 0.6.x or 0.7.x keeps your settings and pairing: select the same install item again. The old wired v0.4.x cards are replaced by this card; a car with v0.4.x installed upgrades the same way. If the card says a file differs, nothing is changed: run **Restore stock**, restart, then install.
 
 ## Restore and troubleshooting
 
-- **Wireless:** **Restore stock** in the GEM, or, without the GEM, the restore card from the release.
-- **Wired:** **Restore Stock CarPlay Files**, wait for **PASS**, then fully restart the PCM.
+- **Restore stock** in the GEM puts back every original file, wired and wireless. Without the GEM, use the restore card from the release.
 - **REFUSED:** nothing was changed, and the message says why (usually the firmware doesn't match).
-- **Wireless problems:** run **Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4ac-kit/logs/` folder (wireless) or `pcm4-tests/logs/` (wired) to an issue. The logs contain no phone or car identifiers.
+- **Problems:** run **Advanced → Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4ac-kit/logs/` folder to an issue. The logs contain no phone or car identifiers.
 
 ## Firmware not listed?
 
@@ -263,9 +249,5 @@ attribution. Third-party notices and licenses still apply. This license grants
 no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[cn-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-cn-k0816-mu0815-wired-alt-screen-v0.4.7-sd.zip
-[eu-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-eu-k5126-mu1394-wired-alt-screen-v0.4.7-sd.zip
-[us-wired]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/pcm4-us-mu1476-wired-alt-screen-v0.4.7-sd.zip
-[wired-checksums]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.7/SHA256SUMS.txt
-[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.7
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.8
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
