@@ -425,8 +425,9 @@ status_snapshot() {
     uptime 2>/dev/null || echo 'uptime unavailable'
     echo '== flags'
     if [ -d "$root" ]; then
-        presence "$ram" decided active runtime-started runtime.pid firewall.saved identity.running
+        presence "$ram" decided active runtime-started runtime.pid firewall.saved identity.running filter.applied
         presence "$state" enabled trial.pending trial.consumed resetting
+        presence "$tmp" dhcp.opts carplay_si_control.sock
     else
         echo 'wireless CarPlay: not installed'
     fi
