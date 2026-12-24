@@ -12,14 +12,14 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 > - This project is free software under the GNU GPL, version 3 only. Anyone who sells or passes it on, including with a changed UI, a new name or as part of a paid install, must give every recipient the complete source code under GPL-3.0, keep the copyright and license notices, and add no further restrictions. Selling closed-source or rebranded copies breaks the license.
 > - [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) is licensed under GPL-2.0. Work based on M.I.B. is bound by its GPL license in the same way.
 > - The complete source is in this repository, including our changes to the Audi project's wireless code ([`gpl-source/`](gpl-source/README.md)). Ask any seller for the source of what they sold you.
-> - **Fake "new PCM4 versions":** some sellers say they are Porsche engineers and sell a "newer PCM4 version". A real PCM4 firmware update always changes the MU version that the unit shows. If the MU version is the same after their install, it was not a firmware update. It is fake: what was installed is an add-on, often a changed or renamed copy of free projects like this one.
+> - **Fake "new PCM4 versions":** some sellers say they are Porsche engineers and sell a "newer PCM4 version". A real PCM4 firmware update always changes the MU version that the unit shows. If the MU version is the same after their install, it was not a firmware update. It is fake: what was installed is an add-on, often a changed or renamed copy of free projects like this one. The newest PCM4 firmware in every region is around MU15xx (for example MU1502), and the Volkswagen Group has stopped development of the whole MIB2 High (MIB2H) platform that PCM4 is built on, so no newer PCM4 firmware will come.
 > - **"1703" versions:** some units sold as a "1703" version only had their icons swapped with M.I.B. The same change also writes 1703 as the software train version into the unit's EEPROM, where the unit stores its software version. The unit then no longer reports its real firmware, and this EEPROM change is not undone by reinstalling software. That can cause problems with later real firmware updates.
 >
 > **本项目是 GPL-3.0 自由软件：修改界面或换名后不提供源代码出售，属于违法行为。**
 > - 本项目采用 GNU GPL 第 3 版（仅限该版本）许可。任何人出售或转发本软件（包括修改界面、更换名称，或作为收费安装服务的一部分），都必须向每一位接收者提供 GPL-3.0 下的完整源代码，保留版权和许可声明，且不得附加任何其他限制。以闭源或换牌方式出售，违反本许可。
 > - [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) 采用 GPL-2.0 许可。基于 M.I.B. 的作品同样受其 GPL 许可约束。
 > - 完整源代码都在本仓库中，包括我们对 Audi 项目无线代码的修改（[`gpl-source/`](gpl-source/README.md)）。任何卖家都应当向你提供其所售软件的源代码。
-> - **假的"新版 PCM4 系统"：** 有人自称保时捷工程师，出售所谓"更新版本的 PCM4 系统"。真正的 PCM4 固件升级一定会改变主机显示的 MU 版本号。如果安装后 MU 版本号没有变化，那就不是固件升级，而是假的：装上的只是附加软件，往往是本项目这类免费项目的修改版或换名版。
+> - **假的"新版 PCM4 系统"：** 有人自称保时捷工程师，出售所谓"更新版本的 PCM4 系统"。真正的 PCM4 固件升级一定会改变主机显示的 MU 版本号。如果安装后 MU 版本号没有变化，那就不是固件升级，而是假的：装上的只是附加软件，往往是本项目这类免费项目的修改版或换名版。各地区最新的 PCM4 固件都在 MU15xx 左右（例如 MU1502），而且大众集团已经停止了 PCM4 所基于的整个 MIB2 High（MIB2H）平台的开发，不会再有更新的 PCM4 固件。
 > - **所谓"1703"版本：** 我们发现，部分以"1703"版本出售的主机，实际只是用 M.I.B. 替换了图标；同时把 1703 作为软件版本（SW train）写入了主机保存软件版本的 EEPROM，使主机不再报告真实的固件版本；重新安装软件也不会恢复 EEPROM 中的这项改动。这可能导致之后真正的固件升级出现问题。
 
 > [!CAUTION]
