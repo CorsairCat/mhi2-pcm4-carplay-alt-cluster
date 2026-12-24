@@ -8,6 +8,15 @@ Wireless CarPlay and a CarPlay map in the instrument cluster for Porsche PCM4: M
 Firmware not supported? Export it with the export tool and upload it to [Issues](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/issues): see the [step-by-step guide below](#firmware-not-listed).
 
 > [!CAUTION]
+> **Free software under GPL-3.0: selling a changed or rebranded copy without its source is not legal.**
+> - This project is free software under the GNU GPL, version 3 only. Anyone who sells or passes it on, including with a changed UI, a new name or as part of a paid install, must give every recipient the complete source code under GPL-3.0, keep the copyright and license notices, and add no further restrictions. Selling closed-source or rebranded copies breaks the license.
+> - [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) is licensed under GPL-2.0. Work based on M.I.B. is bound by its GPL license in the same way.
+>
+> **本项目是 GPL-3.0 自由软件：修改界面或换名后不提供源代码出售，属于违法行为。**
+> - 本项目采用 GNU GPL 第 3 版（仅限该版本）许可。任何人出售或转发本软件（包括修改界面、更换名称，或作为收费安装服务的一部分），都必须向每一位接收者提供 GPL-3.0 下的完整源代码，保留版权和许可声明，且不得附加任何其他限制。以闭源或换牌方式出售，违反本许可。
+> - [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) 采用 GPL-2.0 许可。基于 M.I.B. 的作品同样受其 GPL 许可约束。
+
+> [!CAUTION]
 > **CarPlay enabled by a patched `smartphone_integrator`? Read this first.**
 > Some cars, mostly CN, had CarPlay switched on by a third-party tool that modifies the PCM's `smartphone_integrator` executable to force every feature code (FEC) on, instead of proper M.I.B. FEC coding.
 > - This project does not support that patch. Wireless CarPlay runs our own service built from the stock file, so a car whose CarPlay only works because of the patch may have wireless CarPlay refused.
