@@ -59,7 +59,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-All of these are covered by the one v0.7.10 card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
+All of these are covered by the one v0.7.11 card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
 
 | Region | PCM4 firmware | Tested in a car |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ All of these are covered by the one v0.7.10 card: wired CarPlay with the cluster
 
 ## Download
 
-[Download v0.7.10][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.7.11][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 - **Wired only:** select **Install Alt Screen only**: wired CarPlay, the cluster map and the settings page, no wireless.
 - **Wired + wireless:** select **Install or upgrade CarPlay**.
@@ -98,6 +98,7 @@ All of these are covered by the one v0.7.10 card: wired CarPlay with the cluster
 - **Cluster:** switching back to map plus directions during a drive doesn't work yet.
 - **Car GPS to the iPhone (new in 0.7.8):** tested on US MU1476 (0.7.9): the iPhone asks for the car's location on the Wi‑Fi link.
 - **Wireless start wait (0.7.9, fixed in 0.7.10):** tested on US MU1476: the popup, the saved 5 s wait and no extra phone calls. With 0.7.9 a 5 s wait still took 12 s; the 0.7.10 fix is not yet tested in a car.
+- **Long "loading Home" after start-up (fixed in 0.7.11):** if the PCM was switched off on the CarPlay screen, it showed "loading Home" for 35–50 s at the next start (seen on US MU1476 and CN MU1101), because wireless CarPlay can only connect after start-up. From 0.7.11 such a start opens Home, and CarPlay takes the screen when the iPhone connects. Not yet tested in a car.
 - **Late car Wi‑Fi:** with the car unlocked but the ignition off, the PCM's own Bluetooth start-up waits, and the car Wi‑Fi (and wireless CarPlay) comes up only with the ignition or after about 2 minutes. This is the stock behaviour.
 - **Not tested:** a wired and a wireless phone at the same time.
 
@@ -252,5 +253,5 @@ attribution. Third-party notices and licenses still apply. This license grants
 no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.10
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.11
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip

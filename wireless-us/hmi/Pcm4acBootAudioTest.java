@@ -90,9 +90,16 @@ public final class Pcm4acBootAudioTest implements Opcodes {
         require(!Pcm4acBootAudio.releaseNow(true, true, false, clear), "B needs the marker");
         require(!Pcm4acBootAudio.releaseNow(true, true, false, missing), "B: unreadable marker -> stock");
         require(!Pcm4acBootAudio.releaseNow(false, true, false, set), "B only on focus gained");
+        // S (0.7.11): a saved CarPlay screen starts on Home; everything else stays.
+        require(Pcm4acBootAudio.decideScreen(43) == 40, "CarPlay screen -> Home");
+        require(Pcm4acBootAudio.decideScreen(40) == 40, "Home stays");
+        require(Pcm4acBootAudio.decideScreen(7) == 7, "Car stays");
+        require(Pcm4acBootAudio.decideScreen(1) == 1, "radio stays");
+        require(Pcm4acBootAudio.decideScreen(48) == 48, "CarPlay audio id is not a screen remap");
+        require(Pcm4acBootAudio.decideScreen(-1) == -1, "none stays");
         require(Pcm4acBootAudio.NS == 20547 && Pcm4acBootAudio.MARKER_KEY == 1295253508, "marker key");
         require(Pcm4acBootAudio.ENABLED.getPath().equals("/mnt/app/root/pcm4-wireless/pcm4ac-boot-audio-handback"), "gate path");
-        System.out.println("PASS: boot audio decisions (A, marker, B)");
+        System.out.println("PASS: boot audio decisions (A, S, marker, B)");
     }
 
     static void verify(ClassNode c, byte[] bytes) {
@@ -116,8 +123,15 @@ public final class Pcm4acBootAudioTest implements Opcodes {
             int at = restore.indexOf(hook);
             require(at > 0 && restore.get(at - 1).equals("de/audi/atip/startup/LastmodeStorage.getLastmodeAudio()I")
                 && restore.get(at + 1).equals(repair), "restoreLastmode: hook not between getLastmodeAudio and repair");
+            String screenHook = LMH + ".pcm4BootScreen(I)I";
+            int sat = restore.indexOf(screenHook);
+            require(sat > 0 && restore.lastIndexOf(screenHook) == sat
+                && restore.get(sat - 1).equals("de/audi/atip/startup/LastmodeStorage.getLastmode()I")
+                && restore.get(sat + 1).equals("de/audi/atip/startup/LastmodeStorage.getLastmodeAudio()I"),
+                "restoreLastmode: screen hook not right after the repair call's getLastmode()");
             List<String> without = new ArrayList<String>(restore);
             without.remove(at);
+            without.remove(sat);
             require(without.equals(before), "restoreLastmode: other calls changed");
             int methods = 0;
             for (MethodNode m : original.methods) {
@@ -127,7 +141,11 @@ public final class Pcm4acBootAudioTest implements Opcodes {
                     "stock method changed: " + m.name + m.desc);
                 methods++;
             }
-            require(patched.methods.size() == original.methods.size() + 1, "only pcm4BootAudio added");
+            require(patched.methods.size() == original.methods.size() + 2, "only pcm4BootAudio and pcm4BootScreen added");
+            MethodNode screenAdded = method(patched, "pcm4BootScreen", "(I)I");
+            require((screenAdded.access & (ACC_PRIVATE | ACC_STATIC)) == (ACC_PRIVATE | ACC_STATIC)
+                && screenAdded.tryCatchBlocks.size() == 1 && "java/lang/Throwable".equals(screenAdded.tryCatchBlocks.get(0).type)
+                && calls(screenAdded).contains(HELPER + ".screen(I)I"), "pcm4BootScreen is private static, catches Throwable, calls screen");
             MethodNode added = method(patched, "pcm4BootAudio", "(IL" + LMH + ";)I");
             require((added.access & (ACC_PRIVATE | ACC_STATIC)) == (ACC_PRIVATE | ACC_STATIC)
                 && added.tryCatchBlocks.size() == 1 && "java/lang/Throwable".equals(added.tryCatchBlocks.get(0).type),

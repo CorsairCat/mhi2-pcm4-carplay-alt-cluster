@@ -37,6 +37,13 @@ import java.util.Hashtable;
  * AudioManager.releaseAudioFocus() hands audio to lastAudioContext. After that
  * first focus, or once any session starts, B is off until the next boot.
  *
+ * S (0.7.11, boot screen): LastmodeHandler.restoreLastmode also passes the saved
+ * screen app through screen(). A saved CarPlay screen (43) starts on Home (40):
+ * wireless CarPlay cannot connect before HMI start-up finishes (~50 s), and stock
+ * shows "loading Home" over the CarPlay screen until then. CarPlay takes the
+ * screen again when the phone connects. Every boot with the switch file, whatever
+ * the last session was (a wired phone then shows Home for a few seconds).
+ *
  * Everything is off unless the profile's runtime marker file exists. Every
  * entry point catches Throwable and leaves stock behaviour.
  */
@@ -63,6 +70,7 @@ public final class Pcm4acBootAudio {
     static final int CARPLAY_SCREEN = 43;
     static final int CARPLAY_AUDIO = 48;
     static final int RADIO = 1;
+    static final int HOME = 40;
     static final int DSI_CONNECTED = 1;
     static final int DSI_STARTED = 2;
 
@@ -89,6 +97,11 @@ public final class Pcm4acBootAudio {
         if (!isCarPlay(saved) || marker != MARKER_SET) return saved;
         if (lastAudio > 0 && !isCarPlay(lastAudio) && lastValid) return lastAudio;
         return RADIO;
+    }
+
+    /** S: the screen app restoreLastmode should use. */
+    static int decideScreen(int saved) {
+        return saved == CARPLAY_SCREEN ? HOME : saved;
     }
 
     /** Marker after a CarPlay focus change; MISSING = leave it. */
@@ -134,6 +147,22 @@ public final class Pcm4acBootAudio {
             return target;
         } catch (Throwable error) {
             log("A: failed " + error.getClass().getName() + "; stock");
+            return saved;
+        }
+    }
+
+    // ---- S: LastmodeHandler.restoreLastmode (screen) --------------------
+
+    /** Called (via LastmodeHandler.pcm4BootScreen) with the saved screen app, before stock repair. */
+    public static int screen(int saved) {
+        try {
+            if (!enabled()) return saved;
+            int target = decideScreen(saved);
+            log("S: saved screen=" + saved + " -> " + target
+                + (target == saved ? " (stock)" : " (Home; CarPlay returns when the phone connects)"));
+            return target;
+        } catch (Throwable error) {
+            log("S: failed " + error.getClass().getName() + "; stock");
             return saved;
         }
     }
