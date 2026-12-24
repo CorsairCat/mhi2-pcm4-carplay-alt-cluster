@@ -1,0 +1,2068 @@
+//! iAP2 control-session bring-up. Host tests use a synthetic MFi provider;
+//! QNX builds use the I2C8 adapter in `mfi`.
+
+use iap2_csm::CsmMessage;
+use iap2_csm::messages::authentication::*;
+use iap2_csm::messages::car_play::*;
+use iap2_csm::messages::communications::*;
+use iap2_csm::messages::eap::*;
+use iap2_csm::messages::identification::*;
+use iap2_csm::messages::power::*;
+use iap2_csm::messages::wifi::*;
+
+// The production candidate extends the original MU1316 receiver in place.
+pub const AIRPLAY_SOURCE_VERSION: &str = "210.81";
+
+fn receiver_profile(name: &str) -> Result<(&'static str, u32), String> {
+    match name {
+        "stock210" => Ok((AIRPLAY_SOURCE_VERSION, 5000)),
+        "experimental280" => Ok(("280.33.8", 7000)),
+        _ => Err("CP_RECEIVER must be stock210 or experimental280".into()),
+    }
+}
+
+/// Bonjour pi and iAP2 StartSession field 4 carry an identifier, not pk.
+/// 252 bytes leave room for "pi=" inside one DNS-SD TXT item.
+pub fn validate_pairing_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 252 || id.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(
+            "invalid pairing identifier (expected 1..252 bytes without control/space)".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Bind an outgoing StartSession to the identity returned by the active
+/// receiver. An optional configured ID is an assertion, never a substitute.
+pub fn bind_receiver_identity(reply: &[u8], id: &str) -> Result<Vec<u8>, String> {
+    validate_pairing_id(id)?;
+    let mut start = CarPlayStartSession::decode(reply).map_err(|e| e.to_string())?;
+    if let Some(expected) = &start.public_key
+        && expected != id
+    {
+        return Err("receiver pairing identifier differs from CP_PAIRING_ID".into());
+    }
+    start.public_key = Some(id.to_owned());
+    Ok(start.encode())
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub name: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub serial: String,
+    pub firmware: String,
+    pub hardware: String,
+    pub bt_mac: [u8; 6],
+    pub ssid: String,
+    pub passphrase: String,
+    pub channel: u8,
+    pub ip_address: String,
+    pub airplay_port: u32,
+    pub device_id: String,
+    pub pairing_id: Option<String>,
+    pub source_version: String,
+    pub vehicle_engine: EngineType,
+    pub language: String,
+    pub supported_languages: Vec<String>,
+    pub vehicle_display_name: String,
+    /// A19: also offer VehicleGyroData (21) and VehicleAccelerometerData (22) in the
+    /// LocationInformationComponent. A21: on by default; CP_LOCATION_MOTION=0 turns it off.
+    pub location_motion: bool,
+    /// r6: also offer location on Bluetooth RFCOMM. 0.7.8: off by default (iOS
+    /// subscribes on one link only, and current iPhones subscribe on Bluetooth
+    /// and then drop it, so no GPS reached them); CP_LOCATION_RFCOMM=1 forces it
+    /// on. Per phone it is switched on by location_link for phones that ran
+    /// CarPlay without the Wi-Fi iAPChannel.
+    pub location_rfcomm: bool,
+    /// A21: file with the current car name (CP_CAR_NAME_FILE), re-read before
+    /// every Identification so a renamed car needs no restart.
+    pub car_name_file: Option<String>,
+    /// A21: pcm4-vdata Unix socket for the External Accessory protocol
+    /// local.pcm4.vdata (CP_EAP_SOCKET); offered on the Wi-Fi tunnel only.
+    pub eap_socket: Option<String>,
+}
+
+/// A21 car name limits: one line, 1..=32 characters, no control characters,
+/// quotes or backslashes (the same name goes into iap2.cfg and JSON).
+pub const CAR_NAME_MAX_CHARS: usize = 32;
+
+pub fn valid_car_name(raw: &str) -> Option<String> {
+    let line = raw.lines().next()?.trim();
+    if line.is_empty() || line.chars().count() > CAR_NAME_MAX_CHARS {
+        return None;
+    }
+    if line.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+/// Reads the car-name file: a regular file (not a link) of at most 256 bytes.
+pub fn read_car_name(path: &str) -> Option<String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 256 {
+        return None;
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(path).ok()?.take(256).read_to_end(&mut buf).ok()?;
+    valid_car_name(std::str::from_utf8(&buf).ok()?)
+}
+
+/// A21 wireless External Accessory protocol (served by pcm4-vdata).
+pub const EA_PROTOCOL_ID: u8 = 1;
+pub const EA_PROTOCOL_NAME: &str = "local.pcm4.vdata";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EaRequest {
+    Start(u16),
+    Stop(u16),
+}
+
+fn env_path(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    get(name)
+        .map(|v| v.trim().to_string())
+        .filter(|v| v.starts_with('/') && v.len() < 108 && !v.contains('\n'))
+}
+
+fn allow_eu_24g_channels(get: &impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(v) = get("CP_ALLOW_EU_CHANNELS") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => return true,
+            "0" | "false" | "no" => return false,
+            _ => {}
+        }
+    }
+    if let Some(region) = get("CP_REGION") {
+        if matches!(region.trim().to_ascii_uppercase().as_str(), "EU" | "ETSI") {
+            return true;
+        }
+    }
+    if let Some(country) = get("CP_COUNTRY") {
+        let code = country.trim().to_ascii_uppercase();
+        if !code.is_empty() && !matches!(code.as_str(), "US" | "CA" | "MX" | "TW") {
+            return true;
+        }
+    }
+    false
+}
+
+impl Config {
+    /// Configuration is explicit so a missing AP identity cannot silently
+    /// advertise a test SSID or dummy MFi identity on a real unit.
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_lookup(&|name| std::env::var(name).ok())
+    }
+
+    fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let identity = crate::factory_identity::FactoryIdentity::load(get)?;
+        let read = |name: &str| {
+            let value = get(name).ok_or_else(|| format!("missing {name}"))?;
+            if value.trim().is_empty() {
+                return Err(format!("empty {name}"));
+            }
+            Ok(value)
+        };
+        let mac = read("CP_BT_MAC")?;
+        let bt_mac = crate::wifi_ie::parse_mac(&mac)
+            .map_err(|_| "invalid CP_BT_MAC".to_string())?;
+        let receiver = get("CP_RECEIVER").unwrap_or_else(|| "stock210".into());
+        let (expected_version, expected_port) = receiver_profile(&receiver)?;
+        let source_version =
+            get("CP_SOURCE_VERSION").unwrap_or_else(|| expected_version.into());
+        if source_version != expected_version {
+            return Err(format!(
+                "CP_SOURCE_VERSION must match {receiver}: {expected_version}"
+            ));
+        }
+        let language = get("CP_LANGUAGE")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "en".into());
+        let supported_languages = get("CP_SUPPORTED_LANGUAGES")
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![language.clone()]);
+        let vehicle_display_name = get("CP_VEHICLE_DISPLAY_NAME")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| identity.manufacturer.clone());
+        let config = Self {
+            name: identity.name,
+            manufacturer: identity.manufacturer,
+            model: read("CP_MODEL")?,
+            serial: read("CP_SERIAL")?,
+            firmware: identity.firmware,
+            hardware: read("CP_HARDWARE")?,
+            bt_mac,
+            ssid: read("CP_SSID")?,
+            passphrase: read("CP_PASSPHRASE")?,
+            channel: read("CP_CHANNEL")?
+                .parse()
+                .map_err(|_| "invalid CP_CHANNEL".to_string())?,
+            ip_address: read("CP_IP_ADDRESS")?,
+            airplay_port: read("CP_AIRPLAY_PORT")?
+                .parse()
+                .map_err(|_| "invalid CP_AIRPLAY_PORT".to_string())?,
+            device_id: read("CP_DEVICE_ID")?,
+            pairing_id: get("CP_PAIRING_ID").filter(|value| !value.is_empty()),
+            source_version,
+            vehicle_engine: match get("IAP2_VEHICLE_ENGINE").as_deref().unwrap_or("0") {
+                "0"|"gasoline"=>EngineType::Gas,"1"|"diesel"=>EngineType::Diesel,
+                "2"|"electric"=>EngineType::Electric,"3"|"cng"=>EngineType::Cng,
+                _=>return Err("invalid IAP2_VEHICLE_ENGINE (expected 0..3)".into()),
+            },
+            language,
+            supported_languages,
+            vehicle_display_name,
+            location_motion: !matches!(
+                get("CP_LOCATION_MOTION").as_deref().map(str::trim),
+                Some("0" | "false" | "no" | "off")
+            ),
+            location_rfcomm: matches!(
+                get("CP_LOCATION_RFCOMM").as_deref().map(str::trim),
+                Some("1" | "true" | "yes" | "on")
+            ),
+            car_name_file: env_path(get, "CP_CAR_NAME_FILE"),
+            eap_socket: env_path(get, "CP_EAP_SOCKET"),
+        };
+        if config.airplay_port != expected_port {
+            return Err(format!(
+                "CP_AIRPLAY_PORT must match {receiver}: {expected_port}"
+            ));
+        }
+        if get("CP_PUBLIC_KEY").is_some_and(|value| !value.is_empty()) {
+            return Err("CP_PUBLIC_KEY is obsolete: use CP_PAIRING_ID to pin pi, not an Ed25519 pk".into());
+        }
+        if let Some(id) = &config.pairing_id {
+            validate_pairing_id(id)?;
+        }
+        let max_channel = if allow_eu_24g_channels(get) { 13 } else { 11 };
+        if !(1..=max_channel).contains(&config.channel) {
+            return Err(format!(
+                "CP_CHANNEL must be 1..{max_channel} (2.4 GHz only)"
+            ));
+        }
+        if config.ssid.len() > 32 || !(8..=63).contains(&config.passphrase.len()) {
+            return Err("invalid AP SSID or WPA2 passphrase length".into());
+        }
+        if config.airplay_port == 0 || config.airplay_port > u16::MAX as u32 {
+            return Err("invalid CP_AIRPLAY_PORT".into());
+        }
+        config
+            .ip_address
+            .parse::<std::net::Ipv4Addr>()
+            .map_err(|_| "invalid CP_IP_ADDRESS".to_string())?;
+        crate::wifi_ie::parse_mac(&config.device_id)
+            .map_err(|_| "invalid CP_DEVICE_ID".to_string())?;
+        Ok(config)
+    }
+}
+
+pub trait AuthProvider {
+    fn certificate(&mut self) -> Result<Vec<u8>, String>;
+    fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+pub struct UnavailableAuth;
+impl AuthProvider for UnavailableAuth {
+    fn certificate(&mut self) -> Result<Vec<u8>, String> {
+        Err("QNX MFi coprocessor adapter is not implemented".into())
+    }
+    fn sign(&mut self, _: &[u8]) -> Result<Vec<u8>, String> {
+        Err("QNX MFi coprocessor adapter is not implemented".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    AwaitIdentification,
+    AwaitAuth,
+    Authenticated,
+    Failed,
+}
+
+/// StartLocationInformation (phone), LocationInformation (accessory) and
+/// StopLocationInformation (phone).
+pub const START_LOCATION_INFORMATION: u16 = 0xfffa;
+pub const LOCATION_INFORMATION: u16 = 0xfffb;
+pub const STOP_LOCATION_INFORMATION: u16 = 0xfffc;
+
+fn is_location_message(id: u16) -> bool {
+    matches!(id, START_LOCATION_INFORMATION | LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+}
+
+/// The iAP2 link one control session runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Bluetooth RFCOMM: Wireless CarPlay bootstrap.
+    Rfcomm,
+    /// Wi-Fi iAPChannel tunnel inside the CarPlay session.
+    Tunnel,
+}
+
+impl Link {
+    /// The tunnel always offers location. RFCOMM offers it too unless
+    /// CP_LOCATION_RFCOMM=0 (r6): a phone that opens the tunnel identifies
+    /// again there and subscribes on the tunnel, and once the tunnel is up the
+    /// bridge drops RFCOMM semantic traffic (a late RFCOMM stop cannot end the
+    /// tunnel's subscription); receiver GGA/RMC goes to the tunnel first.
+    pub fn offers_location(self, rfcomm: bool) -> bool {
+        self == Link::Tunnel || rfcomm
+    }
+}
+
+impl std::fmt::Display for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Link::Rfcomm => "rfcomm",
+            Link::Tunnel => "tunnel",
+        })
+    }
+}
+
+pub struct ControlMachine<A: AuthProvider> {
+    config: Config,
+    auth: A,
+    link: Link,
+    phase: Phase,
+    identification_complete: bool,
+    authentication_complete: bool,
+    pending_peer_name: Option<String>,
+    wireless_available: bool,
+    wireless_refused: bool,
+    /// 0.6.17: 0x4E0D seen on this link / 0x4300 said available=false (kept).
+    wireless_status_seen: bool,
+    wireless_declined: bool,
+    metadata: std::collections::VecDeque<Vec<u8>>,
+    semantic: std::collections::VecDeque<Vec<u8>>,
+    identification_published: bool,
+    startup_name: String,
+    startup_display_name: String,
+    ea_requests: std::collections::VecDeque<EaRequest>,
+}
+
+impl<A: AuthProvider> ControlMachine<A> {
+    pub fn new(config: Config, auth: A) -> Self {
+        Self {
+            startup_name: config.name.clone(),
+            startup_display_name: config.vehicle_display_name.clone(),
+            ea_requests: std::collections::VecDeque::new(),
+            config,
+            auth,
+            link: Link::Rfcomm,
+            phase: Phase::AwaitIdentification,
+            identification_complete: false,
+            authentication_complete: false,
+            pending_peer_name: None,
+            wireless_available: false,
+            wireless_refused: false,
+            wireless_status_seen: false,
+            wireless_declined: false,
+            metadata: std::collections::VecDeque::new(),
+            semantic: std::collections::VecDeque::new(),
+            identification_published: false,
+        }
+    }
+    /// The session on the Wi-Fi iAPChannel tunnel; the only one that offers location.
+    pub fn new_for_tunnel(config: Config, auth: A) -> Self {
+        Self { link: Link::Tunnel, ..Self::new(config, auth) }
+    }
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+    pub fn wireless_available(&self) -> bool {
+        self.phase == Phase::Authenticated && self.wireless_available
+    }
+    /// 0.6.17 stall watchdog: None until the phone sent 0x4E0D, Some(false) once
+    /// it reports Unavailable or declines in 0x4300.
+    pub fn wireless_status(&self) -> Option<bool> {
+        if self.wireless_declined {
+            return Some(false);
+        }
+        self.wireless_status_seen.then(|| self.wireless_available())
+    }
+    /// 0.6.17: the 0x4301 reply depends only on the car's own Wi-Fi settings, so
+    /// the car can offer it when the phone reported Available but never sent 0x4300.
+    pub fn car_start_session(&self) -> Option<Vec<u8>> {
+        (self.wireless_available() && !self.wireless_declined).then(|| self.start_session())
+    }
+    /// Returns true once after iOS explicitly reported wireless_available=false
+    /// in 0x4300 (user declined or disabled Wireless CarPlay on the phone).
+    pub fn take_wireless_refused(&mut self) -> bool {
+        std::mem::take(&mut self.wireless_refused)
+    }
+    pub fn take_metadata(&mut self) -> Option<Vec<u8>> {
+        self.metadata.pop_front()
+    }
+    pub fn take_semantic(&mut self) -> Option<Vec<u8>> { self.semantic.pop_front() }
+    /// A21: the EA protocol is offered only on the tunnel, and only with a socket.
+    pub fn offers_eap(&self) -> bool {
+        self.link == Link::Tunnel && self.config.eap_socket.is_some()
+    }
+    pub fn eap_socket(&self) -> Option<&str> {
+        self.config.eap_socket.as_deref()
+    }
+    pub fn take_ea_request(&mut self) -> Option<EaRequest> {
+        self.ea_requests.pop_front()
+    }
+    pub fn ea_status(session_id: u16, ok: bool) -> Vec<u8> {
+        StatusExternalAccessoryProtocolSession {
+            session_id,
+            status: if ok { SessionStatus::Ok } else { SessionStatus::Close },
+        }
+        .encode()
+    }
+    /// A21: the current car name (CP_CAR_NAME_FILE) for the next Identification;
+    /// the start-up value when the file is missing or invalid. The accessory
+    /// name follows only when it started equal to the display name. The name
+    /// itself is never logged.
+    fn refresh_car_name(&mut self) {
+        let Some(path) = self.config.car_name_file.clone() else { return };
+        let (name, source) = match read_car_name(&path) {
+            Some(name) => (name, "file"),
+            None => (self.startup_display_name.clone(), "start-up"),
+        };
+        let follow = self.startup_name == self.startup_display_name;
+        if follow {
+            self.config.name = name.clone();
+        }
+        eprintln!(
+            "[iap2] car name: {source} ({} chars{})",
+            name.chars().count(),
+            if follow { ", accessory name too" } else { "" }
+        );
+        self.config.vehicle_display_name = name;
+    }
+    pub fn take_identification(&mut self) -> Option<Vec<u8>> {
+        if self.phase!=Phase::Authenticated || self.identification_published { return None; }
+        self.identification_published=true; Some(self.identification_frame())
+    }
+    pub fn metadata_subscription() -> Vec<u8> {
+        // Stock requests these groups as empty attribute TLVs. 0.6.12: the exact
+        // stock wired list (NmeIAP2_StartNowPlayingUpdates, libNmeVfs.so, the same
+        // list the hook sends when the tunnel Identify replaces the RFCOMM one), so
+        // a later request from either side never narrows the other's: media items
+        // 0,1,4,6-10,12,16,18,21-24,26,27 and playback 0..16 (5 shuffle, 6 repeat).
+        let mut frame = vec![0x40, 0x40, 0, 0, 0x50, 0];
+        for (group, attributes) in [
+            (
+                0u16,
+                &[0u16, 1, 4, 6, 7, 8, 9, 10, 12, 16, 18, 21, 22, 23, 24, 26, 27][..],
+            ),
+            (1, &[0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16][..]),
+        ] {
+            frame.extend_from_slice(&((4 + attributes.len() * 4) as u16).to_be_bytes());
+            frame.extend_from_slice(&group.to_be_bytes());
+            for attribute in attributes {
+                frame.extend_from_slice(&[0, 4]);
+                frame.extend_from_slice(&attribute.to_be_bytes());
+            }
+        }
+        let length = frame.len() as u16;
+        frame[2..4].copy_from_slice(&length.to_be_bytes());
+        frame
+    }
+    pub fn call_state_subscription() -> Vec<u8> {
+        StartCallStateUpdates {
+            remote_id: true,
+            display_name: true,
+            status: true,
+            direction: true,
+            call_uuid: true,
+            address_book_id: false,
+            label: false,
+            service: false,
+            is_conferenced: false,
+            conference_group: false,
+            disconnect_reason: true,
+            start_timestamp: false,
+        }
+        .encode()
+    }
+    pub fn communications_subscription() -> Vec<u8> {
+        StartCommunicationsUpdates {
+            signal_strength: true,
+            registration_status: true,
+            airplane_mode_status: true,
+            carrier_name: true,
+            cellular_supported: true,
+        }
+        .encode()
+    }
+    /// Exact wire-equivalent of `tel_build_start_list_updates` (0x4170) for recents + favorites.
+    pub fn list_updates_subscription(recents_max: u16, favorites_max: u16) -> Vec<u8> {
+        let mut frame = vec![0x40, 0x40, 0, 0, 0x41, 0x70];
+        let put_tlv = |buf: &mut Vec<u8>, id: u16, value: &[u8]| {
+            buf.extend_from_slice(&((4 + value.len()) as u16).to_be_bytes());
+            buf.extend_from_slice(&id.to_be_bytes());
+            buf.extend_from_slice(value);
+        };
+        let mut recent_grp = Vec::with_capacity(40);
+        for prop in 0u16..=9 {
+            put_tlv(&mut recent_grp, prop, &[]);
+        }
+        put_tlv(&mut frame, 1, &recent_grp);
+        put_tlv(&mut frame, 3, &recents_max.to_be_bytes());
+        put_tlv(&mut frame, 4, &[1]);
+        let mut fav_grp = Vec::with_capacity(24);
+        for prop in 0u16..=5 {
+            put_tlv(&mut fav_grp, prop, &[]);
+        }
+        put_tlv(&mut frame, 6, &fav_grp);
+        put_tlv(&mut frame, 8, &favorites_max.to_be_bytes());
+        let length = frame.len() as u16;
+        frame[2..4].copy_from_slice(&length.to_be_bytes());
+        frame
+    }
+    pub fn power_subscription() -> Vec<u8> {
+        StartPowerUpdates {
+            maximum_current_drawn_from_accessory: false,
+            device_battery_will_charge_if_power_is_present: false,
+            accessory_power_mode: false,
+            is_external_charger_connected: false,
+            battery_charging_state: true,
+            battery_charge_level: true,
+        }
+        .encode()
+    }
+
+    /// A pre-auth notification is only display text; publish it after both
+    /// exchanges succeed. This machine is discarded on every link generation.
+    pub fn take_peer_name(&mut self) -> Option<String> {
+        if self.phase == Phase::Authenticated {
+            self.pending_peer_name.take()
+        } else {
+            None
+        }
+    }
+
+    fn update_phase(&mut self) {
+        self.phase = if !self.identification_complete {
+            Phase::AwaitIdentification
+        } else if !self.authentication_complete {
+            Phase::AwaitAuth
+        } else {
+            Phase::Authenticated
+        };
+    }
+
+    pub fn handle(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        let id = message_id(frame)?;
+        if id != 0x5001 {
+            eprintln!(
+                "[iap2] rx=0x{id:04X} len={} phase={:?} link={}",
+                frame.len(),
+                self.phase,
+                self.link
+            );
+        }
+        if self.phase == Phase::Failed {
+            return Err("iAP2 control session failed; a new link generation is required".into());
+        }
+        match (self.phase, id) {
+            // Not in this link's Identification: never let the receiver answer
+            // it with LocationInformation the phone was not offered here.
+            (_, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+                if !self.link.offers_location(self.config.location_rfcomm) =>
+            {
+                eprintln!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
+                Ok(None)
+            }
+            (
+                Phase::Authenticated,
+                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
+                | 0xad01 | 0xad04,
+            ) => {
+                if matches!(id, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION) {
+                    let what = if id == START_LOCATION_INFORMATION { "start" } else { "stop" };
+                    eprintln!("[iap2] location {what} link={} len={}", self.link, frame.len());
+                }
+                if id == 0xad01 && frame.len() > 8187 {
+                    if let Some(chunks) = split_applinks_update(frame, 8187) {
+                        if self.semantic.len() + chunks.len() <= 128 {
+                            for chunk in chunks {
+                                self.semantic.push_back(chunk);
+                            }
+                            return Ok(None);
+                        }
+                    }
+                    eprintln!(
+                        "[iap2] dropping oversized 0xAD01 (len={} queued={})",
+                        frame.len(),
+                        self.semantic.len()
+                    );
+                    return Ok(None);
+                }
+                if frame.len() > 8187 || self.semantic.len() == 128 {
+                    eprintln!(
+                        "[iap2] dropping semantic 0x{id:04X} (len={} queued={})",
+                        frame.len(),
+                        self.semantic.len()
+                    );
+                    return Ok(None);
+                }
+                self.semantic.push_back(frame.to_vec());
+                Ok(None)
+            }
+            (Phase::Authenticated, 0x5001) => {
+                // Keep native wire validation authoritative, with a bounded
+                // backlog so metadata cannot starve the iAP2 timer loop.
+                // Evict oldest updates so the cluster/MMI always shows the newest track.
+                if frame.len() <= 4096 {
+                    if self.metadata.len() >= 16 {
+                        self.metadata.pop_front();
+                    }
+                    self.metadata.push_back(frame.to_vec());
+                }
+                Ok(None)
+            }
+            (_, 0x4E09) => {
+                match crate::device_name::decode(frame) {
+                    Ok(Some(name)) => self.pending_peer_name = Some(name),
+                    Ok(None) => {}
+                    Err(err) => eprintln!("[iap2] ignoring malformed 0x4E09 device name: {err}"),
+                }
+                Ok(None)
+            }
+            (Phase::Authenticated, 0xEA00) if self.offers_eap() => {
+                match StartExternalAccessoryProtocolSession::decode(frame) {
+                    Ok(start) if start.protocol_id == EA_PROTOCOL_ID && self.ea_requests.len() < 8 => {
+                        eprintln!("[iap2] EA session start id={} ({EA_PROTOCOL_NAME})", start.session_id);
+                        self.ea_requests.push_back(EaRequest::Start(start.session_id));
+                    }
+                    Ok(start) => eprintln!(
+                        "[iap2] EA session start id={} protocol={} ignored",
+                        start.session_id, start.protocol_id
+                    ),
+                    Err(err) => eprintln!("[iap2] ignoring malformed 0xEA00: {err}"),
+                }
+                Ok(None)
+            }
+            (Phase::Authenticated, 0xEA01) if self.offers_eap() => {
+                match StopExternalAccessoryProtocolSession::decode(frame) {
+                    Ok(stop) if self.ea_requests.len() < 8 => {
+                        eprintln!("[iap2] EA session stop id={}", stop.session_id);
+                        self.ea_requests.push_back(EaRequest::Stop(stop.session_id));
+                    }
+                    Ok(_) => eprintln!("[iap2] EA session stop dropped (queue full)"),
+                    Err(err) => eprintln!("[iap2] ignoring malformed 0xEA01: {err}"),
+                }
+                Ok(None)
+            }
+            (_, 0xEA00 | 0xEA01) => {
+                eprintln!("[iap2] ignoring EA 0x{id:04X}: not offered on link={}", self.link);
+                Ok(None)
+            }
+            (Phase::AwaitIdentification, 0x1D00) => {
+                let location = if self.link.offers_location(self.config.location_rfcomm) { "on" } else { "off" };
+                eprintln!("[iap2] identification location={location} link={}", self.link);
+                self.refresh_car_name();
+                Ok(Some(self.identification_frame()))
+            }
+            (_, 0x1D02) => {
+                self.identification_complete = true;
+                self.update_phase();
+                Ok(None)
+            }
+            (_, 0x1D03) => {
+                self.phase = Phase::Failed;
+                // Retain the field IDs from the phone's reject message. These
+                // are capability diagnostics, not accessory or phone identity.
+                let mut fields = Vec::new();
+                let mut offset = 6;
+                while offset + 4 <= frame.len() {
+                    let size = u16::from_be_bytes([frame[offset], frame[offset + 1]]) as usize;
+                    if size < 4 || offset + size > frame.len() { break; }
+                    fields.push(u16::from_be_bytes([frame[offset + 2], frame[offset + 3]]));
+                    offset += size;
+                }
+                Err(format!("identification rejected by phone; fields={fields:?}"))
+            }
+            (_, 0xAA00) if !self.authentication_complete => {
+                let cert = self.auth.certificate()?;
+                Ok(Some(
+                    AuthenticationCertificate { certificate: cert }.encode(),
+                ))
+            }
+            (_, 0xAA02) if !self.authentication_complete => {
+                let request = RequestAuthenticationChallengeResponse::decode(frame)
+                    .map_err(|e| e.to_string())?;
+                let response = self.auth.sign(&request.challenge)?;
+                Ok(Some(AuthenticationResponse { response }.encode()))
+            }
+            (_, 0xAA05) => {
+                self.authentication_complete = true;
+                self.update_phase();
+                Ok(None)
+            }
+            (_, 0xAA04) => {
+                self.phase = Phase::Failed;
+                Err("MFi authentication rejected by phone".into())
+            }
+            (Phase::Authenticated, 0x5702) => {
+                eprintln!("[iap2] replying 0x5703 WiFi config (ch={})", self.config.channel);
+                Ok(Some(
+                    AccessoryWiFiConfigurationInformation {
+                        ssid: Some(self.config.ssid.clone()),
+                        passphrase: Some(self.config.passphrase.clone()),
+                        security_type: SecurityType::WpaWpa2,
+                        channel: self.config.channel,
+                    }
+                    .encode(),
+                ))
+            }
+            (Phase::Authenticated, 0x4300) => {
+                let availability = CarPlayAvailability::decode(frame).map_err(|e| e.to_string())?;
+                self.wireless_available = availability
+                    .wireless_attributes
+                    .and_then(|wireless| wireless.available)
+                    == Some(true);
+                eprintln!(
+                    "[iap2] 0x4300 CarPlayAvailability wireless_available={}",
+                    self.wireless_available
+                );
+                if !self.wireless_available {
+                    self.wireless_refused = true;
+                    self.wireless_declined = true;
+                    return Ok(None);
+                }
+                self.wireless_refused = false;
+                Ok(Some(self.start_session()))
+            }
+            (Phase::Authenticated, 0x4E0D) => {
+                let status = WirelessCarPlayUpdate::decode(frame)
+                    .map_err(|e| e.to_string())?
+                    .status;
+                self.wireless_available = status == WirelessCarPlayStatus::Available;
+                self.wireless_status_seen = true;
+                eprintln!(
+                    "[iap2] 0x4E0D WirelessCarPlayUpdate status={status:?} available={}",
+                    self.wireless_available
+                );
+                Ok(None)
+            }
+            (_, 0x5702 | 0x4300) => {
+                Err("CarPlay request before identification and MFi authentication complete".into())
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn start_session(&self) -> Vec<u8> {
+        CarPlayStartSession {
+            wired_attributes: None,
+            wireless_attributes: Some(CarPlayStartSessionWirelessAttributes {
+                wifi_ssid: Some(self.config.ssid.clone()),
+                passphrase: Some(self.config.passphrase.clone()),
+                channel: Some(self.config.channel),
+                ip_address: vec![self.config.ip_address.clone()],
+                security_type: Some(SecurityType::WpaWpa2 as u8),
+            }),
+            port: Some(self.config.airplay_port),
+            device_identifier: Some(self.config.device_id.clone()),
+            public_key: self.config.pairing_id.clone(),
+            source_version: Some(self.config.source_version.clone()),
+        }
+        .encode()
+    }
+
+    fn identification_frame(&self)->Vec<u8> {
+        let mut frame=self.identification().encode();
+        let mut off=6;
+        while off+4<=frame.len() {
+            let size=u16::from_be_bytes([frame[off],frame[off+1]]) as usize;
+            if size<4||off+size>frame.len(){break;}
+            if frame[off+2..off+4]==[0,22] {
+                /* R29 LocationInformationComponent VehicleSpeedData. The
+                 * vendored schema models only GPS/RMC, so extend on wire. */
+                let mut extra=vec![0,4,0,20];
+                if self.config.location_motion { extra.extend_from_slice(&[0,4,0,21,0,4,0,22]); }
+                let added=extra.len();
+                frame.splice(off+size..off+size,extra);
+                frame[off..off+2].copy_from_slice(&((size+added)as u16).to_be_bytes());break;
+            }
+            off+=size;
+        }
+        let length=frame.len() as u16;frame[2..4].copy_from_slice(&length.to_be_bytes());frame
+    }
+    fn identification(&self) -> IdentificationInformation {
+        let ids = |values: &[u16]| -> Vec<u8> {
+            values.iter()
+                .filter(|&&id| self.link.offers_location(self.config.location_rfcomm) || !is_location_message(id))
+                .flat_map(|id| id.to_be_bytes())
+                .collect()
+        };
+        IdentificationInformation {
+            name: self.config.name.clone(),
+            model_identifier: self.config.model.clone(),
+            manufacturer: self.config.manufacturer.clone(),
+            serial_number: self.config.serial.clone(),
+            firmware_version: self.config.firmware.clone(),
+            hardware_version: self.config.hardware.clone(),
+            // Native iOS 26.6.2 rejects the Identification exchange itself in
+            // these capability lists (1D03 parameters 6/7 name all four IDs).
+            messages_sent_by_accessory: ids(&[
+                0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
+                LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
+                0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
+            ])
+            .into_iter()
+            .chain(if self.offers_eap() { vec![0xEA, 0x03] } else { vec![] })
+            .collect(),
+            messages_received_from_accessory: ids(&[
+                0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
+                0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
+                STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
+            ])
+            .into_iter()
+            .chain(if self.offers_eap() { vec![0xEA, 0x00, 0xEA, 0x01] } else { vec![] })
+            .collect(),
+            power_providing_capability: PowerProvidingCapability::None,
+            maximum_current_drawn_from_device: 0,
+            supported_external_accessory_protocol: if self.offers_eap() {
+                vec![ExternalAccessoryProtocol {
+                    id: EA_PROTOCOL_ID,
+                    name: EA_PROTOCOL_NAME.into(),
+                    match_action: MatchAction::None,
+                    native_transport_component_identifier: None,
+                    car_play: false,
+                }]
+            } else {
+                vec![]
+            },
+            app_match_team_id: None,
+            current_language: self.config.language.clone(),
+            supported_language: self.config.supported_languages.clone(),
+            serial_transport_component: vec![],
+            usb_device_transport_component: vec![],
+            usb_host_transport_component: vec![],
+            bluetooth_transport_component: vec![BluetoothTransportComponent {
+                id: 0,
+                name: "Bluetooth".into(),
+                supports_iap2_connection: true,
+                bluetooth_transport_mac: self.config.bt_mac.to_vec(),
+            }],
+            vehicle_information_component: Some(VehicleInformationComponent {
+                id:0x0f20,name:"Vehicle".into(),engine_type:self.config.vehicle_engine,
+                display_name:Some(self.config.vehicle_display_name.clone()),maps_display_name:None,
+            }),
+            vehicle_status_component: Some(VehicleStatusComponent {
+                id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
+            }),
+            location_information_component: self.link.offers_location(self.config.location_rfcomm).then(|| LocationInformationComponent {
+                id:0x0f22,name:"Location".into(),global_positioning_system_fix_data:true,
+                recommended_minimum_specific_gps_transit_data:true,
+            }),
+            wireless_car_play_transport_component: Some(WirelessCarPlayTransportComponent {
+                id: 1,
+                name: self.config.ssid.clone(),
+                supports_iap2_connection: true,
+                supports_car_play: true,
+            }),
+            route_guidance_display_component: vec![RouteGuidanceDisplayComponent {
+                id:16,name:"RouteGuidanceDisplayComponent".into(),
+                max_current_road_name_length:Some(256),max_destination_name_length:Some(256),
+                max_after_maneuver_road_name_length:Some(256),max_maneuver_description_length:Some(256),
+                max_guidance_maneuver_storage_capacity:Some(6),max_lane_guidance_description_length:Some(256),
+                max_lane_guidance_storage_capacity:Some(6),
+            }],
+        }
+    }
+}
+
+pub fn message_id(frame: &[u8]) -> Result<u16, String> {
+    if frame.len() < 6
+        || frame[..2] != [0x40, 0x40]
+        || u16::from_be_bytes([frame[2], frame[3]]) as usize != frame.len()
+    {
+        return Err("invalid iAP2 control frame".into());
+    }
+    Ok(u16::from_be_bytes([frame[4], frame[5]]))
+}
+
+const MAX_CSM_BUFFER: usize = 128 * 1024;
+
+#[derive(Default)]
+pub struct CsmReader {
+    bytes: Vec<u8>,
+}
+impl CsmReader {
+    pub fn push(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        if self.bytes.len().saturating_add(data.len()) > MAX_CSM_BUFFER {
+            self.bytes.clear();
+            return Err("CSM buffer overflow".into());
+        }
+        self.bytes.extend_from_slice(data);
+        let mut frames = vec![];
+        let mut offset = 0usize;
+        while self.bytes.len() - offset >= 6 {
+            let slice = &self.bytes[offset..];
+            if slice[..2] != [0x40, 0x40] {
+                self.bytes.clear();
+                return Err("bad CSM marker".into());
+            }
+            let len = u16::from_be_bytes([slice[2], slice[3]]) as usize;
+            if len < 6 {
+                self.bytes.clear();
+                return Err("bad CSM length".into());
+            }
+            if slice.len() < len {
+                break;
+            }
+            frames.push(slice[..len].to_vec());
+            offset += len;
+        }
+        if offset > 0 {
+            self.bytes.drain(..offset);
+        }
+        Ok(frames)
+    }
+}
+
+/// Split an oversized AppLinksUpdate (0xAD01) iAP2 frame into valid <= max_len
+/// 0xAD01 frames so large unchunked catalogs fit through the 8187-byte loopback
+/// semantic bridge without dropping any app entries.
+fn split_applinks_update(frame: &[u8], max_len: usize) -> Option<Vec<Vec<u8>>> {
+    if frame.len() < 6 || max_len < 10 || frame[0] != 0x40 || frame[1] != 0x40 {
+        return None;
+    }
+    let declared = u16::from_be_bytes([frame[2], frame[3]]) as usize;
+    if declared != frame.len() || frame[4] != 0xad || frame[5] != 0x01 {
+        return None;
+    }
+    let mut header_tlvs: Vec<&[u8]> = Vec::new();
+    let mut entry_tlvs: Vec<&[u8]> = Vec::new();
+    let mut has_total_tlv = false;
+    let mut off = 6usize;
+    while off < frame.len() {
+        if frame.len() - off < 4 {
+            return None;
+        }
+        let tlv_len = u16::from_be_bytes([frame[off], frame[off + 1]]) as usize;
+        let tlv_id = u16::from_be_bytes([frame[off + 2], frame[off + 3]]);
+        if tlv_len < 4 || off + tlv_len > frame.len() {
+            return None;
+        }
+        let slice = &frame[off..off + tlv_len];
+        if tlv_id == 1 {
+            entry_tlvs.push(slice);
+        } else {
+            if tlv_id == 2 {
+                has_total_tlv = true;
+            }
+            header_tlvs.push(slice);
+        }
+        off += tlv_len;
+    }
+    let mut synth_total: Option<[u8; 6]> = None;
+    if !has_total_tlv && !entry_tlvs.is_empty() && entry_tlvs.len() <= u16::MAX as usize {
+        let n = (entry_tlvs.len() as u16).to_be_bytes();
+        synth_total = Some([0x00, 0x06, 0x00, 0x02, n[0], n[1]]);
+    }
+    let header_bytes: usize =
+        header_tlvs.iter().map(|s| s.len()).sum::<usize>() + synth_total.map_or(0, |t| t.len());
+    if 6 + header_bytes > max_len {
+        return None;
+    }
+    let build = |body: &[u8]| -> Vec<u8> {
+        let total = (6 + body.len()) as u16;
+        let mut out = Vec::with_capacity(6 + body.len());
+        out.extend_from_slice(&[0x40, 0x40]);
+        out.extend_from_slice(&total.to_be_bytes());
+        out.extend_from_slice(&[0xad, 0x01]);
+        out.extend_from_slice(body);
+        out
+    };
+    let mut chunks = Vec::new();
+    let mut cur = Vec::with_capacity(max_len);
+    for h in header_tlvs {
+        cur.extend_from_slice(h);
+    }
+    if let Some(t) = synth_total {
+        cur.extend_from_slice(&t);
+    }
+    for entry in entry_tlvs {
+        if 6 + entry.len() > max_len {
+            return None;
+        }
+        if 6 + cur.len() + entry.len() > max_len {
+            if !cur.is_empty() {
+                chunks.push(build(&cur));
+                cur.clear();
+            }
+        }
+        cur.extend_from_slice(entry);
+    }
+    if !cur.is_empty() {
+        chunks.push(build(&cur));
+    }
+    if chunks.is_empty() { None } else { Some(chunks) }
+}
+
+#[cfg(test)]
+pub(crate) fn tests_config() -> Config {
+    tests::config()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_name_is_generation_local_and_gated_by_both_exchanges() {
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        machine
+            .handle(&crate::device_name::frame("iPhone Луки".as_bytes()))
+            .unwrap();
+        assert!(machine.take_peer_name().is_none());
+        authenticate(&mut machine);
+        assert!(machine.take_peer_name().is_none());
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        assert_eq!(machine.take_peer_name().as_deref(), Some("iPhone Луки"));
+        assert!(machine.take_peer_name().is_none());
+        machine
+            .handle(&crate::device_name::frame(b"Renamed iPhone\0"))
+            .unwrap();
+        assert_eq!(machine.take_peer_name().as_deref(), Some("Renamed iPhone"));
+        let mut next = ControlMachine::new(config(), TestAuth);
+        next.handle(&IdentificationAccepted {}.encode()).unwrap();
+        authenticate(&mut next);
+        assert!(next.take_peer_name().is_none());
+        let mut failed = ControlMachine::new(config(), TestAuth);
+        failed
+            .handle(&crate::device_name::frame(b"Untrusted"))
+            .unwrap();
+        assert!(failed.handle(&[0x40, 0x40, 0, 6, 0xAA, 4]).is_err());
+        assert!(failed.take_peer_name().is_none());
+    }
+
+    #[test]
+    fn factory_identity_and_wireless_semantic_capabilities_are_used_on_wire() {
+        let get = |key: &str| -> Option<String> {
+            Some(match key {
+                "CP_NAME" | "CP_MANUFACTURER" | "CP_FIRMWARE" => {
+                    "obsolete override".into()
+                }
+                "CP_MODEL" | "CP_SERIAL" | "CP_HARDWARE" => {
+                    "explicit unit value".into()
+                }
+                "CP_BT_MAC" | "CP_DEVICE_ID" => "02:00:00:00:00:01".into(),
+                "CP_SSID" => "Wireless Test".into(),
+                "CP_PASSPHRASE" => "testpassword".into(),
+                "CP_CHANNEL" => "11".into(),
+                "CP_IP_ADDRESS" => "127.0.0.1".into(),
+                "CP_AIRPLAY_PORT" => "5000".into(),
+                _ => return None,
+            })
+        };
+        // The fixture uses a non-production basename; put it in a disposable
+        // directory so this exercises the actual file loader and Config path.
+        let dir = std::env::temp_dir().join(format!("mhi2q-factory-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("dio_manager.json");
+        std::fs::write(&path, include_str!("../probes/dio_manager.fixture.json")).unwrap();
+        let lookup = |key: &str| {
+            if key == "IPL_CONFIG_DIR_DIO_MANAGER" {
+                Some(dir.to_str().unwrap().into())
+            } else {
+                get(key)
+            }
+        };
+        let config = Config::from_lookup(&lookup).unwrap();
+        let encoded = ControlMachine::new_for_tunnel(config, TestAuth)
+            .identification()
+            .encode();
+        let identity = IdentificationInformation::decode(&encoded).unwrap();
+        assert_eq!(identity.name, "QEMU MMI");
+        assert_eq!(identity.manufacturer, "Test Manufacturer");
+        assert_eq!(identity.firmware_version, "QEMU firmware");
+        assert_eq!(identity.model_identifier, "explicit unit value");
+        assert_eq!(identity.serial_number, "explicit unit value");
+        assert_eq!(identity.hardware_version, "explicit unit value");
+        assert_eq!(
+            identity.messages_sent_by_accessory,
+            vec![
+                0xAA, 1, 0xAA, 3, 0x57, 3, 0x43, 1, 0x50, 0, 0x50, 2, 0x52, 0, 0x52, 3, 0xa1, 1,
+                0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
+                0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
+                0xad, 0x00, 0xad, 0x02, 0xad, 0x03,
+            ]
+        );
+        assert_eq!(
+            identity.messages_received_from_accessory,
+            vec![
+                0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
+                1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
+                0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04,
+            ]
+        );
+        assert!(identity.usb_host_transport_component.is_empty());
+        assert!(identity.usb_device_transport_component.is_empty());
+        assert_eq!(
+            identity.bluetooth_transport_component[0].bluetooth_transport_mac,
+            [2, 0, 0, 0, 0, 1]
+        );
+        assert!(
+            identity
+                .wireless_car_play_transport_component
+                .unwrap()
+                .supports_car_play
+        );
+        std::fs::write(&path, "{}").unwrap();
+        assert!(
+            Config::from_lookup(&lookup)
+                .unwrap_err()
+                .contains("accessoryIdentification")
+        );
+        std::fs::write(&path, [0xFF]).unwrap();
+        assert!(Config::from_lookup(&lookup).unwrap_err().contains("UTF-8"));
+        std::fs::write(&path, vec![b' '; 1024 * 1024 + 1]).unwrap();
+        assert!(
+            Config::from_lookup(&lookup)
+                .unwrap_err()
+                .contains("exceeds 1 MiB")
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            Config::from_lookup(&lookup)
+                .unwrap_err()
+                .contains("cannot read")
+        );
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    struct TestAuth;
+    impl AuthProvider for TestAuth {
+        fn certificate(&mut self) -> Result<Vec<u8>, String> {
+            Ok(vec![1, 2, 3])
+        }
+        fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(challenge.iter().rev().copied().collect())
+        }
+    }
+
+    pub(super) fn config() -> Config {
+        Config {
+            name: "Audi Test".into(),
+            manufacturer: "Audi".into(),
+            model: "MHI2Q".into(),
+            serial: "test".into(),
+            firmware: "test".into(),
+            hardware: "test".into(),
+            bt_mac: [1, 2, 3, 4, 5, 6],
+            ssid: "Test-AP".into(),
+            passphrase: "test-passphrase".into(),
+            channel: 11,
+            ip_address: "fe80::1".into(),
+            airplay_port: 7000,
+            device_id: "01:02:03:04:05:06".into(),
+            pairing_id: None,
+            source_version: "test".into(),
+            vehicle_engine: EngineType::Gas,
+            language: "en".into(),
+            supported_languages: vec!["en".into()],
+            vehicle_display_name: "Audi".into(),
+            location_motion: false,
+            location_rfcomm: false,
+            car_name_file: None,
+            eap_socket: None,
+        }
+    }
+
+    fn authenticate(machine: &mut ControlMachine<TestAuth>) {
+        let cert = machine
+            .handle(&RequestAuthenticationCertificate {}.encode())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            AuthenticationCertificate::decode(&cert)
+                .unwrap()
+                .certificate,
+            [1, 2, 3]
+        );
+        let answer = machine
+            .handle(
+                &RequestAuthenticationChallengeResponse {
+                    challenge: vec![4, 5, 6],
+                }
+                .encode(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            AuthenticationResponse::decode(&answer).unwrap().response,
+            [6, 5, 4]
+        );
+        machine
+            .handle(&AuthenticationSucceeded {}.encode())
+            .unwrap();
+    }
+
+    #[test]
+    fn authentication_first_keeps_bootstrap_gated_until_identification() {
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        authenticate(&mut machine);
+        assert_eq!(machine.phase(), Phase::AwaitIdentification);
+        assert!(
+            machine
+                .handle(&RequestAccessoryWiFiConfigurationInformation {}.encode())
+                .is_err()
+        );
+        let availability = CarPlayAvailability {
+            wired_attributes: None,
+            wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
+                available: Some(true),
+                bluetooth_transport_identifier: None,
+            }),
+        }
+        .encode();
+        assert!(machine.handle(&availability).is_err());
+        let ident = machine
+            .handle(&StartIdentification {}.encode())
+            .unwrap()
+            .unwrap();
+        assert!(IdentificationInformation::decode(&ident).is_ok());
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        assert_eq!(machine.phase(), Phase::Authenticated);
+        assert!(machine.handle(&availability).unwrap().is_some());
+        assert!(
+            machine
+                .handle(&RequestAccessoryWiFiConfigurationInformation {}.encode())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn identification_can_complete_between_authentication_requests() {
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        assert!(
+            machine
+                .handle(&RequestAuthenticationCertificate {}.encode())
+                .unwrap()
+                .is_some()
+        );
+        machine.handle(&StartIdentification {}.encode()).unwrap();
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        assert_eq!(machine.phase(), Phase::AwaitAuth);
+        assert!(
+            machine
+                .handle(&RequestAccessoryWiFiConfigurationInformation {}.encode())
+                .is_err()
+        );
+        authenticate(&mut machine);
+        assert_eq!(machine.phase(), Phase::Authenticated);
+        // Duplicate completion messages cannot regress a completed session.
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        machine
+            .handle(&AuthenticationSucceeded {}.encode())
+            .unwrap();
+        assert_eq!(machine.phase(), Phase::Authenticated);
+    }
+
+    #[test]
+    fn every_identification_authentication_interleaving_gates_credentials() {
+        // Merge the two ordered exchanges: 2 identification messages and
+        // 3 authentication messages have ten legal interleavings.
+        let identification = [
+            StartIdentification {}.encode(),
+            IdentificationAccepted {}.encode(),
+        ];
+        let authentication = [
+            RequestAuthenticationCertificate {}.encode(),
+            RequestAuthenticationChallengeResponse {
+                challenge: vec![4, 5, 6],
+            }
+            .encode(),
+            AuthenticationSucceeded {}.encode(),
+        ];
+        let wifi = RequestAccessoryWiFiConfigurationInformation {}.encode();
+        let carplay = CarPlayAvailability {
+            wired_attributes: None,
+            wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
+                available: Some(true),
+                bluetooth_transport_identifier: None,
+            }),
+        }
+        .encode();
+        let mut permutations = 0;
+        for first_ident in 0..5 {
+            for second_ident in first_ident + 1..5 {
+                let mut machine = ControlMachine::new(config(), TestAuth);
+                let (mut ident_index, mut auth_index) = (0, 0);
+                for step in 0..5 {
+                    let frame = if step == first_ident || step == second_ident {
+                        ident_index += 1;
+                        &identification[ident_index - 1]
+                    } else {
+                        auth_index += 1;
+                        &authentication[auth_index - 1]
+                    };
+                    let reply = machine.handle(frame).unwrap();
+                    match message_id(frame).unwrap() {
+                        0x1D00 => {
+                            IdentificationInformation::decode(&reply.unwrap()).unwrap();
+                        }
+                        0xAA00 => {
+                            assert_eq!(
+                                AuthenticationCertificate::decode(&reply.unwrap())
+                                    .unwrap()
+                                    .certificate,
+                                [1, 2, 3]
+                            );
+                        }
+                        0xAA02 => {
+                            assert_eq!(
+                                AuthenticationResponse::decode(&reply.unwrap())
+                                    .unwrap()
+                                    .response,
+                                [6, 5, 4]
+                            );
+                        }
+                        _ => assert!(reply.is_none()),
+                    }
+                    let complete = ident_index == 2 && auth_index == 3;
+                    assert_eq!(machine.handle(&wifi).is_ok(), complete);
+                    assert_eq!(machine.handle(&carplay).is_ok(), complete);
+                    assert_eq!(machine.phase() == Phase::Authenticated, complete);
+                }
+                permutations += 1;
+            }
+        }
+        assert_eq!(permutations, 10);
+    }
+
+    #[test]
+    fn either_failure_is_terminal_in_both_orders_and_new_session_resets() {
+        for failure in [0xAA04u16, 0x1D03] {
+            for completed in 0..4 {
+                let mut machine = ControlMachine::new(config(), TestAuth);
+                if completed == 1 || completed == 3 {
+                    machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+                }
+                if completed == 2 || completed == 3 {
+                    authenticate(&mut machine);
+                }
+                let [hi, lo] = failure.to_be_bytes();
+                assert!(machine.handle(&[0x40, 0x40, 0, 6, hi, lo]).is_err());
+                assert_eq!(machine.phase(), Phase::Failed);
+                for id in [0xAA00u16, 0xAA05, 0x1D00, 0x1D02, 0x5702, 0x4300] {
+                    let [hi, lo] = id.to_be_bytes();
+                    assert!(machine.handle(&[0x40, 0x40, 0, 6, hi, lo]).is_err());
+                    assert_eq!(machine.phase(), Phase::Failed);
+                }
+                let mut next = ControlMachine::new(config(), TestAuth);
+                assert_eq!(next.phase(), Phase::AwaitIdentification);
+                authenticate(&mut next);
+                assert_eq!(next.phase(), Phase::AwaitIdentification);
+            }
+        }
+    }
+
+    #[test]
+    fn now_playing_identification_includes_start_and_stop() {
+        // Physical HU capture 4040000a1d0300040006 flags parameter 6.
+        // The failed capability list advertised Now Playing without its stop.
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        let reply = machine.handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let identity = IdentificationInformation::decode(&reply).unwrap();
+        let sent: Vec<_> = identity.messages_sent_by_accessory.chunks_exact(2)
+            .map(|id| u16::from_be_bytes([id[0], id[1]])).collect();
+        assert!(sent.contains(&0x5000) && sent.contains(&0x5002));
+        let reject = [0x40, 0x40, 0, 10, 0x1d, 3, 0, 4, 0, 6];
+        assert_eq!(machine.handle(&reject).unwrap_err(),
+                   "identification rejected by phone; fields=[6]");
+        assert_eq!(machine.phase(), Phase::Failed);
+    }
+
+    #[test]
+    fn identification_omits_ids_rejected_by_native_ios_bluetooth() {
+        // Captured iOS 26.6.2 1D03: parameter 6 = 1D01;
+        // parameter 7 = 1D00,1D02,1D03. These are implicit protocol messages.
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        let reply = machine
+            .handle(&StartIdentification {}.encode())
+            .unwrap()
+            .unwrap();
+        let identity = IdentificationInformation::decode(&reply).unwrap();
+        for list in [
+            &identity.messages_sent_by_accessory,
+            &identity.messages_received_from_accessory,
+        ] {
+            assert!(
+                list.chunks_exact(2)
+                    .all(|id| !(0x1D00..=0x1D03).contains(&u16::from_be_bytes([id[0], id[1]])))
+            );
+        }
+        assert!(identity.bluetooth_transport_component[0].supports_iap2_connection);
+        assert!(identity.usb_device_transport_component.is_empty());
+        assert!(identity.usb_host_transport_component.is_empty());
+    }
+
+    #[test]
+    fn tunnel_identification_offers_motion_only_when_configured() {
+        fn location_component(frame: &[u8]) -> Vec<u8> {
+            let mut off = 6;
+            while off + 4 <= frame.len() {
+                let size = u16::from_be_bytes([frame[off], frame[off + 1]]) as usize;
+                if frame[off + 2..off + 4] == [0, 22] { return frame[off..off + size].to_vec(); }
+                off += size;
+            }
+            panic!("no location component");
+        }
+        let plain = ControlMachine::new_for_tunnel(config(), TestAuth).identification_frame();
+        let mut cfg = config();
+        cfg.location_motion = true;
+        let motion = ControlMachine::new_for_tunnel(cfg, TestAuth).identification_frame();
+        let (a, b) = (location_component(&plain), location_component(&motion));
+        assert!(a.ends_with(&[0, 4, 0, 20]));
+        assert!(b.ends_with(&[0, 4, 0, 20, 0, 4, 0, 21, 0, 4, 0, 22]));
+        assert_eq!(b.len(), a.len() + 8);
+        assert_eq!(motion.len(), plain.len() + 8);
+        assert_eq!(u16::from_be_bytes([motion[2], motion[3]]) as usize, motion.len());
+        assert!(IdentificationInformation::decode(&motion).is_ok());
+    }
+
+    #[test]
+    fn bluetooth_identification_omits_location() {
+        let reply = ControlMachine::new(config(), TestAuth)
+            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let identity = IdentificationInformation::decode(&reply).unwrap();
+        assert!(identity.location_information_component.is_none());
+        for list in [
+            &identity.messages_sent_by_accessory,
+            &identity.messages_received_from_accessory,
+        ] {
+            assert!(list.chunks_exact(2)
+                .all(|id| !is_location_message(u16::from_be_bytes([id[0], id[1]]))));
+        }
+    }
+
+    #[test]
+    fn bluetooth_identification_offers_location_when_configured() {
+        let mut cfg = config();
+        cfg.location_rfcomm = true;
+        cfg.location_motion = true;
+        let reply = ControlMachine::new(cfg.clone(), TestAuth)
+            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let tunnel = ControlMachine::new_for_tunnel(cfg, TestAuth)
+            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let identity = IdentificationInformation::decode(&reply).unwrap();
+        let tunnel_identity = IdentificationInformation::decode(&tunnel).unwrap();
+        assert!(identity.location_information_component.is_some());
+        assert_eq!(identity.location_information_component, tunnel_identity.location_information_component);
+        for id in [START_LOCATION_INFORMATION, STOP_LOCATION_INFORMATION] {
+            assert!(identity.messages_received_from_accessory.chunks_exact(2)
+                .any(|m| u16::from_be_bytes([m[0], m[1]]) == id));
+        }
+        assert!(identity.messages_sent_by_accessory.chunks_exact(2)
+            .any(|m| u16::from_be_bytes([m[0], m[1]]) == LOCATION_INFORMATION));
+        // The motion splice (gyro, accelerometer) rides on Bluetooth too.
+        assert!(reply.windows(12).any(|w| w == [0, 4, 0, 20, 0, 4, 0, 21, 0, 4, 0, 22]));
+    }
+
+    #[test]
+    fn location_requests_reach_the_receiver_on_bluetooth_when_configured() {
+        let start = [0x40, 0x40, 0, 6, 0xff, 0xfa];
+        let stop = [0x40, 0x40, 0, 6, 0xff, 0xfc];
+        let mut cfg = config();
+        cfg.location_rfcomm = true;
+        let mut machine = ControlMachine::new(cfg, TestAuth);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+        assert_eq!(machine.handle(&start).unwrap(), None);
+        assert_eq!(machine.handle(&stop).unwrap(), None);
+        let queued: Vec<_> = std::iter::from_fn(|| machine.take_semantic()).collect();
+        assert_eq!(queued, vec![start.to_vec(), stop.to_vec()]);
+    }
+
+    #[test]
+    fn location_requests_reach_the_receiver_only_on_the_tunnel() {
+        let start = [0x40, 0x40, 0, 6, 0xff, 0xfa];
+        let stop = [0x40, 0x40, 0, 6, 0xff, 0xfc];
+        for (mut machine, served) in [
+            (ControlMachine::new(config(), TestAuth), false),
+            (ControlMachine::new_for_tunnel(config(), TestAuth), true),
+        ] {
+            machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+            machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+            assert_eq!(machine.phase(), Phase::Authenticated);
+            assert_eq!(machine.handle(&start).unwrap(), None);
+            assert_eq!(machine.handle(&stop).unwrap(), None);
+            let queued: Vec<_> = std::iter::from_fn(|| machine.take_semantic()).collect();
+            let expected: Vec<Vec<u8>> =
+                if served { vec![start.to_vec(), stop.to_vec()] } else { vec![] };
+            assert_eq!(queued, expected, "link={}", machine.link);
+        }
+    }
+
+    #[test]
+    fn tunnel_identification_matches_release_bytes() {
+        let reply = ControlMachine::new_for_tunnel(config(), TestAuth)
+            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let hex: String = reply.iter().map(|b| format!("{b:02x}")).collect();
+        // Full reply for config(), including AppLinks IDs and the VehicleSpeedData splice.
+        assert_eq!(hex, concat!(
+            "404001ca1d01000e000041756469205465737400000a00014d48493251000009",
+            "0002417564690000090003746573740000090004746573740000090005746573",
+            "740000360006aa01aa03570343015000500252005203a101fffb415441564157",
+            "4159415b415c415d415f41604170ae00ae02ad00ad02ad0300300007aa00aa02",
+            "aa04aa05570243004e094e0d5001520152025204a100a102fffafffc41554158",
+            "4171ae01ad01ad0400050008000006000900000007000c656e000007000d656e",
+            "0000260011000600000000000e0001426c7565746f6f74680000040002000a00",
+            "0301020304050600240014000600000f20000c000156656869636c6500000500",
+            "020000090006417564690000280015000600000f210012000156656869636c65",
+            "5374617475730000040003000400040004000600230016000600000f22000d00",
+            "014c6f636174696f6e00000400110004001200040014001e0018000600000001",
+            "000c0001546573742d41500000040002000400040056001e0006000000100022",
+            "0001526f75746547756964616e6365446973706c6179436f6d706f6e656e7400",
+            "0006000201000006000301000006000401000006000501000006000600060006",
+            "00070100000600080006",
+        ));
+    }
+
+    #[test]
+    fn identification_omits_theme_assets_and_duplicate_transport_subparams() {
+        for mut machine in [
+            ControlMachine::new(config(), TestAuth),
+            ControlMachine::new_for_tunnel(config(), TestAuth),
+        ] {
+            let reply = machine
+                .handle(&StartIdentification {}.encode())
+                .unwrap()
+                .unwrap();
+            let top = iap2_csm::split_params(&reply[6..]);
+            let bt = top
+                .iter()
+                .find(|(id, _)| *id == 17)
+                .map(|(_, body)| iap2_csm::split_params(body))
+                .expect("BluetoothTransportComponent");
+            let bt_ids: Vec<u16> = bt.iter().map(|(id, _)| *id).collect();
+            assert_eq!(bt_ids, vec![0, 1, 2, 3]);
+
+            let wcp = top
+                .iter()
+                .find(|(id, _)| *id == 24)
+                .map(|(_, body)| iap2_csm::split_params(body))
+                .expect("WirelessCarPlayTransportComponent");
+            let wcp_ids: Vec<u16> = wcp.iter().map(|(id, _)| *id).collect();
+            // Sub-param 5 (void) on tag 24 is iOS 27 SupportsThemeAssets (CarPlay Ultra).
+            assert_eq!(wcp_ids, vec![0, 1, 2, 4]);
+        }
+    }
+
+    #[test]
+    fn identification_auth_wifi_and_carplay_start() {
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        assert!(
+            machine
+                .handle(&RequestAccessoryWiFiConfigurationInformation {}.encode())
+                .is_err()
+        );
+        let ident = machine
+            .handle(&StartIdentification {}.encode())
+            .unwrap()
+            .unwrap();
+        let decoded = IdentificationInformation::decode(&ident).unwrap();
+        assert!(
+            decoded
+                .wireless_car_play_transport_component
+                .unwrap()
+                .supports_car_play
+        );
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        let cert = machine
+            .handle(&RequestAuthenticationCertificate {}.encode())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            AuthenticationCertificate::decode(&cert)
+                .unwrap()
+                .certificate,
+            [1, 2, 3]
+        );
+        let answer = machine
+            .handle(
+                &RequestAuthenticationChallengeResponse {
+                    challenge: vec![4, 5, 6],
+                }
+                .encode(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            AuthenticationResponse::decode(&answer).unwrap().response,
+            [6, 5, 4]
+        );
+        machine
+            .handle(&AuthenticationSucceeded {}.encode())
+            .unwrap();
+        assert_eq!(machine.phase(), Phase::Authenticated);
+        let wifi = machine
+            .handle(&RequestAccessoryWiFiConfigurationInformation {}.encode())
+            .unwrap()
+            .unwrap();
+        let parsed = AccessoryWiFiConfigurationInformation::decode(&wifi).unwrap();
+        assert_eq!(parsed.ssid.as_deref(), Some("Test-AP"));
+        assert_eq!(parsed.channel, 11);
+        let available = CarPlayAvailability {
+            wired_attributes: None,
+            wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
+                available: Some(true),
+                bluetooth_transport_identifier: None,
+            }),
+        };
+        let start = machine.handle(&available.encode()).unwrap().unwrap();
+        let parsed = CarPlayStartSession::decode(&start).unwrap();
+        assert_eq!(parsed.wireless_attributes.unwrap().channel, Some(11));
+        assert_eq!(parsed.public_key, None);
+        let id = "12345678-1234-4234-8234-123456789ABC";
+        let bound = bind_receiver_identity(&start, id).unwrap();
+        let parsed = CarPlayStartSession::decode(&bound).unwrap();
+        assert_eq!(parsed.public_key.as_deref(), Some(id));
+        assert_eq!(bind_receiver_identity(&bound, id).unwrap(), bound);
+        assert!(bind_receiver_identity(&bound, "different-pi").is_err());
+        assert!(bind_receiver_identity(&start, "").is_err());
+        assert!(bind_receiver_identity(&start, "pi with spaces").is_err());
+        assert!(bind_receiver_identity(&start, &"a".repeat(253)).is_err());
+        assert!(bind_receiver_identity(&[0], id).is_err());
+
+        for wireless in [None, Some(false)] {
+            let unavailable = CarPlayAvailability {
+                wired_attributes: None,
+                wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
+                    available: wireless,
+                    bluetooth_transport_identifier: None,
+                }),
+            };
+            assert!(machine.handle(&unavailable.encode()).unwrap().is_none());
+        }
+        assert!(
+            machine
+                .handle(
+                    &CarPlayAvailability {
+                        wired_attributes: None,
+                        wireless_attributes: None,
+                    }
+                    .encode()
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn split_csm_reassembles() {
+        let frame = StartIdentification {}.encode();
+        let mut reader = CsmReader::default();
+        assert!(reader.push(&frame[..3]).unwrap().is_empty());
+        assert_eq!(reader.push(&frame[3..]).unwrap(), vec![frame]);
+    }
+    #[test]
+    fn metadata_waits_for_authentication_and_has_bounded_backlog() {
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        let frame = [0x40, 0x40, 0, 6, 0x50, 1];
+        machine.handle(&frame).unwrap();
+        assert!(machine.take_metadata().is_none());
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        machine
+            .handle(&AuthenticationSucceeded {}.encode())
+            .unwrap();
+        for _ in 0..100 {
+            machine.handle(&frame).unwrap();
+        }
+        assert_eq!(machine.metadata.len(), 16);
+        assert_eq!(machine.take_metadata(), Some(frame.to_vec()));
+        let subscription =
+            iap2_csm::messages::now_playing::StartNowPlayingUpdates::decode(&ControlMachine::<
+                TestAuth,
+            >::metadata_subscription(
+            ))
+            .unwrap();
+        assert!(subscription.media_item_attributes.unwrap().title);
+        let playback = subscription.playback_attributes.unwrap();
+        assert!(playback.elapsed_ms);
+        assert!(playback.app_bundle_id);
+    }
+
+    #[test]
+    fn telephony_and_power_subscriptions_and_large_list_updates_route_through_semantic() {
+        // Matches car-verified tests/tel_hook_test.c verified_start (recents=25, favorites=0).
+        let list_req = ControlMachine::<UnavailableAuth>::list_updates_subscription(25, 0);
+        let expected_payload: &[u8] = &[
+            0x00, 0x2c, 0x00, 0x01,
+            0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02,
+            0x00, 0x04, 0x00, 0x03, 0x00, 0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x05,
+            0x00, 0x04, 0x00, 0x06, 0x00, 0x04, 0x00, 0x07, 0x00, 0x04, 0x00, 0x08,
+            0x00, 0x04, 0x00, 0x09,
+            0x00, 0x06, 0x00, 0x03, 0x00, 0x19,
+            0x00, 0x05, 0x00, 0x04, 0x01,
+            0x00, 0x1c, 0x00, 0x06,
+            0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02,
+            0x00, 0x04, 0x00, 0x03, 0x00, 0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x05,
+            0x00, 0x06, 0x00, 0x08, 0x00, 0x00,
+        ];
+        assert_eq!(message_id(&list_req).unwrap(), 0x4170);
+        assert_eq!(&list_req[6..], expected_payload);
+
+        let comm_req = ControlMachine::<UnavailableAuth>::communications_subscription();
+        assert_eq!(message_id(&comm_req).unwrap(), 0x4157);
+        let decoded_comm = StartCommunicationsUpdates::decode(&comm_req).unwrap();
+        assert!(decoded_comm.signal_strength && decoded_comm.carrier_name);
+
+        let power_req = ControlMachine::<UnavailableAuth>::power_subscription();
+        assert_eq!(message_id(&power_req).unwrap(), 0xAE00);
+        let decoded_power = StartPowerUpdates::decode(&power_req).unwrap();
+        assert!(decoded_power.battery_charging_state && decoded_power.battery_charge_level);
+        assert!(!decoded_power.maximum_current_drawn_from_accessory);
+
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+
+        let comm = [0x40, 0x40, 0, 6, 0x41, 0x58];
+        let power = [0x40, 0x40, 0, 6, 0xAE, 0x01];
+        let mut large_list = vec![0u8; 5000];
+        large_list[..6].copy_from_slice(&[0x40, 0x40, (5000 >> 8) as u8, (5000 & 0xff) as u8, 0x41, 0x71]);
+        machine.handle(&comm).unwrap();
+        machine.handle(&power).unwrap();
+        machine.handle(&large_list).unwrap();
+        assert_eq!(machine.take_semantic().as_deref(), Some(&comm[..]));
+        assert_eq!(machine.take_semantic().as_deref(), Some(&power[..]));
+        assert_eq!(machine.take_semantic().as_deref(), Some(&large_list[..]));
+    }
+
+    #[test]
+    fn eu_24g_channels_and_configurable_identity_strings() {
+        let dir = std::env::temp_dir().join(format!("mhi2q-eu-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dio_manager.json");
+        std::fs::write(&path, include_str!("../probes/dio_manager.fixture.json")).unwrap();
+
+        let base = |extra: &[(&str, &str)]| -> Result<Config, String> {
+            Config::from_lookup(&|key| {
+                for (k, v) in extra {
+                    if *k == key {
+                        return Some((*v).to_string());
+                    }
+                }
+                match key {
+                    "IPL_CONFIG_DIR_DIO_MANAGER" => Some(dir.to_str().unwrap().into()),
+                    "CP_MODEL" | "CP_SERIAL" | "CP_HARDWARE" => Some("unit".into()),
+                    "CP_BT_MAC" | "CP_DEVICE_ID" => Some("02:00:00:00:00:01".into()),
+                    "CP_SSID" => Some("Wireless Test".into()),
+                    "CP_PASSPHRASE" => Some("testpassword".into()),
+                    "CP_CHANNEL" => Some("11".into()),
+                    "CP_IP_ADDRESS" => Some("127.0.0.1".into()),
+                    "CP_AIRPLAY_PORT" => Some("5000".into()),
+                    _ => None,
+                }
+            })
+        };
+
+        // Default US unit: 12..13 and 5 GHz rejected.
+        assert!(base(&[("CP_CHANNEL", "12")]).is_err());
+        assert!(base(&[("CP_CHANNEL", "36")]).is_err());
+
+        // EU 2.4 GHz channels 12-13 allowed when configured; 14 and 5 GHz still rejected.
+        assert_eq!(base(&[("CP_CHANNEL", "12"), ("CP_ALLOW_EU_CHANNELS", "1")]).unwrap().channel, 12);
+        assert_eq!(base(&[("CP_CHANNEL", "13"), ("CP_REGION", "EU")]).unwrap().channel, 13);
+        assert_eq!(base(&[("CP_CHANNEL", "13"), ("CP_COUNTRY", "DE")]).unwrap().channel, 13);
+        assert!(base(&[("CP_CHANNEL", "13"), ("CP_COUNTRY", "US")]).is_err());
+        assert!(base(&[("CP_CHANNEL", "14"), ("CP_ALLOW_EU_CHANNELS", "1")]).is_err());
+        assert!(base(&[("CP_CHANNEL", "36"), ("CP_ALLOW_EU_CHANNELS", "1")]).is_err());
+
+        // Configurable language and vehicle display name (fallback to manufacturer from factory JSON).
+        let cfg_default = base(&[]).unwrap();
+        assert_eq!(cfg_default.language, "en");
+        assert_eq!(cfg_default.supported_languages, vec!["en"]);
+        assert_eq!(cfg_default.vehicle_display_name, "Test Manufacturer");
+        // A21: motion is offered unless CP_LOCATION_MOTION switches it off.
+        assert!(cfg_default.location_motion);
+        // 0.7.8: tunnel-only unless forced.
+        assert!(!cfg_default.location_rfcomm);
+        assert!(!base(&[("CP_LOCATION_RFCOMM", "0")]).unwrap().location_rfcomm);
+        assert!(base(&[("CP_LOCATION_RFCOMM", "1")]).unwrap().location_rfcomm);
+        assert!(!base(&[("CP_LOCATION_MOTION", "0")]).unwrap().location_motion);
+        assert!(base(&[("CP_LOCATION_MOTION", "1")]).unwrap().location_motion);
+        assert!(cfg_default.eap_socket.is_none() && cfg_default.car_name_file.is_none());
+        assert_eq!(
+            base(&[("CP_EAP_SOCKET", "/tmp/pcm4-vdata.sock")]).unwrap().eap_socket.as_deref(),
+            Some("/tmp/pcm4-vdata.sock")
+        );
+        assert!(base(&[("CP_EAP_SOCKET", "relative.sock")]).unwrap().eap_socket.is_none());
+        assert_eq!(
+            base(&[("CP_CAR_NAME_FILE", "/run/car-name")]).unwrap().car_name_file.as_deref(),
+            Some("/run/car-name")
+        );
+
+        let cfg_custom = base(&[
+            ("CP_LANGUAGE", "de"),
+            ("CP_SUPPORTED_LANGUAGES", "de, en"),
+            ("CP_VEHICLE_DISPLAY_NAME", "Porsche"),
+        ])
+        .unwrap();
+        assert_eq!(cfg_custom.supported_languages, vec!["de", "en"]);
+        let encoded = ControlMachine::new_for_tunnel(cfg_custom, TestAuth)
+            .identification()
+            .encode();
+        let identity = IdentificationInformation::decode(&encoded).unwrap();
+        assert_eq!(identity.current_language, "de");
+        assert_eq!(identity.supported_language, vec!["de", "en"]);
+        assert_eq!(
+            identity.vehicle_information_component.unwrap().display_name.as_deref(),
+            Some("Porsche")
+        );
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn oversized_applinks_update_is_chunked_within_semantic_bridge_limit() {
+        let mut machine = ControlMachine::new_for_tunnel(config(), TestAuth);
+        authenticate(&mut machine);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+
+        let mut body = Vec::new();
+        // param 0: state = 2
+        body.extend_from_slice(&[0, 5, 0, 0, 2]);
+        // param 2: total = 150
+        body.extend_from_slice(&[0, 6, 0, 2, 0, 150]);
+        for i in 0u16..150 {
+            let mut app = Vec::new();
+            // subparam 0: index
+            app.extend_from_slice(&[0, 6, 0, 0]);
+            app.extend_from_slice(&i.to_be_bytes());
+            // subparam 1: bundle
+            let bundle = format!("com.example.carplay.app.{i:03}\0");
+            app.extend_from_slice(&((4 + bundle.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 1]);
+            app.extend_from_slice(bundle.as_bytes());
+            // subparam 2: display name
+            let name = format!("CarPlay App Number {i:03} Long Name\0");
+            app.extend_from_slice(&((4 + name.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 2]);
+            app.extend_from_slice(name.as_bytes());
+            // param 1: app entry
+            body.extend_from_slice(&((4 + app.len()) as u16).to_be_bytes());
+            body.extend_from_slice(&[0, 1]);
+            body.extend_from_slice(&app);
+        }
+        let mut big = Vec::with_capacity(6 + body.len());
+        big.extend_from_slice(&[0x40, 0x40]);
+        big.extend_from_slice(&((6 + body.len()) as u16).to_be_bytes());
+        big.extend_from_slice(&[0xad, 0x01]);
+        big.extend_from_slice(&body);
+        assert!(big.len() > 8187, "expected oversized 0xAD01, got {}", big.len());
+
+        assert!(machine.handle(&big).unwrap().is_none());
+        let mut chunks = Vec::new();
+        while let Some(c) = machine.take_semantic() {
+            chunks.push(c);
+        }
+        assert!(chunks.len() >= 2, "expected >=2 chunks, got {}", chunks.len());
+        let mut total_entries = 0usize;
+        let mut saw_state = false;
+        let mut saw_total = false;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            assert!(chunk.len() <= 8187, "chunk {idx} len {} > 8187", chunk.len());
+            assert_eq!(&chunk[0..2], &[0x40, 0x40]);
+            assert_eq!(u16::from_be_bytes([chunk[2], chunk[3]]) as usize, chunk.len());
+            assert_eq!(&chunk[4..6], &[0xad, 0x01]);
+            let mut off = 6;
+            while off < chunk.len() {
+                let tlen = u16::from_be_bytes([chunk[off], chunk[off + 1]]) as usize;
+                let tid = u16::from_be_bytes([chunk[off + 2], chunk[off + 3]]);
+                assert!(tlen >= 4 && off + tlen <= chunk.len());
+                if tid == 0 { saw_state = true; }
+                else if tid == 2 { saw_total = true; }
+                else if tid == 1 { total_entries += 1; }
+                off += tlen;
+            }
+        }
+        assert!(saw_state && saw_total);
+        assert_eq!(total_entries, 150);
+    }
+
+    #[test]
+    fn oversized_applinks_update_without_total_synthesizes_param2_in_chunk0() {
+        let mut body = Vec::new();
+        // param 0: state = 2 (deliberately omit param 2 total)
+        body.extend_from_slice(&[0, 5, 0, 0, 2]);
+        for i in 0u16..150 {
+            let mut app = Vec::new();
+            app.extend_from_slice(&[0, 6, 0, 0]);
+            app.extend_from_slice(&i.to_be_bytes());
+            let bundle = format!("com.example.nototal.{i:03}\0");
+            app.extend_from_slice(&((4 + bundle.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 1]);
+            app.extend_from_slice(bundle.as_bytes());
+            let name = format!("No Total App Number {i:03} Long Name\0");
+            app.extend_from_slice(&((4 + name.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 2]);
+            app.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&((4 + app.len()) as u16).to_be_bytes());
+            body.extend_from_slice(&[0, 1]);
+            body.extend_from_slice(&app);
+        }
+        let mut big = Vec::with_capacity(6 + body.len());
+        big.extend_from_slice(&[0x40, 0x40]);
+        big.extend_from_slice(&((6 + body.len()) as u16).to_be_bytes());
+        big.extend_from_slice(&[0xad, 0x01]);
+        big.extend_from_slice(&body);
+        assert!(big.len() > 8187);
+
+        let chunks = split_applinks_update(&big, 8187).expect("chunks");
+        assert!(chunks.len() >= 2);
+        let c0 = &chunks[0];
+        let mut off = 6;
+        let mut synth_total = None;
+        while off < c0.len() {
+            let tlen = u16::from_be_bytes([c0[off], c0[off + 1]]) as usize;
+            let tid = u16::from_be_bytes([c0[off + 2], c0[off + 3]]);
+            if tid == 2 && tlen == 6 {
+                synth_total = Some(u16::from_be_bytes([c0[off + 4], c0[off + 5]]));
+            }
+            off += tlen;
+        }
+        assert_eq!(synth_total, Some(150));
+    }
+
+    #[test]
+    fn car_name_validation() {
+        assert_eq!(valid_car_name("Cayenne 1A2B\n").as_deref(), Some("Cayenne 1A2B"));
+        assert_eq!(valid_car_name("  Taycan 4S 9F3C  \nsecond").as_deref(), Some("Taycan 4S 9F3C"));
+        assert_eq!(valid_car_name(&"x".repeat(32)).map(|n| n.len()), Some(32));
+        assert!(valid_car_name(&"x".repeat(33)).is_none());
+        assert!(valid_car_name("").is_none());
+        assert!(valid_car_name(" \n").is_none());
+        assert!(valid_car_name("Bad \"name\"").is_none());
+        assert!(valid_car_name("Bad\\name").is_none());
+        assert!(valid_car_name("Bad\tname").is_none());
+        assert!(valid_car_name("Bad\u{7f}").is_none());
+    }
+
+    fn identify(machine: &mut ControlMachine<TestAuth>) -> IdentificationInformation {
+        let reply = machine.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x00]).unwrap().unwrap();
+        IdentificationInformation::decode(&reply).unwrap()
+    }
+
+    fn display(identity: &IdentificationInformation) -> String {
+        identity.vehicle_information_component.as_ref().unwrap().display_name.clone().unwrap()
+    }
+
+    #[test]
+    fn car_name_is_reread_before_every_identification() {
+        let dir = std::env::temp_dir().join(format!("pcm4-car-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("car-name");
+        let mut cfg = config();
+        cfg.name = "Porsche 1A2B".into();
+        cfg.vehicle_display_name = "Porsche 1A2B".into();
+        cfg.car_name_file = Some(file.to_str().unwrap().into());
+
+        // No file yet: the start-up name.
+        let mut m = ControlMachine::new_for_tunnel(cfg.clone(), TestAuth);
+        let id = identify(&mut m);
+        assert_eq!((id.name.as_str(), display(&id).as_str()), ("Porsche 1A2B", "Porsche 1A2B"));
+
+        // Renamed while running: the next Identification (RFCOMM or tunnel) uses it.
+        std::fs::write(&file, "Cayenne Turbo 1A2B\n").unwrap();
+        for mut m in [
+            ControlMachine::new(cfg.clone(), TestAuth),
+            ControlMachine::new_for_tunnel(cfg.clone(), TestAuth),
+        ] {
+            let id = identify(&mut m);
+            assert_eq!(id.name, "Cayenne Turbo 1A2B");
+            assert_eq!(display(&id), "Cayenne Turbo 1A2B");
+            assert_eq!(
+                m.take_identification(),
+                None,
+                "not authenticated yet: nothing published"
+            );
+        }
+
+        // Invalid content or a link: back to the start-up value.
+        for bad in ["", "x\"y", &"z".repeat(40)] {
+            std::fs::write(&file, bad).unwrap();
+            let id = identify(&mut ControlMachine::new_for_tunnel(cfg.clone(), TestAuth));
+            assert_eq!(display(&id), "Porsche 1A2B");
+        }
+        let target = dir.join("target");
+        std::fs::write(&target, "Linked 1A2B\n").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let id = identify(&mut ControlMachine::new_for_tunnel(cfg.clone(), TestAuth));
+        assert_eq!(display(&id), "Porsche 1A2B");
+        std::fs::remove_file(&file).unwrap();
+
+        // The factory accessory name differs from the display name: only the
+        // CarPlay display name follows the file.
+        std::fs::write(&file, "Macan 1A2B\n").unwrap();
+        let mut other = cfg.clone();
+        other.name = "PCM4".into();
+        let id = identify(&mut ControlMachine::new_for_tunnel(other, TestAuth));
+        assert_eq!((id.name.as_str(), display(&id).as_str()), ("PCM4", "Macan 1A2B"));
+
+        // Without CP_CAR_NAME_FILE nothing is read.
+        let mut plain = cfg.clone();
+        plain.car_name_file = None;
+        let id = identify(&mut ControlMachine::new_for_tunnel(plain, TestAuth));
+        assert_eq!(display(&id), "Porsche 1A2B");
+
+        // The published identification (for the hook) carries the same name.
+        let mut m = ControlMachine::new_for_tunnel(cfg.clone(), TestAuth);
+        let _ = identify(&mut m);
+        let _ = m.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x02]);
+        authenticate(&mut m);
+        let published = m.take_identification().unwrap();
+        let published = IdentificationInformation::decode(&published).unwrap();
+        assert_eq!(display(&published), "Macan 1A2B");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ea_messages_need_the_tunnel_offer_and_authentication() {
+        let start = StartExternalAccessoryProtocolSession { protocol_id: EA_PROTOCOL_ID, session_id: 5 }.encode();
+        let stop = StopExternalAccessoryProtocolSession { session_id: 5 }.encode();
+        let mut cfg = config();
+        cfg.eap_socket = Some("/tmp/pcm4-vdata.sock".into());
+        // RFCOMM never offers EA: requests are ignored, not errors.
+        let mut rfcomm = ControlMachine::new(cfg.clone(), TestAuth);
+        let _ = identify(&mut rfcomm);
+        let _ = rfcomm.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x02]);
+        authenticate(&mut rfcomm);
+        assert_eq!(rfcomm.handle(&start).unwrap(), None);
+        assert_eq!(rfcomm.take_ea_request(), None);
+        // Tunnel: queued after authentication.
+        let mut m = ControlMachine::new_for_tunnel(cfg, TestAuth);
+        let id = identify(&mut m);
+        assert_eq!(id.supported_external_accessory_protocol[0].name, EA_PROTOCOL_NAME);
+        assert_eq!(m.handle(&start).unwrap(), None);
+        assert_eq!(m.take_ea_request(), None, "before authentication");
+        let _ = m.handle(&[0x40, 0x40, 0, 6, 0x1D, 0x02]);
+        authenticate(&mut m);
+        assert_eq!(m.handle(&start).unwrap(), None);
+        assert_eq!(m.handle(&stop).unwrap(), None);
+        assert_eq!(m.handle(&[0x40, 0x40, 0, 7, 0xEA, 0x00, 0xFF]).unwrap(), None, "malformed");
+        assert_eq!(m.take_ea_request(), Some(EaRequest::Start(5)));
+        assert_eq!(m.take_ea_request(), Some(EaRequest::Stop(5)));
+        assert_eq!(m.take_ea_request(), None);
+        let status = StatusExternalAccessoryProtocolSession::decode(
+            &ControlMachine::<TestAuth>::ea_status(5, false),
+        )
+        .unwrap();
+        assert_eq!(status.status, SessionStatus::Close);
+    }
+}
