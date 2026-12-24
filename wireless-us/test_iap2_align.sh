@@ -69,7 +69,8 @@ grep -q 'keeper started: vehicle=1 eap=0 motion=1 zoom=1 tbt=1' "$t/out.log" || 
 eap=0
 motion=1
 zoom=1
-tbt=1" ] || fail "default flag state"
+tbt=1
+wait=15" ] || fail "default flag state"
 stop
 
 # 2. Motion opt-in: PAGCD,PAACD appended.
@@ -208,20 +209,20 @@ keep() {
 fstate() { awk '{ s = s (NR > 1 ? " " : "") $0 } END { print s }' "$t/r/tmp/pcm4-flags-state"; }
 : > "$t/out.log"
 keep
-[ "$(fstate)" = "vehicle=1 eap=0 motion=1 zoom=1 tbt=1" ] || fail "keeper defaults: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=0 motion=1 zoom=1 tbt=1 wait=15" ] || fail "keeper defaults: $(fstate)"
 printf 'vehicle=0\neap=1\nmotion=0\nzoom=0\ntbt=0\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/vehicle-wireless.disabled" ] && [ -f "$state/iap2-eap-wireless.enabled" ] &&
     [ -f "$state/iap2-motion.disabled" ] && [ -f "$state/cluster-zoom.disabled" ] &&
     [ -f "$state/cluster-tbt.disabled" ] || fail "flags not applied"
 [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "request not consumed"
-[ "$(fstate)" = "vehicle=0 eap=1 motion=0 zoom=0 tbt=0" ] || fail "state after request: $(fstate)"
+[ "$(fstate)" = "vehicle=0 eap=1 motion=0 zoom=0 tbt=0 wait=15" ] || fail "state after request: $(fstate)"
 printf 'motion=1\nvehicle=1\nzoom=1\ntbt=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -f "$state/vehicle-wireless.disabled" ] && [ ! -f "$state/iap2-motion.disabled" ] &&
     [ ! -f "$state/cluster-zoom.disabled" ] && [ ! -f "$state/cluster-tbt.disabled" ] &&
     [ -f "$state/iap2-eap-wireless.enabled" ] || fail "partial request"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1" ] || fail "state after partial request: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 wait=15" ] || fail "state after partial request: $(fstate)"
 printf 'eap=0;touch /x\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/iap2-eap-wireless.enabled" ] && [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "odd request applied or kept"
@@ -231,7 +232,33 @@ keep
     fail "linked request followed"
 printf 'eap=2\nvehicle=yes\n' > "$t/r/tmp/pcm4-flags-request"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1" ] || fail "invalid values applied: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 wait=15" ] || fail "invalid values applied: $(fstate)"
+# 0.7.9: Wireless start wait (wait=1|5|10|15 -> wifi-settle.conf seconds=N)
+printf 'wait=5\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ "$(cat "$state/wifi-settle.conf")" = "seconds=5" ] || fail "wait=5 not written"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 wait=5" ] || fail "state after wait=5: $(fstate)"
+grep -q 'setting wait=5: wifi-settle.conf written' "$t/out.log" || fail "wait log"
+printf 'tbt=0\nwait=10\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ "$(cat "$state/wifi-settle.conf")" = "seconds=10" ] && [ -f "$state/cluster-tbt.disabled" ] || fail "wait=10 with tbt"
+for bad in 'wait=7' 'wait=0' 'wait=5;rm' 'wait=' 'wait=105' 'wait=11' 'wait=01'; do
+    printf '%s\n' "$bad" > "$t/r/tmp/pcm4-flags-request"
+    keep
+    [ "$(cat "$state/wifi-settle.conf")" = "seconds=10" ] || fail "bad wait applied: $bad"
+done
+printf 'wait=1\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ "$(cat "$state/wifi-settle.conf")" = "seconds=1" ] || fail "wait=1 not written"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=0 wait=1" ] || fail "state after wait=1: $(fstate)"
+printf 'tbt=1\nwait=15\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ ! -e "$state/wifi-settle.conf" ] || fail "wait=15 kept the file"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 wait=15" ] || fail "state after wait=15: $(fstate)"
+echo 'seconds=99' > "$state/wifi-settle.conf"
+keep
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 wait=15" ] || fail "odd file shown: $(fstate)"
+rm -f "$state/wifi-settle.conf"
 # calibration: handed over to flash, restored to /tmp at boot; odd content refused
 printf 'motion-calibration 1\nlong_scale=1.0 long_sign=+1\nn_long=40 n_lat=35\n' > "$t/r/tmp/pcm4-motion-calibration"
 keep

@@ -575,6 +575,12 @@ Built from shared parts and the {conf['region']} region config
   accepted the cluster view (black Alt Screen until a reconnect, A21r2), the
   receiver asks the iPhone again: first the same view request, then stop and
   show. At most twice per session. Trace: cluster-nudge.
+- Start wait (0.7.10): the start now follows the chosen wait; before, a
+  Wi-Fi search for known phones running at start-up could hold it up to 15 s.
+- Start wait (0.7.9): CarPlay settings page, Wireless start wait: the
+  iPhone must be on the car Wi-Fi 15 s (default), 10 s, 5 s or 1 s before wireless
+  CarPlay starts (/mnt/persist/pcm4-wireless/wifi-settle.conf). The stall
+  watchdog no longer closes Bluetooth while the car is holding the start.
 - GPS (0.7.8): location, speed and motion are offered on the Wi-Fi iAP2
   channel only; an iPhone that runs CarPlay 30 s without that channel is
   remembered and gets them on Bluetooth from its next connection (log
