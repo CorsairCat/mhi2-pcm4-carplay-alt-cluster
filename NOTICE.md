@@ -57,6 +57,11 @@ sources. The patch set covers hotspot channel parsing, a verified-session
 receipt, and the no-uplink startup fallback. The regional SD tooling uses
 the matching compiled QNX helper and firmware inputs supplied separately.
 
+The changed and added files of the wireless hook (`libcarplay_hook.so`), the
+`wireless-daemon`, the SI adapter (`libsi_adapter.so`) and the binary patch
+tools are published in `gpl-source/`, with `assemble.sh` to lay them over
+upstream commit `a76f469` and the sha256 of each shipped build.
+
 ## Reused Audi control and resynchronization core
 
 `native/audi_alt111/alt111.h`, `alt111_control.c`, `alt111_resync.c` and `alt111_video.c`

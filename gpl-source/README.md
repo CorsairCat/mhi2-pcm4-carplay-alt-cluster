@@ -1,0 +1,57 @@
+# Source for the wireless components built on the Audi project
+
+Some of the wireless CarPlay binaries in our releases are built from
+[luka-dev/mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi), which is GPL-3.0.
+This folder holds every file we changed or added in that project, so that anyone can rebuild those binaries.
+The rest of the project's source is in this repository already: `native/`, `wireless-us/`, `hmi/` and `wired/`.
+
+Every one of these components is a copy of upstream commit
+[`a76f469`](https://github.com/luka-dev/mib2q-carplay-rgi/tree/a76f46935a3047b9b3c1928cd58731a80218fbf7)
+with our files laid on top. Only our changed and new files are kept here; all other files are unchanged upstream files.
+
+## Audit (2026-12-24)
+
+| Shipped binary | sha256 (first 16) | Folder here | Upstream files unchanged | Changed by us | New |
+| --- | --- | --- | --- | --- | --- |
+| `libcarplay_hook.so` (0.7.5 onwards) | `4a97e4907e132d43` | `hook/` | 3384 | 38 | 9 |
+| `wireless-daemon` (0.7.10 onwards) | `59b967d210645a2c` | `daemon/` (= upstream `wireless/daemon`) | 85 | 17 | 5 |
+| `libsi_adapter.so` (0.7.5 onwards) | `0dd0daf9a803c166` | `si-adapter/` (= upstream `wireless/si`) | 55 | 9 | 2 |
+
+Verified on 2026-12-24: `assemble.sh` followed by the build commands below gives each of the three shipped binaries byte for byte (same sha256).
+
+`hook/` also holds our changes to upstream's binary patchers (`deploy/binpatch/`), the receiver bridge and the vehicle helper `hook/vehicle/pcm4_vdata.c`.
+
+## Binary patch tools (`patchers/`)
+
+These tools change stock firmware files on the unit, or our own builds. Each one checks every patch site against the expected bytes before writing.
+
+| Tool | What it patches | Based on |
+| --- | --- | --- |
+| `si_wireless_patcher.py` | the stock `smartphone_integrator` of every supported MU (wireless CarPlay entry points) | upstream `deploy/binpatch/si_wireless_patcher.py` |
+| `binpatch.py` | helper used by the patchers | upstream `deploy/binpatch/binpatch.py` (unchanged) |
+| `btstack_patcher_pcm4_mu1476.py`, `btstack_patcher_pcm4_mu1502.py` | the stock Bluetooth stack (graft from upstream `wireless/graft`) | upstream `deploy/binpatch/btstack_patcher.py` |
+| `patch_cayenne_hd.py` | our own `libpcm4-carplay.so` and cluster renderers (Cayenne 958 480x512) | ours |
+
+The per-MU base files (`wireless-us/history/derive_*_base.py`) and the HMI add-on patchers (`wireless-us/hmi/Patch*.java`) are already in this repository.
+
+## Rebuild
+
+```sh
+sh gpl-source/assemble.sh /path/to/workdir
+```
+
+`assemble.sh` checks out upstream `a76f469` and writes three full trees: `hook-tree/`, `daemon-tree/` and `si-tree/`.
+Each tree is a git checkout, because the hook's build ID embeds the revision (`a76f469-dirty`). Build them with the QNX 6.5 ARMv7 toolchain from [luka-dev/qnx65-armv7-toolchain](https://github.com/luka-dev/qnx65-armv7-toolchain), commit `baa45224f18a`:
+
+| Tree | Command |
+| --- | --- |
+| hook | `QNX_TOOLCHAIN_VARIANT=8.5 python3 hook/wireless/build_pairing.py`, then `HOOK_AUDIO=0 CARPLAY_BUILD_STAMP=2026-12-22_v075 QNX_TOOLCHAIN_VARIANT=8.5 bash scripts/build_hook_wireless.sh` |
+| daemon | `qnx-cargo build --locked --manifest-path wireless/daemon/Cargo.toml --bin wireless-daemon --features local-only-without-uplink` |
+| SI adapter | `bash wireless/si/build_si_adapter.sh --stage2` |
+
+Upstream's `hook/wireless/build_opus.py` needs Python 3.11.4 or newer, or the Opus 1.5.2 archive already unpacked in `build/wireless-codecs/`. The SI adapter build uses the Docker image tag `pcm4-qnx65-armv7:8.5-baa45224f18a`, which is the same toolchain image. The daemon needs the Rust variant of the toolchain image (`qnx-cargo`).
+
+## What is not here, and why
+
+Porsche, Harman, Apple and QNX firmware is not here, and neither are extracted stock binaries or OEM classes. We do not own them, and the GPL does not cover them.
+The patchers work on the copy already in your car. The firmware inputs come from your own unit.

@@ -8,6 +8,12 @@ Wireless CarPlay and a CarPlay map in the instrument cluster for Porsche PCM4: M
 Firmware not supported? Export it with the export tool and upload it to [Issues](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/issues): see the [step-by-step guide below](#firmware-not-listed).
 
 > [!CAUTION]
+> **本项目是 GPL-3.0 自由软件，完整源代码公开免费。**
+> - 无论原样出售，还是改界面、换名后出售，都必须向买家提供完整源代码（[`gpl-source/`](gpl-source/README.md)）；闭源或换牌出售属违法。基于 [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash)（GPL-2.0）的作品同样适用。
+> - 自称保时捷工程师出售"新版 PCM4 系统"的都是假的：真正的固件升级会改变 MU 版本号。各地区最新固件约为 MU15xx，大众集团已停止 MIB2H 平台开发，不会再有新固件。
+> - 所谓"1703"版本，多为用 M.I.B. 换图标，但会把 1703 写入保存软件版本的 EEPROM，可能影响之后的正式升级。
+
+> [!CAUTION]
 > **CarPlay enabled by a patched `smartphone_integrator`? Read this first.**
 > Some cars, mostly CN, had CarPlay switched on by a third-party tool that modifies the PCM's `smartphone_integrator` executable to force every feature code (FEC) on, instead of proper M.I.B. FEC coding.
 > - This project does not support that patch. Wireless CarPlay runs our own service built from the stock file, so a car whose CarPlay only works because of the patch may have wireless CarPlay refused.
@@ -197,6 +203,7 @@ Cluster video: 448×448 at up to 30 fps, default safe area 240×360 at (104,44),
 | `wired/installer/` | Wired install/restore, preferences, GEM options, safe-area configuration and wired card packers (was `stage6/`) |
 | `wired/settings-page/` | CAR > CarPlay settings page (was `stage7/`) |
 | `wireless-us/` | Wireless test-card scripts, packagers, build patches and host checks |
+| `gpl-source/` | Our changes to the Audi project's wireless hook, daemon and SI adapter, and the binary patch tools, with the sha256 of each shipped build ([how to rebuild](gpl-source/README.md)) |
 | `controlled-test/`, `integration/` | Earlier test kit and low-level installer |
 | `tests/` | Host fixtures and isolated integration tests |
 | `tools/` | Analysis, profile generation, build and packaging helpers |
@@ -218,6 +225,11 @@ and firmware inputs that are not in this repository; see
 [Build and adapt to other cars](docs/BUILD_AND_PORT.md) and `hmi/README.md`.
 Firmware, extracted libraries, converted OEM classes and vehicle evidence are
 never committed.
+
+The wireless hook, daemon and SI adapter are built from
+[luka-dev/mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi) (GPL-3.0)
+with our changes. [`gpl-source/`](gpl-source/README.md) holds every file we
+changed or added, `assemble.sh` to rebuild the full trees, and the build commands.
 
 ## References and acknowledgements
 
