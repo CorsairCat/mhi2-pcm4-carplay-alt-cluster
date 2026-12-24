@@ -64,7 +64,7 @@ All of these are covered by the one v0.7.11 card: wired CarPlay with the cluster
 | Region | PCM4 firmware | Tested in a car |
 | --- | --- | --- |
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes |
-| CN | `MHI2_CN_POG11_P1101` / MU1101 | No |
+| CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes |
 | CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes |
 | EU | `MHI2_ER_POG11_K5126_1` / MU1394 | Wired only (wireless not car-tested) |
 | JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes |
@@ -84,7 +84,7 @@ All of these are covered by the one v0.7.11 card: wired CarPlay with the cluster
 > [!WARNING]
 > **Wireless CarPlay is still a testing feature. Use it with caution.**
 > - It changes system files on the PCM (Bluetooth and CarPlay services, firewall).
-> - CN P1101 (MU1101) and EU (MU1394) have never run wireless in a car.
+> - EU (MU1394) has never run wireless in a car.
 > - Until a wireless session is confirmed, every restart falls back to wired CarPlay.
 > - Make sure you can open the GEM and know how to restore stock before installing.
 > - If you only want the cluster map, use **Install Alt Screen only**.
