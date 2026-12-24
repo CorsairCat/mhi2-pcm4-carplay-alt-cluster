@@ -11,6 +11,10 @@ enum { NP_TITLE,NP_DURATION,NP_ALBUM,NP_ARTIST,NP_GENRE,NP_COMPOSER,
 struct np_update {
     uint32_t mask,number[NP_FIELDS];
     char text[NP_FIELDS][NP_TEXT_MAX+1];
+    /* 0.7.13: MediaItem attribute 0 (PersistentIdentifier, 8 bytes) keys the
+     * track, so a title arriving after its artist does not wipe the artist. */
+    uint64_t pid;
+    unsigned has_pid;
 };
 static inline unsigned np_be16(const uint8_t *p){return ((unsigned)p[0]<<8)|p[1];}
 static inline int np_text(char *out,const uint8_t *p,size_t n) {
@@ -59,6 +63,11 @@ static inline int np_decode(const uint8_t *frame,size_t length,struct np_update 
                     case 5:field=NP_SHUFFLE;width=1;break; /* 0.6.12: was 2 (queue index) */
                     case 6:field=NP_REPEAT;width=1;break;  /* 0.6.12: was 3 (queue count) */
                     case 7:field=NP_APP;is_text=1;break;
+                }
+                if(group==0&&id==0) {
+                    if(next.has_pid||size!=12)return -1;
+                    for(unsigned i=0;i<8;++i)next.pid=(next.pid<<8)|frame[at+4+i];
+                    next.has_pid=1;
                 }
                 if(field>=0) {
                     if(next.mask&(1u<<field))return -1;
@@ -134,6 +143,11 @@ static inline int np_decode_live(const uint8_t *frame,size_t length,struct np_up
                     case 5:field=NP_SHUFFLE;width=1;break; /* 0.6.12: was 2 (queue index) */
                     case 6:field=NP_REPEAT;width=1;break;  /* 0.6.12: was 3 (queue count) */
                     case 7:field=NP_APP;is_text=1;break;
+                }
+                if(group==0&&id==0&&size==12) {
+                    uint64_t v=0;
+                    for(unsigned i=0;i<8;++i)v=(v<<8)|frame[at+4+i];
+                    next.pid=v;next.has_pid=1;
                 }
                 if(field>=0) {
                     if(is_text) {

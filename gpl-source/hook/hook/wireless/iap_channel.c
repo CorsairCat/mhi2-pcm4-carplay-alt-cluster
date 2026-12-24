@@ -28,9 +28,13 @@
  *        CFDictionarySetCString 0x56b40/0x56b7c passes key directly to
  *        CFDictionarySetValue).
  *   6. disableBluetooth safety gate: allows stock disableBluetooth ONLY once
- *      the worker is live for this session, loopback daemon is connected, >=1
- *      outbound iAPSendMessage completed with status=0, and >=1 inbound phone
- *      payload has been received. Otherwise suppresses so BT RFCOMM stays alive.
+ *      the worker is live for this session, loopback daemon is connected and
+ *      >=1 inbound phone iAP2 payload has arrived over Wi-Fi (iAPChannel or
+ *      DataStream 130), i.e. the phone has left Bluetooth. Until then it is
+ *      deferred so BT RFCOMM stays alive (old iOS keeps iAP2 on Bluetooth).
+ *      Stock disableBluetooth puts the BT stack in CarPlay mode (disconnects
+ *      every BT device, refuses new ones, telephone NAD -> data), which is
+ *      what lets the cluster phone page show CarPlay (0.7.13).
  */
 #define _POSIX_C_SOURCE 200809L
 #include "iap_channel.h"
@@ -476,7 +480,7 @@ static void iap_send_completion(int status, void *response, void *ctx)
         if (g_ch.active && g_ch.daemon_connected && g_ch.daemon_conn_gen == conn_gen) {
             if (g_ch.tx_ok_count < UINT32_MAX) g_ch.tx_ok_count++;
             if (g_ch.pending_disable_bt && g_ch.rx_from_phone_count > 0) {
-                wake_worker_locked();
+                wake_worker_locked();  /* rx alone is enough from 0.7.13 */
             }
         }
         pthread_mutex_unlock(&g_lock);
@@ -738,8 +742,12 @@ static void *iap_channel_worker(void *arg)
             if (daemon_fd >= 0 && g_ch.rx_len > 0) {
                 drain_len = rx_ring_pop_locked(drain_buf, sizeof(drain_buf));
             }
+            /* 0.7.13: the phone's iAP2 bytes arriving over Wi-Fi (iAPChannel or
+             * DataStream 130) prove it left Bluetooth; tx is not required, as
+             * DataStream 130 sends no iAPSendMessage events and a daemon
+             * reconnect resets the count. */
             if (g_ch.pending_disable_bt && g_ch.daemon_connected &&
-                g_ch.tx_ok_count > 0 && g_ch.rx_from_phone_count > 0) {
+                g_ch.rx_from_phone_count > 0) {
                 replay_bt = 1;
                 g_ch.pending_disable_bt = 0;
                 bt_flags = g_ch.disable_bt_flags;
@@ -768,8 +776,8 @@ static void *iap_channel_worker(void *arg)
             (void)rc;
             (void)bt_tx;
             (void)bt_rx;
-            LOG_INFO(LOG_MODULE,
-                     "replayed deferred disableBluetooth (iAPChannel proven daemon=1 tx=%u rx=%u rc=%d)",
+            LOG_WARN(LOG_MODULE,
+                     "replayed deferred disableBluetooth (iAP2 on Wi-Fi daemon=1 tx=%u rx=%u rc=%d)",
                      bt_tx, bt_rx, rc);
         }
 
@@ -1295,7 +1303,7 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         dconn = g_ch.daemon_connected;
         tx_ok = g_ch.tx_ok_count;
         rx_cnt = g_ch.rx_from_phone_count;
-        ready = active && dconn && tx_ok > 0 && rx_cnt > 0;
+        ready = active && dconn && rx_cnt > 0;
         if (!ready && active) {
             drop_qual = g_ch.disable_bt_qual;
             drop_params = g_ch.disable_bt_params;
@@ -1322,8 +1330,8 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
             control->handled = 1;
             control->result = 0;
         } else {
-            LOG_INFO(LOG_MODULE,
-                     "allowing disableBluetooth (iAPChannel proven over Wi-Fi daemon=1 tx=%u rx=%u)",
+            LOG_WARN(LOG_MODULE,
+                     "allowing disableBluetooth (iAP2 on Wi-Fi daemon=1 tx=%u rx=%u)",
                      tx_ok, rx_cnt);
         }
     }

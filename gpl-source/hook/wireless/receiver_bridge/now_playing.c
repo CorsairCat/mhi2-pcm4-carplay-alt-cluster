@@ -30,18 +30,30 @@ static struct np_update early;
 static int full_sent;
 static unsigned np_calls, np_ok;
 
-/* Title change drops the previous song's track fields; other fields merge. */
-static void np_merge(struct np_update *base, const struct np_update *u) {
+/* Returns 1 when the update starts a different track: its persistent ID
+ * differs from the retained one, or (only when neither side has an ID) its
+ * title differs. A new track drops the previous song's track fields before
+ * this update's own fields are copied in, so fields that come with the new
+ * ID survive. An update without an ID never wipes fields of an ID'd track:
+ * iOS sends title, artist and album in separate frames for the same track. */
+static int np_merge(struct np_update *base, const struct np_update *u) {
     const unsigned track_mask=(1u<<NP_STATUS)-1;
-    if((u->mask&(1u<<NP_TITLE)) &&
-       (!(base->mask&(1u<<NP_TITLE)) || strcmp(u->text[NP_TITLE],base->text[NP_TITLE])!=0)) {
+    int changed=0;
+    if(u->has_pid)
+        changed=!base->has_pid || base->pid!=u->pid;
+    else if((u->mask&(1u<<NP_TITLE)) && !base->has_pid)
+        changed=!(base->mask&(1u<<NP_TITLE)) ||
+                strcmp(u->text[NP_TITLE],base->text[NP_TITLE])!=0;
+    if(changed) {
         base->mask&=~track_mask;
         for(unsigned i=0;i<NP_STATUS;++i){base->number[i]=0;base->text[i][0]=0;}
     }
+    if(u->has_pid){base->pid=u->pid;base->has_pid=1;}
     for(unsigned i=0;i<NP_FIELDS;++i)if(u->mask&(1u<<i)) {
         base->mask|=1u<<i;base->number[i]=u->number[i];
         memcpy(base->text[i],u->text[i],sizeof(base->text[i]));
     }
+    return changed;
 }
 
 /* First call and every 30th: result, reason and which fields (no text). */
@@ -158,13 +170,17 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
      * previous song; otherwise preserve retained track fields across partial
      * 0x5001 updates (e.g. duration-only or artwork-ID packets) so DSI never
      * receives empty title/artist and breaks CoverArt.matches(). */
-    if(early.mask){np_merge(&next,&early);memset(&early,0,sizeof(early));}
-    np_merge(&next,&update);
+    int track_changed=0;
+    if(early.mask||early.has_pid){track_changed|=np_merge(&next,&early);memset(&early,0,sizeof(early));}
+    track_changed|=np_merge(&next,&update);
     /* Until one full delivery succeeded after capture, send every retained
      * track and playback field, not only the ones this frame changed: an
      * elapsed-only frame then still fills an empty page. */
     struct np_update send=update;
     if(!full_sent)send.mask|=next.mask&(track_mask|playback_mask);
+    /* A new track ID alone still re-sends the track, so the old song's text
+     * leaves the cluster even before the new title arrives. */
+    if(track_changed)send.mask|=1u<<NP_TITLE;
     int result=1;
     if (syms->np_track_payload) {
         result=submit_pcm4(syms,&send,&next,track_mask,playback_mask,set_string);
