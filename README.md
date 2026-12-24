@@ -8,9 +8,9 @@ Wireless CarPlay and a CarPlay map in the instrument cluster for Porsche PCM4: M
 Firmware not supported? Export it with the export tool and upload it to [Issues](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/issues): see the [step-by-step guide below](#firmware-not-listed).
 
 > [!CAUTION]
-> **本项目是 GPL-3.0 自由软件，完整源代码公开免费。**
+> **中国区用户注意：本项目是 GPL-3.0 自由软件，完整源代码公开免费。**
 > - 无论原样出售，还是改界面、换名后出售，都必须向买家提供完整源代码（[`gpl-source/`](gpl-source/README.md)）；闭源或换牌出售属违法。基于 [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash)（GPL-2.0）的作品同样适用。
-> - 自称保时捷工程师出售"新版 PCM4 系统"的都是假的：真正的固件升级会改变 MU 版本号。各地区最新固件约为 MU15xx，大众集团已停止 MIB2H 平台开发，不会再有新固件。
+> - 自称保时捷工程师出售"新版 PCM4 系统"的都是假的：真正的固件升级会改变 MU 版本号。国内最新固件约为 MU15xx，大众集团已停止 MIB2H 平台开发，不会再有新固件。
 > - 所谓"1703"版本，多为用 M.I.B. 换图标，但会把 1703 写入保存软件版本的 EEPROM，可能影响之后的正式升级。
 
 > [!CAUTION]
