@@ -32,7 +32,9 @@ import org.objectweb.asm.tree.analysis.BasicVerifier;
  *    restoreLastmode() only, the saved audio passed to checkAndRepairLastMode
  *    goes through a new private static pcm4BootAudio(I, LastmodeHandler)
  *    first, which calls local.pcm4.Pcm4acBootAudio.boot inside try/catch
- *    (Throwable: the saved value). The writePersistentLastMode call of
+ *    (Throwable: the saved value). 0.7.11: the saved screen app (the first
+ *    argument, LastmodeStorage.getLastmode()) likewise goes through
+ *    pcm4BootScreen(I), which calls Pcm4acBootAudio.screen. The writePersistentLastMode call of
  *    checkAndRepairLastMode is left alone.
  *  - TerminalModeBapCombi$AudioStateListener.audioFocusChanged(Z) and
  *    TMDeviceControl.setConnectionStateByDSIState(I) (the PatchSmi classes,
@@ -160,6 +162,14 @@ public final class PatchBootAudio implements Opcodes {
             if (!isCall(n, INVOKESPECIAL, LMH, "checkAndRepairLastMode", repairDesc)) continue;
             AbstractInsnNode audio = real(n.getPrevious(), true);
             check(isCall(audio, INVOKEVIRTUAL, LMS, "getLastmodeAudio", "()I"), "audio argument is not getLastmodeAudio()");
+            AbstractInsnNode storage = real(audio.getPrevious(), true);
+            AbstractInsnNode self = real(storage.getPrevious(), true);
+            AbstractInsnNode screen = real(self.getPrevious(), true);
+            check(storage instanceof FieldInsnNode && storage.getOpcode() == GETFIELD
+                && ((FieldInsnNode) storage).name.equals("lastmodeStorage") && self.getOpcode() == ALOAD
+                && ((VarInsnNode) self).var == 0, "audio argument is not this.lastmodeStorage.getLastmodeAudio()");
+            check(isCall(screen, INVOKEVIRTUAL, LMS, "getLastmode", "()I"), "screen argument is not getLastmode()");
+            restore.instructions.insert(screen, new MethodInsnNode(INVOKESTATIC, LMH, "pcm4BootScreen", "(I)I", false));
             InsnList hook = new InsnList();
             hook.add(new VarInsnNode(ALOAD, 0));
             hook.add(new MethodInsnNode(INVOKESTATIC, LMH, "pcm4BootAudio", "(IL" + LMH + ";)I", false));
@@ -167,7 +177,9 @@ public final class PatchBootAudio implements Opcodes {
             sites++;
         }
         check(sites == 1, "expected 1 restoreLastmode site, found " + sites);
-        for (MethodNode m : c.methods) check(!m.name.equals("pcm4BootAudio"), "already patched");
+        for (MethodNode m : c.methods) {
+            check(!m.name.equals("pcm4BootAudio") && !m.name.equals("pcm4BootScreen"), "already patched");
+        }
 
         MethodNode added = new MethodNode(ACC_PRIVATE | ACC_STATIC, "pcm4BootAudio", "(IL" + LMH + ";)I", null, null);
         LabelNode start = new LabelNode(), end = new LabelNode(), caught = new LabelNode();
@@ -189,6 +201,23 @@ public final class PatchBootAudio implements Opcodes {
         added.maxLocals = 2;
         added.maxStack = 4;
         c.methods.add(added);
+
+        MethodNode screenHook = new MethodNode(ACC_PRIVATE | ACC_STATIC, "pcm4BootScreen", "(I)I", null, null);
+        LabelNode s0 = new LabelNode(), s1 = new LabelNode(), s2 = new LabelNode();
+        InsnList sc = screenHook.instructions;
+        sc.add(s0);
+        sc.add(new VarInsnNode(ILOAD, 0));
+        sc.add(new MethodInsnNode(INVOKESTATIC, HELPER, "screen", "(I)I", false));
+        sc.add(s1);
+        sc.add(new InsnNode(IRETURN));
+        sc.add(s2);
+        sc.add(new InsnNode(POP));
+        sc.add(new VarInsnNode(ILOAD, 0));
+        sc.add(new InsnNode(IRETURN));
+        screenHook.tryCatchBlocks.add(new TryCatchBlockNode(s0, s1, s2, "java/lang/Throwable"));
+        screenHook.maxLocals = 1;
+        screenHook.maxStack = 2;
+        c.methods.add(screenHook);
         return finish(c);
     }
 
@@ -261,7 +290,7 @@ public final class PatchBootAudio implements Opcodes {
                 for (Path p : helpers) write(out, HELPER.substring(0, HELPER.lastIndexOf('/') + 1) + p.getFileName(), Files.readAllBytes(p));
             }
         }
-        System.out.println("PASS: LastmodeHandler.restoreLastmode boot audio, focus and session hooks, "
+        System.out.println("PASS: LastmodeHandler.restoreLastmode boot screen and audio, focus and session hooks, "
             + "Pcm4acBootAudio added; other add-on entries unchanged");
     }
 

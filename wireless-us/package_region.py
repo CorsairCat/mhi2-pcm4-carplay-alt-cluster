@@ -575,6 +575,10 @@ Built from shared parts and the {conf['region']} region config
   accepted the cluster view (black Alt Screen until a reconnect, A21r2), the
   receiver asks the iPhone again: first the same view request, then stop and
   show. At most twice per session. Trace: cluster-nudge.
+- Boot screen (0.7.11): when the PCM was switched off on the CarPlay screen,
+  it now starts on Home instead of showing "loading Home" until start-up
+  finishes (35-50 s); CarPlay takes the screen when the iPhone connects.
+  Log: /tmp/pcm4-boot-audio.log "S: saved screen=43 -> 40".
 - Start wait (0.7.10): the start now follows the chosen wait; before, a
   Wi-Fi search for known phones running at start-up could hold it up to 15 s.
 - Start wait (0.7.9): CarPlay settings page, Wireless start wait: the
