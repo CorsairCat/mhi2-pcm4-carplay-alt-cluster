@@ -1,0 +1,117 @@
+--- a/wireless/receiver_bridge/now_playing.c
++++ b/wireless/receiver_bridge/now_playing.c
+@@ -76,6 +76,32 @@
+     return changed;
+ }
+ 
++/* 0.7.14 r2: iOS answers every StartNowPlayingUpdates (0x5000) with a
++ * snapshot whose track attributes are all empty (US/CN logs: 214 bytes, every
++ * text length 0), and the add-on subscribes 3-4 times per connection (Bluetooth,
++ * Wi-Fi tunnel, media-started re-subscribe). Stock mm-ipod merges updates into
++ * a stateful PPS object, so an empty attribute never erases a known one; we
++ * rebuilt the song from frames, so a later snapshot cleared the song and iOS
++ * does not repeat unchanged text. Do the same as stock: a persistent ID of 0
++ * is no ID, and without an ID an empty text attribute (and a zero duration)
++ * is not an update. A frame whose track group held only such attributes is an
++ * empty snapshot. Returns 1 for an empty snapshot. */
++static unsigned empty_snapshots;
++static int np_drop_empty(struct np_update *u) {
++    const unsigned track_mask=(1u<<NP_STATUS)-1;
++    const unsigned text_fields=(1u<<NP_TITLE)|(1u<<NP_ALBUM)|(1u<<NP_ARTIST)|
++                               (1u<<NP_GENRE)|(1u<<NP_COMPOSER)|(1u<<NP_APP);
++    if(u->has_pid && u->pid==0){u->has_pid=0;}
++    if(u->has_pid)return 0;
++    const unsigned had_track=u->mask&track_mask;
++    for(unsigned i=0;i<NP_FIELDS;++i)
++        if((text_fields&(1u<<i)) && (u->mask&(1u<<i)) && !u->text[i][0])
++            u->mask&=~(1u<<i);
++    if((u->mask&(1u<<NP_DURATION)) && !u->number[NP_DURATION])
++        u->mask&=~(1u<<NP_DURATION);
++    return had_track && !(u->mask&track_mask);
++}
++
+ /* First call and every 30th: result, reason and which fields (no text). */
+ static void np_log(int result, const char *reason, unsigned mask, unsigned sent) {
+     unsigned n=++np_calls;
+@@ -177,6 +203,9 @@
+     }
+     char note[192]="";
+     pthread_mutex_lock(&lock);
++    if(np_drop_empty(&update) && ++empty_snapshots<=5)
++        snprintf(note,sizeof(note),"empty track snapshot ignored (n=%u mask=%x)",
++                 empty_snapshots,update.mask);
+     if(!session_open && held_count && np_now_ms()-held_since_ms>=NP_SESSION_WAIT_MS) {
+         /* Safety: the screen stream SETUP was never seen; stop holding. */
+         session_open=1;
+@@ -235,7 +264,10 @@
+         result=submit_pcm4(syms,&send,&next,track_mask,playback_mask,set_string);
+         if (result) {
+             retained=next;
+-            if(send.mask&(track_mask|playback_mask))full_sent=1;
++            /* 0.7.14 r2: the first full delivery counts only once it carried
++             * a titled track (or there is no track to carry yet). */
++            if((send.mask&track_mask) ||
++               ((send.mask&playback_mask) && !(next.mask&track_mask)))full_sent=1;
+         }
+         if((send.mask&track_mask) && track_logs<10) {
+             ++track_logs;
+--- a/wireless/receiver_bridge/test_np_replay/test_now_playing_replay.c
++++ b/wireless/receiver_bridge/test_np_replay/test_now_playing_replay.c
+@@ -56,6 +56,22 @@
+     out[2] = (uint8_t)(n >> 8); out[3] = (uint8_t)n;
+     return n;
+ }
++/* 0.7.14 r2: the snapshot iOS sends after each 0x5000: track group with an
++ * optional zero ID, empty title/album/artist, zero duration; plus a playback
++ * group with a status. */
++static size_t snapshot_frame(uint8_t *out, int with_zero_pid) {
++    size_t n = 10;
++    memset(out, 0, 10); out[0] = out[1] = 0x40; out[4] = 0x50; out[5] = 1;
++    if (with_zero_pid) { uint8_t t[12] = {0, 12, 0, 0}; memcpy(out + n, t, 12); n += 12; }
++    const uint8_t ids[3] = {1, 6, 12};
++    for (int i = 0; i < 3; ++i) { uint8_t t[5] = {0, 5, 0, ids[i], 0}; memcpy(out + n, t, 5); n += 5; }
++    { uint8_t t[8] = {0, 8, 0, 4, 0, 0, 0, 0}; memcpy(out + n, t, 8); n += 8; }
++    out[6] = (uint8_t)((n - 6) >> 8); out[7] = (uint8_t)(n - 6);
++    size_t g = n; n += 4; out[g] = 0; out[g + 1] = 9; out[g + 2] = 0; out[g + 3] = 1;
++    { uint8_t t[5] = {0, 5, 0, 0, 1}; memcpy(out + n, t, 5); n += 5; }
++    out[2] = (uint8_t)(n >> 8); out[3] = (uint8_t)n;
++    return n;
++}
+ int main(void) {
+     uint8_t f[512];
+     syms.np_resolve_listener = (uintptr_t)resolve;
+@@ -143,6 +159,34 @@
+     pthread_mutex_lock(&lock); held_since_ms -= NP_SESSION_WAIT_MS + 1; pthread_mutex_unlock(&lock);
+     assert(now_playing_submit(f, frame(f, NULL, -1, 500, -1)) == 1);
+     assert(tracks == t0 + 3 && !strcmp(title, "Song F"));
++    /* 16. 0.7.14 r2: empty snapshots (after each re-subscribe) never clear
++     *     the kept song nor send a track; their playback group still goes out. */
++    now_playing_session(1);
++    unsigned t1 = tracks, p1 = playbacks;
++    assert(now_playing_submit(f, snapshot_frame(f, 1)) == 1);
++    assert(now_playing_submit(f, snapshot_frame(f, 0)) == 1);
++    assert(tracks == t1 && playbacks == p1 + 2 && !strcmp(title, "Song F"));
++    /* 17. Snapshot, then the song's text arrives in parts, then another
++     *     snapshot: the song is sent whole and kept. */
++    assert(now_playing_submit(f, track_frame(f, 50, NULL, "Artist G")) == 1);
++    assert(now_playing_submit(f, track_frame(f, 50, "Song G", NULL)) == 1);
++    assert(!strcmp(title, "Song G") && !strcmp(artist, "Artist G"));
++    unsigned t2 = tracks;
++    assert(now_playing_submit(f, snapshot_frame(f, 1)) == 1);
++    assert(now_playing_submit(f, frame(f, NULL, -1, 600, -1)) == 1);
++    assert(tracks == t2 && !strcmp(title, "Song G") && !strcmp(artist, "Artist G"));
++    pthread_mutex_lock(&lock);
++    assert(retained.has_pid && retained.pid == 50 && !strcmp(retained.text[NP_ARTIST], "Artist G"));
++    pthread_mutex_unlock(&lock);
++    /* 18. A real track change after a snapshot: one clear, new song whole. */
++    assert(now_playing_submit(f, track_frame(f, 51, "Song H", NULL)) == 1);
++    assert(tracks == t2 + 1 && !strcmp(title, "Song H") && artist[0] == 0);
++    /* 19. Snapshots before the screen stream are not kept as a track. */
++    now_playing_session(0);
++    assert(now_playing_submit(f, snapshot_frame(f, 1)) == 1);
++    now_playing_session(1);
++    assert(!strcmp(title, "Song H"));
++    puts("Now Playing empty snapshot: ignored for the track (ID 0 or none), playback kept, song kept across re-subscribe, real change still clears PASS");
+     puts("Now Playing session gate: kept before screen stream, sent once on open, untitled not sent, 15 s fallback PASS");
+     puts("Now Playing ID merge: artist before title kept, ID-less title keeps artist, same title new ID clears, ID-only not sent, pre-capture ID replay PASS");
+     puts("Now Playing replay: early frames kept, first delivery full, deltas after, shuffle id 5, new capture resets PASS");

@@ -232,11 +232,17 @@ def main():
         # relinked. Each shares libairplay, NvSS, NvMedia, mm-ipod, the iAP2
         # files, lsd.sh and the PF profiles with its parent: any one of its own
         # files on a parent unit (or the reverse) must match neither profile.
-        for child, parent in (("mu0816", cn), ("mu1101", er)):
+        # 0.7.14: mu0818 (the MU0815 code rebuilt) shares libutil with MU0815
+        # and differs in NvSS; from MU0816 it differs in libutil, not NvSS.
+        relinked = ("/mnt/app/eso/bin/apps/btstack", "/mnt/app/eso/bin/apps/smartphone_integrator",
+                    "/mnt/app/eso/bin/apps/dio_manager", "/ifs/lsd.jxe")
+        for child, parent, own in (("mu0816", cn, ("/eso/lib/libutil.so",)),
+                                   ("mu1101", er, ("/eso/lib/libutil.so",)),
+                                   ("mu0818", cn, ("/mnt/app/armle/lib/libnvss_video.so",)),
+                                   ("mu0818", "mu0816", ("/eso/lib/libutil.so",))):
             if child in UNIVERSAL and parent in UNIVERSAL:
                 for base, donor in ((parent, child), (child, parent)):
-                    for path in ("/mnt/app/eso/bin/apps/btstack", "/mnt/app/eso/bin/apps/smartphone_integrator",
-                                 "/mnt/app/eso/bin/apps/dio_manager", "/eso/lib/libutil.so", "/ifs/lsd.jxe"):
+                    for path in relinked + own:
                         shutil.copytree(units[base].root, mixed)
                         target = mixed / path.lstrip("/")
                         target.write_bytes(units[donor].path(path).read_bytes())

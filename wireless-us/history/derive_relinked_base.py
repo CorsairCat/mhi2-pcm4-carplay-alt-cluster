@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Derive the MU0816 and MU1101 region base cards (0.7.5) from relinked parents.
+"""Derive the MU0816 and MU1101 region base cards (0.7.5) and the MU0818 one
+(0.7.14) from relinked parents.
 
     derive_relinked_base.py mu0816 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
     derive_relinked_base.py mu1101 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
+    derive_relinked_base.py mu0818 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
 
 MU0816 (seen on train MHI2_JP_POG11_P0816, rel/CLU8_ASIA, 5.49.12 SR3; export
 from a JP-market car) is the MU0815 code relinked: libairplay, NvSS, NvMedia,
@@ -16,6 +18,16 @@ a CN-market car) is the MU1394 code relinked: libairplay, NvSS, NvMedia, the
 PF profiles, mm-ipod and the iAP2 files equal MU1394, and the HMI classes are
 identical. Its btstack, smartphone_integrator, dio_manager, libutil and
 lsd.jxe differ. Parent: the MU1394 base card.
+
+MU0818 (seen on train MHI2_CN_POG11_P0818, rel/CLU8_ASIA, 5.49.12 SR3) is the
+MU0815 code rebuilt: libairplay, the Wi-Fi files, libutil and every HMI class
+equal MU0815; mm-ipod, the iAP2 driver and client and the PF profiles equal
+MU0816. Its btstack, smartphone_integrator, dio_manager, lsd.jxe and iap2.cfg
+(model string) differ, and libnvss_video differs from MU0815 only in its build
+strings (date, host, changelist). The wired renderer checks NvSS by hash, so
+the MU0818 card also swaps that hash, in the texts and inside both wired
+renderers (the 64-character string only; their new digests follow).
+Parent: the MU0815 base card.
 
 For each, the parent card gets this firmware's own:
   - SI image (si_wireless_patcher.py MU0816 / MU1101 mode, SIHX ABI 3 cave);
@@ -77,6 +89,40 @@ PROFILES = {
                 "eb730ac8ebb13d3cc46ae9829949b64a8ea77d9c442fd0bad350ba82a0826ba3",
         },
     },
+    "mu0818": {
+        "parent": "f6e0b77a53f0f96cb523038fe02a5b9e2703ba9ddf6023098eb9cff8700718ab",  # MU0815 base
+        "train": "MHI2_CN_POG11_P0818",
+        "mu": "0818",
+        "si_image": "f85d60d2457596b546c1e987e08e183a09e0111412890f0ae1ceeb3c6e88730f",
+        "stock_dio": "12acacae81881be7e8c55c50c5a32b5e06742e3888fc89ac2bf8318c91750775",
+        "wired_dio": "f1b9e1420c0b39683314d0c87ed40d11c22c24a70bef8a814c0e1aaca85ce224",
+        # libnvss_video: the wired renderer's own identity check
+        "runtime_nvss": ("5aa4c683f85ba82045b197032646748035fa7a36fbc142798a9bbb55f3e96521",
+                         "19d69f39d0cddf64342d01f1bc74e87462de6db26599b45a64a2249dd1730502"),
+        "swaps": {
+            # factory btstack
+            "641629de050e605e0c296e89854373f7bde941949a874e67c877f39608b429e7":
+                "dcfaff6817b84b41e04d7e07a33d4292b63caa45cf7f84c8671407338aa52a0e",
+            # factory smartphone_integrator
+            "33ec5439cd276fc6bc198d87b7a8f69164089be0d468ccab8f399b12fc597e31":
+                "9d4f4be34dd39bc5f336e3d90f7e404e1ce2fb8104c3c73321bd3b7c1f1151af",
+            # stock dio_manager
+            "c5e2503c7c50bf4da950d6033434306c00d7c51fb213b0360909b63ae14d5d66":
+                "12acacae81881be7e8c55c50c5a32b5e06742e3888fc89ac2bf8318c91750775",
+            # wired dio_manager
+            "6321ba7bf2ab7a69de79502a13e69655fb81aa2966727b45093c4718995ac1e2":
+                "f1b9e1420c0b39683314d0c87ed40d11c22c24a70bef8a814c0e1aaca85ce224",
+            # wireless SI image
+            "826b3c11b640042e7c6d0265d24a4e1bd98fbc9d7bb2f96d324c57e846fc6260":
+                "f85d60d2457596b546c1e987e08e183a09e0111412890f0ae1ceeb3c6e88730f",
+            # /ifs/lsd.jxe (the wired complete.sh checks it)
+            "a6f22e6443d5f4611e1157a02c25d54ae7ddb36c7283eb588b4dcd3bb8fc39e5":
+                "4d1a6461ef897abd2cf03970cb5700e8c391f955449ba40a9bd5de5d2ecc0b10",
+            # libnvss_video (complete.sh, BUILD_RECORD.json)
+            "5aa4c683f85ba82045b197032646748035fa7a36fbc142798a9bbb55f3e96521":
+                "19d69f39d0cddf64342d01f1bc74e87462de6db26599b45a64a2249dd1730502",
+        },
+    },
     "mu1101": {
         "parent": "8aae39874614f66af1913bc50d73d4306e68dafdaf05668b309e4ae73fc5436e",  # MU1394 base
         "train": "MHI2_CN_POG11_P1101",
@@ -127,7 +173,7 @@ def derive(region, parent, si_path, dio_path, output):
     wired = wired_dio_patch(stock)
     if digest(wired) != prof["wired_dio"]:
         raise ValueError("Wired dio_manager differs from the pinned build.")
-    swaps = prof["swaps"]
+    swaps = dict(prof["swaps"])
     # Parent digests of every file, to follow them in BUILD_RECORD.json.
     before = {name: digest(data) for name, (data, _) in files.items()}
 
@@ -143,6 +189,17 @@ def derive(region, parent, si_path, dio_path, output):
         if swaps.get(digest(files[page + "dio_manager"][0])) != prof["wired_dio"]:
             raise ValueError(f"{page}dio_manager: not the parent's wired dio_manager.")
         put(page + "dio_manager", wired)
+    if "runtime_nvss" in prof:
+        old_hash, new_hash = (h.encode() for h in prof["runtime_nvss"])
+        for page in PAGES:
+            name = page + "pcm4-projection-runtime"
+            old = files[name][0]
+            if old.count(old_hash) != 1 or len(old_hash) != len(new_hash):
+                raise ValueError(f"{name}: expected the parent NvSS hash once.")
+            new = old.replace(old_hash, new_hash)
+            if swaps.setdefault(digest(old), digest(new)) != digest(new):
+                raise ValueError(f"{name}: two renderers with one digest.")
+            put(name, new)
 
     for name in TEXTS:
         data = files[name][0]

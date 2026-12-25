@@ -351,7 +351,7 @@ static uint64_t bridge_monotonic_ms(void)
 static int cn_si_binding(void)
 {
     const struct dio_symbols *symbols = dio_symbols();
-    return symbols && symbols->manager_new_size == 0x310u && si_environment().enabled;
+    return symbols && symbols->cn_family && si_environment().enabled;
 }
 
 static void cn_readiness_stage(uint32_t generation, const char *phase)

@@ -1,0 +1,63 @@
+diff -ru -x build wireless/si/si_runtime_guard.c wireless/si/si_runtime_guard.c
+--- wireless/si/si_runtime_guard.c	2026-12-22 13:02:10.749102743 -0800
++++ wireless/si/si_runtime_guard.c	2026-12-24 09:57:38.109600026 -0800
+@@ -117,9 +117,19 @@
+            h->connect_fn == 0x1679d4u && h->publish == 0x1851f0u;
+ }
+ 
+-/* The CN family (MU0815, MU0816): CN publish site and stopped-byte polarity. */
++/* MU0818 (train P0818, seen on a CN-market unit; 5.49.12 SR3): the MU0815 SI
++ * with functions reordered in the low text; controller code and call sites at
++ * the MU0815 addresses, data 8 bytes lower (controller pointer 0x1c6768). Same
++ * object layout, publish site and stopped-byte test (kick 0x17f960, callback
++ * 0x180078), so the CN state-18 release applies. */
++static int pcm4_mu0818_header(const struct si_cave_header *h) {
++    return h->controller_ptr == 0x1c6768u && h->record_ctor == 0x169e40u &&
++           h->connect_fn == 0x1669e8u && h->publish == 0x1842e0u;
++}
++
++/* The CN family (MU0815, MU0816, MU0818): CN publish site and stopped-byte polarity. */
+ static int pcm4_cn_family_header(const struct si_cave_header *h) {
+-    return pcm4_mu0815_header(h) || pcm4_mu0816_header(h);
++    return pcm4_mu0815_header(h) || pcm4_mu0816_header(h) || pcm4_mu0818_header(h);
+ }
+ 
+ static int pcm4_any_header(const struct si_cave_header *h) {
+@@ -236,7 +246,8 @@
+  * when the word is 1; callback 0x180ff8 stores 2), so reset_jobs never wedges
+  * state 18 there and writing 1 would block the event: the A17/A20r5 release
+  * is CN only. MU0816 is the MU0815 SI relinked (kick 0x17f968, same byte test
+- * and callback 0x180080), so it counts as MU0815 here; MU1101 is
++ * and callback 0x180080), so it counts as MU0815 here, as does MU0818
++ * (MU0815 addresses, kick 0x17f960); MU1101 is
+  * the US-family SI and does not. */
+ int si_guard_is_pcm4_mu0815(void) {
+     return g_cave_valid && pcm4_cn_family_header(&g_cave_hdr);
+diff -ru -x build wireless/si/test_si_region_gate.c wireless/si/test_si_region_gate.c
+--- wireless/si/test_si_region_gate.c	2026-12-22 13:02:10.753102824 -0800
++++ wireless/si/test_si_region_gate.c	2026-12-24 09:57:38.121600284 -0800
+@@ -3,7 +3,9 @@
+ #include <stdio.h>
+ #include "si_runtime_guard.c"
+ int main(void) {
+-    struct si_cave_header us, er, cn, other, mu0816, mu1101;
++    struct si_cave_header us, er, cn, other, mu0816, mu1101, mu0818;
++    memset(&mu0818, 0, sizeof mu0818);
++    mu0818.controller_ptr = 0x1c6768u; mu0818.record_ctor = 0x169e40u; mu0818.connect_fn = 0x1669e8u; mu0818.publish = 0x1842e0u;
+     memset(&mu0816, 0, sizeof mu0816); memset(&mu1101, 0, sizeof mu1101);
+     mu0816.controller_ptr = 0x1c6778u; mu0816.record_ctor = 0x169e48u; mu0816.connect_fn = 0x1669f0u; mu0816.publish = 0x1842e8u;
+     mu1101.controller_ptr = 0x1c7c40u; mu1101.record_ctor = 0x16ae98u; mu1101.connect_fn = 0x1679d4u; mu1101.publish = 0x1851f0u;
+@@ -23,10 +25,12 @@
+     assert(si_guard_is_pcm4() && !si_guard_is_pcm4_mu0815());
+     g_cave_hdr = mu0816;
+     assert(si_guard_is_pcm4() && si_guard_is_pcm4_mu0815());
++    g_cave_hdr = mu0818;
++    assert(si_guard_is_pcm4() && si_guard_is_pcm4_mu0815());
+     g_cave_hdr = mu1101;
+     assert(si_guard_is_pcm4() && !si_guard_is_pcm4_mu0815());
+     g_cave_hdr = other;
+     assert(!si_guard_is_pcm4() && !si_guard_is_pcm4_mu0815());
+-    puts("SI region gate PASS (state-18 release: MU0815 and MU0816 on; MU1476, MU1394 and MU1101 off; unknown not PCM4)");
++    puts("SI region gate PASS (state-18 release: MU0815, MU0816 and MU0818 on; MU1476, MU1394 and MU1101 off; unknown not PCM4)");
+     return 0;
+ }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rebuild the shipped cluster renderer (pcm4-projection-runtime) from this
 # folder and check it against the released sha256 values. One build per
-# firmware family: cn (MU0815, MU0816), eu (MU1394, MU1101), us (MU1476,
+# firmware family: cn (MU0815, MU0816, MU0818), eu (MU1394, MU1101), us (MU1476,
 # MU1502). The families differ only in pcm4_profile.h (profiles/<family>.h;
 # the copy in this folder is the US one).
 #

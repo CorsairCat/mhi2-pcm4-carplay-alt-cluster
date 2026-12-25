@@ -3,6 +3,11 @@
 set -eu
 root=/mnt/app/root/pcm4-wireless
 unset LD_PRELOAD 2>/dev/null || :
+# 0.7.14: one line per CarPlay child (the wired one starts after dio_owner_exec
+# has stopped a live wireless child), for the wireless->wired switch. Mode and
+# process ids only; never blocks the start.
+echo "[carplay-child] start mode=${CARPLAY_DIO_OWNER_MODE:-?} pid=$$ si=${CP_SI_PARENT_PID:-}" \
+    >> /tmp/carplay_wrapper.log 2>/dev/null || :
 
 case "${CARPLAY_DIO_OWNER_MODE:-}" in
     wired)

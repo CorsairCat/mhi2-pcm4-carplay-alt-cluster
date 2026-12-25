@@ -1,10 +1,10 @@
 PCM4 log card (wireless CarPlay 0.6.5 or later).
 Keep this file in the card root. While this card is in an SD slot when the car
 is switched on (0.6.12: or inserted within 4 minutes after start), each boot
-writes logs at 1, 3 and 5 minutes to pcm4ac-kit/bootlogs/boot-NNNN/ on this
-card.
+writes logs at 1, 3, 5, 10 and 15 minutes (0.7.14; before: 1, 3 and 5) to
+pcm4ac-kit/bootlogs/boot-NNNN/ on this card.
 
 PCM4 日志卡（无线 CarPlay 0.6.5 或更新版本）。
 此文件须留在卡的根目录。开车（打开点火）前插在 SD 卡槽（0.6.12：或启动后
-4 分钟内插入），每次启动会在第 1、3、5 分钟把日志写到本卡的
+4 分钟内插入），每次启动会在第 1、3、5、10、15 分钟（0.7.14 起；之前为 1、3、5）把日志写到本卡的
 pcm4ac-kit/bootlogs/boot-NNNN/。

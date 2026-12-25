@@ -16,16 +16,17 @@
 #define EV1    0x00200080u
 static uint8_t fake_mem[0x100];
 static uint32_t fake_code[6];
-static int fake_us; /* dio code in the fake address space: 0 CN MU0815, 1 US MU1476, 2 ER MU1394 */
+static int fake_us; /* dio code in the fake address space: 0 CN MU0815, 1 US MU1476, 2 ER MU1394, 3 MU0818 */
 static void mem_set32(uint32_t a, uint32_t v) { memcpy(fake_mem + (a - SHARED), &v, 4); }
 static void mem_set16(uint32_t a, uint16_t v) { memcpy(fake_mem + (a - SHARED), &v, 2); }
 static uint32_t testing_rd32(uint32_t a) {
-    static const uint32_t code_at[3][6] = {
+    static const uint32_t code_at[4][6] = {
         { 0x15b08c, 0x15b090, 0x15b0e8, 0x15b0ec, 0x15b100, 0x15b108 },
         { 0x15a264, 0x15a268, 0x15a2c0, 0x15a2c4, 0x15a2d8, 0x15a2e0 },
-        { 0x15a27c, 0x15a280, 0x15a2d8, 0x15a2dc, 0x15a2f0, 0x15a2f8 } };
+        { 0x15a27c, 0x15a280, 0x15a2d8, 0x15a2dc, 0x15a2f0, 0x15a2f8 },
+        { 0x15ac0c, 0x15ac10, 0x15ac68, 0x15ac6c, 0x15ac80, 0x15ac88 } };
     for (int i = 0; i < 6; i++) if (a == code_at[fake_us][i]) return fake_code[i];
-    for (int f = 0; f < 3; f++)
+    for (int f = 0; f < 4; f++)
         for (int i = 0; i < 6; i++) if (f != fake_us && a == code_at[f][i]) return 0;
     assert(a >= SHARED && a + 4 <= SHARED + sizeof(fake_mem));
     uint32_t v; memcpy(&v, fake_mem + (a - SHARED), 4); return v;
@@ -39,6 +40,7 @@ static void set_dio_code(int stock) {
     memcpy(fake_code, words, sizeof(words));
     if (fake_us == 1) fake_code[1] = 0xebfee486;
     if (fake_us == 2) fake_code[1] = 0xebfee485;
+    if (fake_us == 3) fake_code[1] = 0xebfedfb1;
     if (!stock) fake_code[1] = 0xebfede90;
     mem_set32(SHARED, 1); mem_set32(SHARED + 4, ARRAY);
     mem_set32(ARRAY, 2); mem_set32(ARRAY + 4, DATA);
@@ -267,6 +269,7 @@ int main(void) {
         dio_layout = 0; fake_us = 0; set_dio_code(1);
         pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_US);
         assert(dio_layout == -1);
+#ifdef DIO_FILL_RETURN_ER /* the shipped hook has no ER site (see pinch.c) */
         /* ER MU1394 dio: its own site gives finger 2; the US site on ER code,
          * the ER site on US code, and a changed ER BL keep one finger. */
         dio_layout = 0; fake_us = 2; set_dio_code(1);
@@ -283,12 +286,26 @@ int main(void) {
         dio_layout = 0; fake_us = 1; set_dio_code(1);
         pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_ER);
         assert(dio_layout == -1);
+#endif
+        /* MU0818 dio (MU0815 code 0x480 lower): its own site gives finger 2;
+         * the MU0815 site on MU0818 code and a changed BL keep one finger. */
+        dio_layout = 0; fake_us = 3; set_dio_code(1);
+        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN);
+        assert(dio_layout == -1);
+        dio_layout = 0;
+        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_MU0818);
+        assert(dio_layout == 1);
+        assert(cursor_pinch_intercept_post(&fake_touch_dev, rep, 5, post) == 0);
+        assert(observed_len == 10 && memcmp(observed, expect_two, 10) == 0);
+        dio_layout = 0; set_dio_code(0);
+        pinch_fill_report(rep, 1, 100, 17, SHARED, DIO_FILL_RETURN_MU0818);
+        assert(dio_layout == -1);
         fake_us = 0;
     }
 
     /* 5. Module shutdown clears upgraded hook and releases retained ref. */
     shutdown_module();
     assert(!device && !g_upgraded_dev && retained == released && released == 2 && last_ready_token == 0);
-    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch, dio second finger CN+US+ER)");
+    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch, dio second finger CN+US+MU0818, ER only when pinch.c has its site)");
     return 0;
 }

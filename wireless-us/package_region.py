@@ -53,6 +53,8 @@ COMBI = "de/audi/tghu/navi/app/cluster/CombiBAPListener.class"
 NP_TRACK = "de/audi/app/terminalmode/hmi/CurrentPlayingTrackHandler.class"
 NP_FOCUS = "de/audi/app/terminalmode/combi/TerminalModeBapCombi$AudioStateListener.class"
 SDS_LISTENER = "de/audi/app/sdsmanager/SDSHMIListener.class"   # 0.6.16 pairing window (voice key)
+TEL_HANDLER = "de/audi/app/phone/core/terminalmode/TelTerminalModeHandler.class"   # 0.7.14 Bluetooth call flag
+SOURCE_CONTROLLER = "de/audi/app/media/source/SourceController.class"   # 0.7.14 iPod hold (PatchSrc)
 # 0.6.15: boot audio hand-back (PatchBootAudio).
 LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
 BOOT_AUDIO = "local/pcm4/Pcm4acBootAudio.class"
@@ -523,6 +525,13 @@ def package(region, output):
         raise ValueError(f"The wired add-on and boot_audio_handback disagree: {sorted(boot)}")
     # 0.6.16: the pairing window hooks the voice key (SDSHMIListener), every profile.
     hooked = {SERVICE_MANAGER, BTDSI, BUSY, COMBI, NP_TRACK, NP_FOCUS, SDS_LISTENER} | ({LASTMODE} if boot else set())
+    # 0.7.14: the phone app's TelTerminalModeHandler (PatchTel), every profile from this jar on.
+    with ZipFile(BytesIO(jar_path.read_bytes())) as built:
+        if TEL_HANDLER in built.namelist():
+            hooked.add(TEL_HANDLER)
+        # 0.7.14: the media app's SourceController (PatchSrc, iPod hold during wireless CarPlay).
+        if SOURCE_CONTROLLER in built.namelist():
+            hooked.add(SOURCE_CONTROLLER)
     jar_digest, manifest_digest = replace_callback(files, jar_path, hooked, helpers)
     record["addon_jar_sha256"] = jar_digest
     record["manifest_sha256"] = manifest_digest
@@ -921,7 +930,10 @@ def identity_manifest(files, conf):
 # cn-p1502-mu1502, er-k5126-mu1394). The id names the conf, the card and the
 # universal card's profile folder and is written to the install record; no
 # script compares it, so a unit installed under an old id upgrades as before.
-UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101")
+# 0.7.14: mu0818 is the MU0815 code rebuilt; it differs from MU0815 in factory
+# btstack and SI, stock dio_manager, lsd.jxe and NvSS, and from MU0816 also in
+# libutil.
+UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101", "mu0818")
 SELECT = "pcm4-select/"
 SELECT_SCRIPTS = {"select.sh": "region-select.sh", "identity-check.sh": "identity-check.sh"}
 
@@ -1099,7 +1111,7 @@ wired CarPlay files) and removes the add-ons. Restart PCM once.
 - Restore factory firewall: the firewall only, then restart
 - Verify SD1 writes
 """
-UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394, MU0816, MU1101)
+UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394, MU0816, MU1101, MU0818)
 
 One SD card for six firmware profiles. Every PCM4 menu action first runs
 pcm4-select/select.sh on MMX. It hashes every file listed in each profile's

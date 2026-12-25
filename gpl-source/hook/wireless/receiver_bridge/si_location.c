@@ -131,7 +131,7 @@ int si_location_install(void) {
     if(!syms)return 0;
     volatile uint32_t *primary=(volatile uint32_t *)(uintptr_t)syms->si_loc_primary_slot;
     volatile uint32_t *secondary=(volatile uint32_t *)(uintptr_t)syms->si_loc_secondary_slot;
-    const int cn = syms->manager_new_size == 0x310u;
+    const int cn = syms->cn_family;
     const int cn_forwarding = cn && cn_location_layout_matches();
     void (*cn_hook)(void *, const void *) = cn_forwarding ? send_cn_location : consume_cn_location;
     uint32_t primary_hook = (uint32_t)(uintptr_t)(cn ? cn_hook : send_location);

@@ -307,6 +307,7 @@ static void put_le16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v & 0xFFu); p[1]
  * equals the x/y the stock code passed; anything else keeps one finger. */
 #define DIO_FILL_RETURN 0x0015b094u    /* CN MU0815 */
 #define DIO_FILL_RETURN_US 0x0015a26cu /* US MU1476 */
+#define DIO_FILL_RETURN_MU0818 0x0015ac14u /* MU0818: MU0815 code 0x480 lower, same PLT 0x112adc */
 #define SECOND_RING 8
 #define SECOND_MAX_AGE_MS 250u
 
@@ -336,6 +337,9 @@ static bool plausible_ptr(uint32_t p) { return p >= 0x1000u && !(p & 3u); }
 static const struct { uint32_t ret, add, bl, at[4], word[4]; } dio_sites[] = {
     { DIO_FILL_RETURN, 0xe2846e11u, 0xebfede91u,
       { 0x0015b0e8u, 0x0015b0ecu, 0x0015b100u, 0x0015b108u },
+      { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
+    { DIO_FILL_RETURN_MU0818, 0xe2846e11u, 0xebfedfb1u,
+      { 0x0015ac68u, 0x0015ac6cu, 0x0015ac80u, 0x0015ac88u },
       { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
     { DIO_FILL_RETURN_US, 0xe2846e11u, 0xebfee486u,
       { 0x0015a2c0u, 0x0015a2c4u, 0x0015a2d8u, 0x0015a2e0u },

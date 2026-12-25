@@ -1,0 +1,534 @@
+--- a/hook/wireless/iap_channel.c
++++ b/hook/wireless/iap_channel.c
+@@ -34,7 +34,10 @@
+  *      deferred so BT RFCOMM stays alive (old iOS keeps iAP2 on Bluetooth).
+  *      Stock disableBluetooth puts the BT stack in CarPlay mode (disconnects
+  *      every BT device, refuses new ones, telephone NAD -> data), which is
+- *      what lets the cluster phone page show CarPlay (0.7.13).
++ *      what lets the cluster phone page show CarPlay (0.7.13). 0.7.14: also
++ *      held while the HMI reports a Bluetooth hands-free call (/tmp/pcm4-bt-call
++ *      reads "1"), so a call already running when CarPlay starts keeps its
++ *      audio; replayed within about a second of the call ending.
+  */
+ #define _POSIX_C_SOURCE 200809L
+ #include "iap_channel.h"
+@@ -59,6 +62,19 @@
+ 
+ DEFINE_LOG_MODULE(IAPCH);
+ 
++/* 0.7.14: Now Playing gate (wireless/receiver_bridge/now_playing.c, same
++ * library; weak so IAPCH host tests link without it). */
++extern void now_playing_session(int open) __attribute__((weak));
++
++/* Now Playing lines for /tmp/carplay_hook.log; the bridge has no logger. */
++void cp_np_log_line(const char *line)
++{
++    static const char *np_module = "NP";
++    (void)np_module;
++    (void)line;
++    LOG_WARN(np_module, "%s", line);
++}
++
+ #define IAP_MAX_FRAME_PLAIN  16384u
+ #define IAP_MAX_PACKAGE      (4u * 1024u * 1024u)
+ #define IAP_MAX_CIPHER_BUF   (64u * 1024u)
+@@ -356,6 +372,29 @@
+              feats, streams, build, model, source);
+ }
+ 
++/* 0.7.14: 1 when the SETUP request carries a stream of this type. */
++static int request_has_stream_type(const void *request, int64_t wanted)
++{
++    const void *array;
++    long n, i;
++    int found = 0;
++    if (!request || icf.type(request) != icf.dict_type()) return 0;
++    array = setup_get(request, "streams");
++    if (!array || icf.type(array) != icf.array_type()) return 0;
++    void *key = icf.string(NULL, "type", 0x08000100);
++    if (!key) return 0;
++    n = icf.arr_count(array);
++    for (i = 0; i < n && i < 8 && !found; ++i) {
++        const void *stream = icf.arr_at(array, i);
++        int err = 0;
++        if (stream && icf.type(stream) == icf.dict_type() &&
++            icf.dict_i64(stream, key, &err) == wanted && !err)
++            found = 1;
++    }
++    icf.release(key);
++    return found;
++}
++
+ static int array_contains_str(const void *arr, const char *needle)
+ {
+     if (!arr || icf.type(arr) != icf.array_type()) return 0;
+@@ -471,6 +510,24 @@
+     return n;
+ }
+ 
++/* 0.7.14: the HMI writes "1" to this file while a Bluetooth hands-free call on
++ * the paired phone is not idle (Pcm4acSmiProbe.telState). disableBluetooth makes
++ * the phone drop every Bluetooth profile, the call's audio included, so it is
++ * held until the file reads "0" or is gone (an older HMI add-on never writes it).
++ * One short read of a /tmp file; never called with g_lock held. */
++#ifndef IAP_BT_CALL_FILE
++#define IAP_BT_CALL_FILE "/tmp/pcm4-bt-call"
++#endif
++static int bt_call_active(void)
++{
++    char c = 0;
++    int fd = open(IAP_BT_CALL_FILE, O_RDONLY);
++    if (fd < 0) return 0;
++    ssize_t n = read(fd, &c, 1);
++    close(fd);
++    return n == 1 && c == '1';
++}
++
+ static void iap_send_completion(int status, void *response, void *ctx)
+ {
+     uint32_t conn_gen = (uint32_t)(uintptr_t)ctx;
+@@ -702,6 +759,7 @@
+     uint8_t buf[4096];
+ 
+     LOG_INFO(LOG_MODULE, "iAPChannel worker started gen=%u", gen);
++    int call_hold_logged = 0;
+ 
+     for (;;) {
+         int stop = 0;
+@@ -715,6 +773,7 @@
+         uint8_t drain_buf[4096];
+         uint32_t bt_flags = 0, bt_tx = 0, bt_rx = 0;
+         void *bt_qual = NULL, *bt_params = NULL;
++        int bt_due = 0;
+ 
+         pthread_mutex_lock(&g_lock);
+         stop = g_ch.stop || !g_ch.active || g_ch.generation != gen;
+@@ -746,22 +805,44 @@
+              * DataStream 130) prove it left Bluetooth; tx is not required, as
+              * DataStream 130 sends no iAPSendMessage events and a daemon
+              * reconnect resets the count. */
+-            if (g_ch.pending_disable_bt && g_ch.daemon_connected &&
+-                g_ch.rx_from_phone_count > 0) {
+-                replay_bt = 1;
+-                g_ch.pending_disable_bt = 0;
+-                bt_flags = g_ch.disable_bt_flags;
+-                bt_qual = g_ch.disable_bt_qual;
+-                bt_params = g_ch.disable_bt_params;
+-                g_ch.disable_bt_qual = NULL;
+-                g_ch.disable_bt_params = NULL;
+-                bt_tx = g_ch.tx_ok_count;
+-                bt_rx = g_ch.rx_from_phone_count;
+-            }
++            bt_due = g_ch.pending_disable_bt && g_ch.daemon_connected &&
++                     g_ch.rx_from_phone_count > 0;
+         }
+         pthread_mutex_unlock(&g_lock);
+         if (stop) break;
+ 
++        /* 0.7.14: not during a Bluetooth call (checked outside g_lock; the
++         * worker wakes at least once a second, so the replay follows the
++         * call's end within about a second). */
++        if (bt_due) {
++            if (bt_call_active()) {
++                if (!call_hold_logged) {
++                    call_hold_logged = 1;
++                    LOG_WARN(LOG_MODULE, "holding deferred disableBluetooth: Bluetooth call active (keeping BT link)");
++                }
++            } else {
++                pthread_mutex_lock(&g_lock);
++                if (!g_ch.stop && g_ch.active && g_ch.generation == gen &&
++                    g_ch.pending_disable_bt && g_ch.daemon_connected &&
++                    g_ch.rx_from_phone_count > 0) {
++                    replay_bt = 1;
++                    g_ch.pending_disable_bt = 0;
++                    bt_flags = g_ch.disable_bt_flags;
++                    bt_qual = g_ch.disable_bt_qual;
++                    bt_params = g_ch.disable_bt_params;
++                    g_ch.disable_bt_qual = NULL;
++                    g_ch.disable_bt_params = NULL;
++                    bt_tx = g_ch.tx_ok_count;
++                    bt_rx = g_ch.rx_from_phone_count;
++                }
++                pthread_mutex_unlock(&g_lock);
++                if (replay_bt && call_hold_logged) {
++                    LOG_WARN(LOG_MODULE, "Bluetooth call ended; releasing held disableBluetooth");
++                }
++                call_hold_logged = 0;
++            }
++        }
++
+         if (replay_bt) {
+             int rc = kNotHandledErr;
+             if (icf.sess_ctrl && session) {
+@@ -1130,6 +1211,11 @@
+         cp_iap_channel_clear_staged(setup->session);
+         return;
+     }
++    /* 0.7.14: the main screen stream (110) is up: track data may go to SI. */
++    if (now_playing_session) {
++        pthread_once(&setup_str_once, resolve_setup_str_type);
++        if (request_has_stream_type(setup->request, 110)) now_playing_session(1);
++    }
+ 
+     /* 1. Control SETUP: negotiate "iAPChannel" when phone proposes it. */
+     void *k_feats = icf.string(NULL, "features", 0x08000100);
+@@ -1297,13 +1383,14 @@
+         void *new_qual = control->qualifier ? icf.retain(control->qualifier) : NULL;
+         void *new_params = control->params ? icf.retain(control->params) : NULL;
+         void *drop_qual = NULL, *drop_params = NULL;
++        const int call = bt_call_active();  /* 0.7.14: before g_lock */
+ 
+         pthread_mutex_lock(&g_lock);
+         active = (g_ch.active && control->session != NULL && g_ch.session == control->session);
+         dconn = g_ch.daemon_connected;
+         tx_ok = g_ch.tx_ok_count;
+         rx_cnt = g_ch.rx_from_phone_count;
+-        ready = active && dconn && rx_cnt > 0;
++        ready = active && dconn && rx_cnt > 0 && !call;
+         if (!ready && active) {
+             drop_qual = g_ch.disable_bt_qual;
+             drop_params = g_ch.disable_bt_params;
+@@ -1321,12 +1408,13 @@
+         if (drop_params) icf.release(drop_params);
+         if (new_qual) icf.release(new_qual);
+         if (new_params) icf.release(new_params);
++        (void)tx_ok;  /* only logged; unused when ENABLE_LOGGING=0 */
+ 
+         if (!ready) {
+             LOG_WARN(LOG_MODULE,
+-                     "%s disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u; keeping BT RFCOMM)",
++                     "%s disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u call=%d; keeping BT RFCOMM)",
+                      active ? "deferring" : "suppressing",
+-                     active, dconn, tx_ok, rx_cnt);
++                     active, dconn, tx_ok, rx_cnt, call);
+             control->handled = 1;
+             control->result = 0;
+         } else {
+@@ -1337,9 +1425,40 @@
+     }
+ }
+ 
++/* 0.7.14: the phone's TEARDOWN, beside the "phone SETUP" line, for the
++ * wireless->wired switch: whole session or the stream types (numbers only). */
++static void log_teardown(const void *request)
++{
++    char streams[96] = "";
++    long n, i;
++    if (!request) {
++        LOG_WARN(LOG_MODULE, "phone TEARDOWN: session end");
++        return;
++    }
++    if (icf.type(request) != icf.dict_type()) return;
++    pthread_once(&setup_str_once, resolve_setup_str_type);
++    const void *array = setup_get(request, "streams");
++    if (array && icf.type(array) == icf.array_type()) {
++        void *key = icf.string(NULL, "type", 0x08000100);
++        n = icf.arr_count(array);
++        for (i = 0; key && i < n && i < 8; ++i) {
++            const void *stream = icf.arr_at(array, i);
++            char item[24];
++            int err = 0;
++            int64_t type = -1;
++            if (stream && icf.type(stream) == icf.dict_type()) type = icf.dict_i64(stream, key, &err);
++            snprintf(item, sizeof(item), "%lld", err ? -1LL : (long long)type);
++            setup_append(streams, sizeof(streams), item);
++        }
++        if (key) icf.release(key);
++    } else snprintf(streams, sizeof(streams), "%s", array ? "not-array" : "none");
++    LOG_WARN(LOG_MODULE, "phone TEARDOWN: streams=[%s]", streams);
++}
++
+ void cp_iap_channel_teardown(void *session, void *request)
+ {
+     int full_teardown = (request == NULL);
++    if (session && cp_dio_owner_is_wireless() && icf_init()) log_teardown(request);
+     int scoped_130 = 0;
+     if (!full_teardown && request && icf_init()) {
+         void *k_streams = icf.string(NULL, "streams", 0x08000100);
+@@ -1384,6 +1503,7 @@
+         return;
+     }
+ 
++    if (now_playing_session) now_playing_session(0);
+     pthread_mutex_lock(&g_lifecycle_lock);
+     pthread_mutex_lock(&g_lock);
+     if (!session || g_negotiated_session == session) {
+--- a/wireless/receiver_bridge/now_playing.c
++++ b/wireless/receiver_bridge/now_playing.c
+@@ -7,6 +7,7 @@
+ #include <dlfcn.h>
+ #include <pthread.h>
+ #include <stdio.h>
++#include <time.h>
+ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+ static uint32_t registration[6];
+ static int ready;
+@@ -29,6 +30,25 @@
+ static struct np_update early;
+ static int full_sent;
+ static unsigned np_calls, np_ok;
++/* 0.7.14: the stock SI turns a track sent before the phone's CarPlay screen
++ * stream exists into an empty one (US MU1476: the first full track arrives
++ * on Bluetooth RFCOMM ~1 s before SETUP and reached the HMI with every field
++ * empty; iOS does not repeat it). Track data is kept until the hook sees the
++ * main screen stream (type 110) SETUP, then sent in full once. */
++static int session_open;
++static unsigned held_count, track_logs, skipped_untitled;
++static uint64_t held_since_ms;
++#define NP_SESSION_WAIT_MS 15000u
++static uint64_t np_now_ms(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC,&ts);
++    return (uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
++}
++
++/* Lines for /tmp/carplay_hook.log (field lengths and counts only, never
++ * text). Defined in hook/wireless/iap_channel.c; absent in host tests. */
++extern void cp_np_log_line(const char *line) __attribute__((weak));
++static void np_note(const char *line) { if (line[0] && cp_np_log_line) cp_np_log_line(line); }
+ 
+ /* Returns 1 when the update starts a different track: its persistent ID
+  * differs from the retained one, or (only when neither side has an ID) its
+@@ -155,7 +175,27 @@
+         np_log(0,"dlsym",update.mask,0);
+         return 0;
+     }
++    char note[192]="";
+     pthread_mutex_lock(&lock);
++    if(!session_open && held_count && np_now_ms()-held_since_ms>=NP_SESSION_WAIT_MS) {
++        /* Safety: the screen stream SETUP was never seen; stop holding. */
++        session_open=1;
++        full_sent=0;
++        snprintf(note,sizeof(note),"no CarPlay screen stream after %u ms; sending kept track",
++                 NP_SESSION_WAIT_MS);
++    }
++    if(!session_open){
++        /* 0.7.14: before the CarPlay screen stream, keep it and accept the
++         * frame; now_playing_session(1) sends everything kept. */
++        if(!held_count)held_since_ms=np_now_ms();
++        np_merge(&early,&update);
++        np_log(0,"no-session",update.mask,0);
++        if(++held_count==1)
++            snprintf(note,sizeof(note),"held until the CarPlay screen stream (mask=%x)",update.mask);
++        pthread_mutex_unlock(&lock);
++        np_note(note);
++        return 1;
++    }
+     if(!ready){
+         /* Keep it for the first delivery after the listener is captured. */
+         np_merge(&early,&update);
+@@ -178,18 +218,36 @@
+      * elapsed-only frame then still fills an empty page. */
+     struct np_update send=update;
+     if(!full_sent)send.mask|=next.mask&(track_mask|playback_mask);
+-    /* A new track ID alone still re-sends the track, so the old song's text
+-     * leaves the cluster even before the new title arrives. */
++    /* A new track ID re-sends the track once its title is known. */
++    const int titled=(next.mask&(1u<<NP_TITLE)) && next.text[NP_TITLE][0];
+     if(track_changed)send.mask|=1u<<NP_TITLE;
++    /* 0.7.14: never send a track without a title: the HMI and the cluster
++     * keep the last track they got, and an empty one blanks them until the
++     * phone happens to send the whole track again. */
++    if((send.mask&track_mask) && !titled) {
++        send.mask&=~track_mask;
++        if(++skipped_untitled<=5)
++            snprintf(note,sizeof(note),"track without title not sent (n=%u mask=%x)",
++                     skipped_untitled,update.mask);
++    }
+     int result=1;
+     if (syms->np_track_payload) {
+         result=submit_pcm4(syms,&send,&next,track_mask,playback_mask,set_string);
+         if (result) {
+             retained=next;
+-            if(send.mask&track_mask)full_sent=1;
++            if(send.mask&(track_mask|playback_mask))full_sent=1;
++        }
++        if((send.mask&track_mask) && track_logs<10) {
++            ++track_logs;
++            snprintf(note,sizeof(note),
++                     "track send n=%u result=%d title=%u artist=%u album=%u duration=%d",
++                     track_logs,result,(unsigned)strlen(next.text[NP_TITLE]),
++                     (unsigned)strlen(next.text[NP_ARTIST]),(unsigned)strlen(next.text[NP_ALBUM]),
++                     next.number[NP_DURATION]>0);
+         }
+         np_log(result,result?"ok":"native",update.mask,send.mask);
+         pthread_mutex_unlock(&lock);
++        np_note(note);
+         return result;
+     }
+     update=send;
+@@ -225,10 +283,35 @@
+         result=((int (*)(void *,unsigned))(uintptr_t)syms->np_elapsed)(registration,update.number[NP_ELAPSED])!=0;
+     if(result){
+         retained=next;
+-        if(update.mask&track_mask)full_sent=1;
++        if(update.mask&(track_mask|playback_mask))full_sent=1;
+     }
+     np_log(result,result?"ok":"native",update.mask,update.mask);
+     pthread_mutex_unlock(&lock);
++    np_note(note);
+     if(result)fputs("[dio-si] Now Playing queued through native listener\n",stderr);
+     return result;
+ }
++
++/* 0.7.14: called by the IAPCH SETUP hook when the phone sets up its main
++ * screen stream (open=1) and on full session teardown (open=0). Opening sends
++ * every kept track and playback field once, through the normal path. */
++void now_playing_session(int open) {
++    static const uint8_t empty_frame[6]={'@','@',0,6,0x50,0x01};
++    char note[128];
++    int flush=0;
++    pthread_mutex_lock(&lock);
++    if(open && !session_open) {
++        session_open=1;
++        full_sent=0;
++        flush=1;
++        snprintf(note,sizeof(note),"CarPlay screen stream up; sending kept track (held=%u title=%u)",
++                 held_count,(unsigned)strlen(early.mask?early.text[NP_TITLE]:retained.text[NP_TITLE]));
++    } else if(!open && session_open) {
++        session_open=0;
++        held_count=0;
++        snprintf(note,sizeof(note),"CarPlay session closed; track data held again");
++    } else note[0]=0;
++    pthread_mutex_unlock(&lock);
++    np_note(note);
++    if(flush)(void)now_playing_submit(empty_frame,sizeof(empty_frame));
++}
+--- a/wireless/receiver_bridge/now_playing.h
++++ b/wireless/receiver_bridge/now_playing.h
+@@ -174,4 +174,5 @@
+ }
+ int now_playing_capture(void *manager);
+ int now_playing_submit(const uint8_t *frame,size_t length);
++void now_playing_session(int open);
+ #endif
+--- a/wireless/receiver_bridge/test_np_replay/test_now_playing_replay.c
++++ b/wireless/receiver_bridge/test_np_replay/test_now_playing_replay.c
+@@ -63,6 +63,8 @@
+     syms.np_playback_payload = (uintptr_t)playback_payload; syms.np_playback = (uintptr_t)playback;
+     syms.np_elapsed = (uintptr_t)elapsed;
+     manager[16] = 7;  /* listener token */
++    /* 0.7.14: cases 1-12 run with the CarPlay screen stream already up. */
++    now_playing_session(1);
+     /* 1. Track and status before capture: not delivered, kept. */
+     assert(now_playing_submit(f, frame(f, "First Song", 1, -1, -1)) == 0);
+     assert(tracks == 0 && playbacks == 0);
+@@ -100,9 +102,10 @@
+     unsigned before = tracks;
+     assert(now_playing_submit(f, track_frame(f, 22, "Song A (Live)", NULL)) == 1);
+     assert(tracks == before + 1 && !strcmp(title, "Song A (Live)") && artist[0] == 0);
+-    /* 10. A new ID alone re-sends the track, cleared, so stale text leaves. */
++    /* 10. 0.7.14: a new ID alone is not sent: a track without a title would
++     *     blank the HMI and the cluster. The old text stays until the title. */
+     assert(now_playing_submit(f, track_frame(f, 23, NULL, NULL)) == 1);
+-    assert(tracks == before + 2 && title[0] == 0 && artist[0] == 0);
++    assert(tracks == before + 1 && !strcmp(title, "Song A (Live)"));
+     /* 11. New ID with title and artist in one frame: both kept. */
+     assert(now_playing_submit(f, track_frame(f, 24, "Song B", "Artist B")) == 1);
+     assert(!strcmp(title, "Song B") && !strcmp(artist, "Artist B"));
+@@ -114,7 +117,34 @@
+     assert(now_playing_capture(manager) == 1);
+     assert(now_playing_submit(f, frame(f, NULL, -1, 200, -1)) == 1);
+     assert(!strcmp(title, "Song C") && !strcmp(artist, "Artist C"));
+-    puts("Now Playing ID merge: artist before title kept, ID-less title keeps artist, same title new ID clears, ID-only clears, pre-capture ID replay PASS");
++    /* 13. 0.7.14: before the screen stream, frames are accepted and kept;
++     *     opening the session sends the kept track and playback once. */
++    now_playing_session(0);
++    unsigned t0 = tracks, p0 = playbacks, e0 = elapsed_calls;
++    assert(now_playing_submit(f, track_frame(f, 40, "Song D", "Artist D")) == 1);
++    assert(now_playing_submit(f, frame(f, NULL, 1, 300, -1)) == 1);
++    assert(tracks == t0 && playbacks == p0 && elapsed_calls == e0);
++    now_playing_session(1);
++    assert(tracks == t0 + 1 && playbacks == p0 + 1);
++    assert(!strcmp(title, "Song D") && !strcmp(artist, "Artist D"));
++    now_playing_session(1);  /* already open: nothing re-sent */
++    assert(tracks == t0 + 1);
++    assert(now_playing_submit(f, frame(f, NULL, -1, 400, -1)) == 1);
++    assert(tracks == t0 + 1 && elapsed_calls == e0 + 1);
++    /* 14. Track without a title: artist-only first frame of a new ID is not sent. */
++    assert(now_playing_submit(f, track_frame(f, 41, NULL, "Artist E")) == 1);
++    assert(tracks == t0 + 1 && !strcmp(title, "Song D"));
++    assert(now_playing_submit(f, track_frame(f, 41, "Song E", NULL)) == 1);
++    assert(tracks == t0 + 2 && !strcmp(title, "Song E") && !strcmp(artist, "Artist E"));
++    /* 15. No screen stream seen for 15 s: holding stops on the next frame. */
++    now_playing_session(0);
++    assert(now_playing_submit(f, track_frame(f, 42, "Song F", NULL)) == 1);
++    assert(tracks == t0 + 2);
++    pthread_mutex_lock(&lock); held_since_ms -= NP_SESSION_WAIT_MS + 1; pthread_mutex_unlock(&lock);
++    assert(now_playing_submit(f, frame(f, NULL, -1, 500, -1)) == 1);
++    assert(tracks == t0 + 3 && !strcmp(title, "Song F"));
++    puts("Now Playing session gate: kept before screen stream, sent once on open, untitled not sent, 15 s fallback PASS");
++    puts("Now Playing ID merge: artist before title kept, ID-less title keeps artist, same title new ID clears, ID-only not sent, pre-capture ID replay PASS");
+     puts("Now Playing replay: early frames kept, first delivery full, deltas after, shuffle id 5, new capture resets PASS");
+     return 0;
+ }
+--- a/tests/iap_channel_runtime_test.c
++++ b/tests/iap_channel_runtime_test.c
+@@ -351,6 +351,18 @@
+     assert(recv(dfd, rx, 4, MSG_WAITALL) == 4 && memcmp(rx, "PONG", 4) == 0);
+     CFRelease(payload); CFRelease(k_data); CFRelease(cparams); CFRelease(cmd_iap);
+ 
++    /* 7b. 0.7.14: a Bluetooth call (HMI flag "1") holds disableBluetooth even when
++     * proven; once the flag reads "0" the worker replays it within about a second. */
++    FILE *call_flag = fopen(IAP_BT_CALL_FILE, "w");
++    assert(call_flag && fputs("1\n", call_flag) >= 0 && fclose(call_flag) == 0);
++    hook_control_ctx_t c_call = { .session = session, .command = cmd_dbt, .handled = 0, .result = 0 };
++    cp_iap_channel_on_control(&c_call);
++    assert(c_call.handled == 1 && c_call.result == 0);
++    usleep(1300000);
++    call_flag = fopen(IAP_BT_CALL_FILE, "w");
++    assert(call_flag && fputs("0\n", call_flag) >= 0 && fclose(call_flag) == 0);
++    usleep(1300000);
++
+     /* 8. disableBluetooth NOW (proven active + daemon + tx_ok + rx_cnt) MUST be allowed! */
+     hook_control_ctx_t c_dbt2 = { .session = session, .command = cmd_dbt, .handled = 0, .result = 0 };
+     cp_iap_channel_on_control(&c_dbt2);
+@@ -392,9 +404,10 @@
+ 
+     /* 9. Clean teardown joins worker without leaks or double-close. */
+     cp_iap_channel_teardown(session, NULL);
++    unlink(IAP_BT_CALL_FILE);
+     close(dfd);
+     close(daemon_lfd);
+     CFRelease(session);
+-    puts("iap_channel runtime: CFString key, PF fixed port, RECORD relay, scoped 130 teardown, reconnect gate reset PASS");
++    puts("iap_channel runtime: CFString key, PF fixed port, RECORD relay, scoped 130 teardown, reconnect gate reset, call hold PASS");
+     return 0;
+ }
+--- a/tests/test_wireless_hook_contract.py
++++ b/tests/test_wireless_hook_contract.py
+@@ -26,6 +26,7 @@
+             binary = Path(directory) / "iap_channel_runtime_test"
+             command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-pthread", "-DENABLE_LOGGING=0", "-DCP_IAP_DAEMON_PORT=57394u",
++                       "-DIAP_BT_CALL_FILE=\"%s\"" % (Path(directory) / "bt-call"),
+                        "-fsanitize=address,undefined",
+                        "hook/wireless/iap_channel.c", "tests/iap_channel_runtime_test.c",
+                        "-ldl", "-rdynamic", "-o", str(binary)]
+--- a/scripts/test_install_java_gate.sh
++++ b/scripts/test_install_java_gate.sh
+@@ -14,7 +14,12 @@
+ } > "$T/f.sh"
+ fail() { echo "FAIL ($1): $2"; exit 1; }
+ shells=
+-for s in /bin/ksh /bin/mksh "$(command -v mksh 2>/dev/null)" /bin/sh; do [ -x "$s" ] && shells="$shells $s"; done
++# The installer runs under the unit's ksh, which has base-16 arithmetic (16#4d);
++# a host /bin/sh without it (dash) is skipped rather than failing on that syntax.
++for s in /bin/ksh /bin/mksh "$(command -v mksh 2>/dev/null)" /bin/sh; do
++    [ -x "$s" ] && [ "$("$s" -c 'echo $((16#10))' 2>/dev/null)" = 16 ] && shells="$shells $s"
++done
++[ -n "$shells" ] || { echo "SKIP: no shell with 16# arithmetic (ksh/mksh)"; exit 0; }
+ for sh in $shells; do
+     # Truncated names and KR strings below are synthetic negative-test inputs,
+     # not an inventory of real firmware releases.
+--- a/tests/media_route_test.c
++++ b/tests/media_route_test.c
+@@ -93,7 +93,7 @@
+ static void capacity_fails_closed(void)
+ {
+     spa_media_route_t route = { 0 };
+-    int streams[SPA_MEDIA_ROUTE_MAX_MAIN_STREAMS + 1];
++    int streams[SPA_MEDIA_ROUTE_MAX_MAIN_STREAMS + 1] = {0};  /* addresses only; gcc -Wmaybe-uninitialized */
+     size_t i;
+     for (i = 0; i < SPA_MEDIA_ROUTE_MAX_MAIN_STREAMS; ++i)
+         assert(spa_media_route_stock_begin(&route, &streams[i]) == 1);

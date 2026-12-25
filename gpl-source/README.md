@@ -13,11 +13,11 @@ with our files laid on top. Only our changed and new files are kept here; all ot
 
 | Shipped binary | sha256 (first 16) | Folder here | Upstream files unchanged | Changed by us | New |
 | --- | --- | --- | --- | --- | --- |
-| `libcarplay_hook.so` (0.7.13; 0.7.5 to 0.7.12 was `4a97e4907e132d43`) | `0e4f6114b1dcfb08` | `hook/` | 3384 | 38 | 9 |
+| `libcarplay_hook.so` (0.7.14; 0.7.13 was `0e4f6114b1dcfb08`, 0.7.5 to 0.7.12 `4a97e4907e132d43`) | `015b4a3915aaeb14` | `hook/` | 3384 | 42 | 9 |
 | `wireless-daemon` (0.7.10 onwards) | `59b967d210645a2c` | `daemon/` (= upstream `wireless/daemon`) | 85 | 17 | 5 |
-| `libsi_adapter.so` (0.7.5 onwards) | `0dd0daf9a803c166` | `si-adapter/` (= upstream `wireless/si`) | 55 | 9 | 2 |
+| `libsi_adapter.so` (0.7.14; 0.7.5 to 0.7.13 was `0dd0daf9a803c166`) | `702c9fd09a04e860` | `si-adapter/` (= upstream `wireless/si`) | 55 | 9 | 2 |
 
-Verified on 2026-12-24: `assemble.sh` followed by the build commands below gives each of the three shipped binaries byte for byte (same sha256).
+Verified on 2026-12-24: `assemble.sh` followed by the build commands below gives each of the three shipped binaries byte for byte (same sha256). For 0.7.14 the hook and the SI adapter were rebuilt and checked again; the daemon source has not changed since.
 
 `hook/` also holds our changes to upstream's binary patchers (`deploy/binpatch/`), the receiver bridge and the vehicle helper `hook/vehicle/pcm4_vdata.c`.
 
@@ -45,7 +45,7 @@ Each tree is a git checkout, because the hook's build ID embeds the revision (`a
 
 | Tree | Command |
 | --- | --- |
-| hook | `QNX_TOOLCHAIN_VARIANT=8.5 python3 hook/wireless/build_pairing.py`, then `HOOK_AUDIO=0 CARPLAY_BUILD_STAMP=2026-12-24_v0713 QNX_TOOLCHAIN_VARIANT=8.5 bash scripts/build_hook_wireless.sh` |
+| hook | `QNX_TOOLCHAIN_VARIANT=8.5 python3 hook/wireless/build_pairing.py`, then `HOOK_AUDIO=0 CARPLAY_BUILD_STAMP=2026-12-24_v0714 QNX_TOOLCHAIN_VARIANT=8.5 bash scripts/build_hook_wireless.sh` |
 | daemon | `qnx-cargo build --locked --manifest-path wireless/daemon/Cargo.toml --bin wireless-daemon --features local-only-without-uplink` |
 | SI adapter | `bash wireless/si/build_si_adapter.sh --stage2` |
 

@@ -174,4 +174,5 @@ static inline int np_decode_live(const uint8_t *frame,size_t length,struct np_up
 }
 int now_playing_capture(void *manager);
 int now_playing_submit(const uint8_t *frame,size_t length);
+void now_playing_session(int open);
 #endif

@@ -179,6 +179,22 @@ int main(int argc, char **argv)
             assert(s.np_track == 0x128d5cu && s.np_playback == 0x128cdcu && s.np_elapsed == 0x128cacu);
             assert(s.np_track_payload == 0x128da4u && s.np_playback_payload == 0x128d24u);
             assert(s.np_resolve_listener == 0x129f50u);
+            assert(s.cn_family);
+        }
+        /* MU0818 (12acacae): MU0815 code rebuilt (manager 0x568 bytes). */
+        if (eq && strncmp(label, "MU0818", (size_t)(eq - label)) == 0) {
+            assert(s.dio_manager_vptr == 0x1a4560u);
+            assert(s.init_fn == 0x17246cu && s.manager_new_size == 0x568u);
+            assert(s.iface_caller == 0x15d99cu && s.iface_prop == 0x19721cu);
+            assert(s.stop_airplay_fn == 0x155fb4u);
+            assert(s.prop_signal_entry == 0x176c24u && s.prop_dtor_release == 0x15be78u);
+            assert(s.si_svc_vtable == 0x1a4b20u && s.si_svc_notify_slot == 0x1a4b80u);
+            assert(s.si_loc_primary_slot == 0x1a533cu && s.si_loc_secondary_slot == 0x1a5350u);
+            assert(s.si_loc_primary_fn == 0x1792f8u);
+            assert(s.np_track == 0x12a46cu && s.np_playback == 0x12a3ecu && s.np_elapsed == 0x12a3bcu);
+            assert(s.np_track_payload == 0x12a4b4u && s.np_playback_payload == 0x12a434u);
+            assert(s.np_resolve_listener == 0x12a9f0u);
+            assert(s.cn_family);
         }
         /* MU1101 (17bde898): MU1394 code relinked, same
          * vtables; only the now-playing row differs from ER. */
@@ -190,6 +206,7 @@ int main(int argc, char **argv)
             assert(s.np_track == 0x1240ccu && s.np_playback == 0x12404cu && s.np_elapsed == 0x12401cu);
             assert(s.np_track_payload == 0x124114u && s.np_playback_payload == 0x124094u);
             assert(s.np_resolve_listener == 0x123a6cu);
+            assert(!s.cn_family);
         }
 
         /* Negative tests on first image */

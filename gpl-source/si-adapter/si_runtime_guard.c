@@ -117,9 +117,19 @@ static int pcm4_mu1101_header(const struct si_cave_header *h) {
            h->connect_fn == 0x1679d4u && h->publish == 0x1851f0u;
 }
 
-/* The CN family (MU0815, MU0816): CN publish site and stopped-byte polarity. */
+/* MU0818 (train P0818, seen on a CN-market unit; 5.49.12 SR3): the MU0815 SI
+ * with functions reordered in the low text; controller code and call sites at
+ * the MU0815 addresses, data 8 bytes lower (controller pointer 0x1c6768). Same
+ * object layout, publish site and stopped-byte test (kick 0x17f960, callback
+ * 0x180078), so the CN state-18 release applies. */
+static int pcm4_mu0818_header(const struct si_cave_header *h) {
+    return h->controller_ptr == 0x1c6768u && h->record_ctor == 0x169e40u &&
+           h->connect_fn == 0x1669e8u && h->publish == 0x1842e0u;
+}
+
+/* The CN family (MU0815, MU0816, MU0818): CN publish site and stopped-byte polarity. */
 static int pcm4_cn_family_header(const struct si_cave_header *h) {
-    return pcm4_mu0815_header(h) || pcm4_mu0816_header(h);
+    return pcm4_mu0815_header(h) || pcm4_mu0816_header(h) || pcm4_mu0818_header(h);
 }
 
 static int pcm4_any_header(const struct si_cave_header *h) {
@@ -236,7 +246,8 @@ int si_guard_is_pcm4(void) {
  * when the word is 1; callback 0x180ff8 stores 2), so reset_jobs never wedges
  * state 18 there and writing 1 would block the event: the A17/A20r5 release
  * is CN only. MU0816 is the MU0815 SI relinked (kick 0x17f968, same byte test
- * and callback 0x180080), so it counts as MU0815 here; MU1101 is
+ * and callback 0x180080), so it counts as MU0815 here, as does MU0818
+ * (MU0815 addresses, kick 0x17f960); MU1101 is
  * the US-family SI and does not. */
 int si_guard_is_pcm4_mu0815(void) {
     return g_cave_valid && pcm4_cn_family_header(&g_cave_hdr);

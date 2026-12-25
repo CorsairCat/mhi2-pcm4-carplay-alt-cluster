@@ -22,7 +22,7 @@
 #                     on the card: pcm4ac-kit/logs/restore-at-boot-NNNN.txt.
 #                     Nothing in the boot path waits for this script: our
 #                     components start as in 0.6.4.
-#   pcm4-log.txt      logging for this boot: at 1, 3 and 5 min after boot.sh
+#   pcm4-log.txt      logging for this boot: at 1, 3, 5, 10 and 15 min after boot.sh
 #                     started, a status snapshot and our /tmp logs go to
 #                     pcm4ac-kit/bootlogs/boot-NNNN/ (counter kept on the card,
 #                     last 20 boots kept, 2 MB per boot), then this exits.
@@ -81,7 +81,8 @@ gate=$run/pcm4-bootcard
 tmp=$prefix/tmp
 projection=$prefix/mnt/app/root/pcm4-projection
 slots="$prefix/fs/sda0 $prefix/fs/sdb0"
-log_times="60 180 300"
+# 0.7.14: 10 and 15 min added (0.6.5-0.7.13: 1, 3, 5 min).
+log_times="60 180 300 600 900"
 log_cap=2097152
 keep_boots=20
 card_wait=20
@@ -496,11 +497,12 @@ write_logs() {
         cp "$gate/hmi-threads.txt" "$dir/hmi-threads-${startup_until}s.txt" 2>/dev/null || :
     fi
     {
-        log_copy pcm4-smi-callback.log 800
+        log_copy pcm4-smi-callback.log 1500
         log_copy pcm4-boot-audio.log 100
         log_copy pcm4-pair-window.log 100
         log_copy pcm4-bt-callback.log 500
-        log_copy carplay_hook.log 600
+        log_copy carplay_hook.log 1500
+        log_copy carplay_wrapper.log 100
         log_copy pcm4-hook.log 300
     } > "$dir/callbacks-hook.txt" 2>/dev/null || :
     {

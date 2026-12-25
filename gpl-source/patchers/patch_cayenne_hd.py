@@ -38,7 +38,7 @@ HOOK = {
 }
 RUNTIME = {
     "inputs": {
-        "eb1f1e6a002cb587e3c295e3dab6fd79cbd0e5b2f35020f1de2bb4dc07d83301",  # CN (mu0815, mu0816)
+        "eb1f1e6a002cb587e3c295e3dab6fd79cbd0e5b2f35020f1de2bb4dc07d83301",  # CN (mu0815, mu0816; mu0818 takes the CN output with its NvSS hash)
         "1d347b1711d72032485edc6ec60377541d829c20715d10e1d414b3b6427d13da",  # EU (mu1101, mu1394)
         "c8e71b7bd380e687c778761535f3d4de222b6e16a9b17a22a84df4d068990db2",  # US (mu1476, mu1502)
     },

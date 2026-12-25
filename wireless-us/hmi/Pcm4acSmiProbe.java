@@ -53,16 +53,118 @@ public final class Pcm4acSmiProbe {
     /** SmartphoneIntegrationDSIListener.updateDiscoveredDevices. */
     public static void devices(Device[] devices, int valid) {
         try {
+            wlanDevices(devices);
+        } catch (Throwable ignored) {
+            // The iPod hold is optional.
+        }
+        try {
             if (enabled()) log(describe(devices, valid));
         } catch (Throwable ignored) {
             // Keep the stock DSI notification independent of the optional trial.
         }
     }
 
+    /* 0.7.14: wireless CarPlay session state for the iPod hold. Stock DSI
+     * values (org.dsi.ifc.smartphoneintegration.Constants): connection type
+     * WLAN = 2, connection state STARTED = 2. */
+    static final int CONNECTIONTYPE_WLAN = 2;
+    static final int CONNECTIONSTATE_STARTED = 2;
+    static final int MEDIATYPE_IPOD = 24;
+    private static int[] wlanIds = new int[0];
+    private static int wirelessDevice = -1;
+    private static int holds;
+
+    static synchronized void wlanDevices(Device[] devices) {
+        if (devices == null) return;
+        int[] ids = new int[devices.length];
+        int n = 0;
+        for (int i = 0; i < devices.length; i++) {
+            if (devices[i] != null && devices[i].connectionType == CONNECTIONTYPE_WLAN) ids[n++] = devices[i].deviceID;
+        }
+        int[] kept = new int[n];
+        System.arraycopy(ids, 0, kept, 0, n);
+        wlanIds = kept;
+    }
+
+    static synchronized void wirelessState(int device, int state) {
+        if (state == CONNECTIONSTATE_STARTED) {
+            for (int i = 0; i < wlanIds.length; i++) {
+                if (wlanIds[i] == device) {
+                    wirelessDevice = device;
+                    return;
+                }
+            }
+        }
+        if (device == wirelessDevice) wirelessDevice = -1;
+    }
+
+    static synchronized boolean wirelessActive() {
+        return wirelessDevice != -1;
+    }
+
+    /** 0.7.14: SourceController.checkAutomaticSourceChange entry. True (skip the
+     *  stock automatic switch) only while wireless CarPlay runs and every newly
+     *  inserted slot is an iPod: Apple's rule is that a running CarPlay session
+     *  is not interrupted by a USB connection, so plugging the iPhone in to
+     *  charge must not move the sound to the iPod source. Any other inserted
+     *  media (USB stick, SD card) switches as stock. Never throws. */
+    public static boolean holdIpodSwitch(de.audi.app.media.source.ISource[] sources) {
+        try {
+            if (sources == null || !wirelessActive()) return false;
+            boolean ipod = false;
+            for (int i = 0; i < sources.length; i++) {
+                if (sources[i] == null) continue;
+                java.util.List slots = sources[i].getSlots();
+                if (slots == null) continue;
+                for (java.util.Iterator it = slots.iterator(); it.hasNext();) {
+                    de.audi.app.media.source.ISourceSlot slot = (de.audi.app.media.source.ISourceSlot) it.next();
+                    if (slot == null || !slot.isLoading()) continue;
+                    if (slot.getMediaType() != MEDIATYPE_IPOD) return false;
+                    ipod = true;
+                }
+            }
+            if (ipod) held("automatic");
+            return ipod;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 0.7.14: SourceController.ipodAMIandA2DPSwitch entry (Bluetooth audio to
+     *  iPod move). Skipped while wireless CarPlay runs. Never throws. */
+    public static boolean holdIpodBtSwitch(de.audi.app.media.source.ISource[] sources) {
+        try {
+            if (sources == null || !wirelessActive()) return false;
+            for (int i = 0; i < sources.length; i++) {
+                // Stock acts only when the USB (10) or Bluetooth (11) source changed.
+                if (sources[i] != null && (sources[i].getType() == 10 || sources[i].getType() == 11)) {
+                    held("bluetooth-to-ipod");
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void held(String which) {
+        int n;
+        synchronized (Pcm4acSmiProbe.class) {
+            n = ++holds;
+        }
+        if (n <= 20 && enabled()) log("held " + which + " iPod source switch during wireless CarPlay n=" + n);
+    }
+
     /** SmartphoneIntegrationDSIListener.updateDeviceConnectionState. */
     public static void connection(int device, int state, int method, int valid) {
         // 0.6.16: a CarPlay session (wired or wireless) ends the pairing window.
         Pcm4acPairWindow.connection(device, state, valid);
+        try {
+            wirelessState(device, state);
+        } catch (Throwable ignored) {
+            // The iPod hold is optional.
+        }
         try {
             if (enabled()) {
                 log("dsi connection device=" + device + " state=" + state + " method=0x"
@@ -103,11 +205,12 @@ public final class Pcm4acSmiProbe {
     private static int npTracks, npPositions;
 
     /** 0.6.12: CurrentPlayingTrackHandler.updateNowPlayingData (CarPlay page
-     *  track labels). Field lengths only, never the text. First and every 30th. */
+     *  track labels). Field lengths only, never the text. 0.7.14: the first 10,
+     *  then every 30th (0.6.12-0.7.13: first and every 30th). */
     public static void npTrack(de.audi.app.terminalmode.events.TrackDataChangedEvent event) {
         try {
             int n = ++npTracks;
-            if ((n == 1 || n % 30 == 0) && enabled()) {
+            if ((n <= 10 || n % 30 == 0) && enabled()) {
                 if (event == null) {
                     log("np page track n=" + n + " event=null");
                 } else {
@@ -139,6 +242,42 @@ public final class Pcm4acSmiProbe {
         } catch (Throwable ignored) {
             // Evidence is optional.
         }
+    }
+
+    /** 0.7.14: Bluetooth hands-free call flag for the wireless hook ("1" while a
+     *  call on the paired phone is not idle, else "0"). The hook keeps the phone's
+     *  Bluetooth link (no disableBluetooth) while it reads "1". */
+    static final File CALL = new File("/tmp/pcm4-bt-call");
+    private static int callState = -1;
+    private static int callChanges;
+
+    /** TelTerminalModeHandler.updateGlobalTelephoneStateProperty: every global
+     *  telephone state update. Written only on a change; never throws. */
+    public static void telState(de.audi.app.phone.core.state.IGlobalTelephoneStateStruct state) {
+        try {
+            if (state == null) return;
+            int active = (callActive(state.getPrimaryDeviceState())
+                    || callActive(state.getAssociatedDeviceState())) ? 1 : 0;
+            if (active == callState) return;
+            callState = active;
+            FileOutputStream out = new FileOutputStream(CALL, false);
+            try {
+                out.write(active == 1 ? '1' : '0');
+                out.write('\n');
+            } finally {
+                out.close();
+            }
+            int n = ++callChanges;
+            if (n <= 20 && enabled()) log("phone call active=" + (active == 1) + " n=" + n);
+        } catch (Throwable ignored) {
+            // The flag is optional: without it the hook behaves as in 0.7.13.
+        }
+    }
+
+    private static boolean callActive(de.audi.app.phone.core.dsi.ITelDSIMobileEquipmentDeviceState device) {
+        if (device == null) return false;
+        de.audi.app.phone.core.state.CallStateStruct calls = device.getCallState();
+        return calls != null && !calls.isIdle();
     }
 
     /**
