@@ -38,11 +38,15 @@ static int fake_mprotect(void *at,size_t size,int protection)
     assert(protection==(PROT_READ|PROT_WRITE) || protection==(PROT_READ|PROT_EXEC));
     protections++;if(protections==fail_protection || (remaps && fail_rx && protection==(PROT_READ|PROT_EXEC))){errno=protection_error;return -1;}return 0;
 }
+static void *last_shadow;
 static void *fake_malloc(size_t size)
-{if(fail_shadow){errno=ENOMEM;return NULL;}return malloc(size);}
+{if(fail_shadow){errno=ENOMEM;return NULL;}return last_shadow=malloc(size);}
+static void fake_free(void *at){if(at==last_shadow)last_shadow=NULL;free(at);}
 static int fake_munmap(void *at,size_t size)
 {assert(at && size==16);free(at);unmaps++;return 0;}
-static void fake_exit(int code){assert(code==126);longjmp(fatal,1);}
+/* The real _exit ends the process; the test jumps back, so free the shadow
+ * page the wrong-address path still holds (LeakSanitizer on Linux). */
+static void fake_exit(int code){assert(code==126);free(last_shadow);last_shadow=NULL;longjmp(fatal,1);}
 #define PCM4_ARM_HOOK_TEST 1
 #define sysconf fake_sysconf
 #define mmap fake_mmap
@@ -50,6 +54,7 @@ static void fake_exit(int code){assert(code==126);longjmp(fatal,1);}
 #define munmap fake_munmap
 #define _exit fake_exit
 #define malloc fake_malloc
+#define free fake_free
 #include "../native/pcm4_arm_hook.c"
 static const uint32_t first=0xe92d4ff0u,second=0xed2d8b02u;
 static struct pcm4_arm_hook hook;

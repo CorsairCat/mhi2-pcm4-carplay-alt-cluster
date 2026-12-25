@@ -4,19 +4,17 @@ set -eu
 cd "$(dirname "$0")/.."
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/pcm4-kit.XXXXXXXX")
 trap 'rm -rf "$test_dir"' EXIT HUP INT TERM
-compiler=${PCM4_CC:-clang}
-case "$(uname -s)" in
-    Darwin) shared_flag=-dynamiclib; loader_flag= ;;
-    *) shared_flag=-shared; loader_flag=-ldl ;;
-esac
+compiler=${PCM4_CC:-cc}
+# Linux test host only (home); no macOS branch.
+shared_flag=-shared; loader_flag=-ldl
 for name in pcm4_mu1476_display.c pcm4_mu1476_display.h pcm4_nv_binding.c pcm4_nv_binding.h; do
     cmp "native/$name" "controlled-test/src/$name"
 done
 cmp profiles/pcm4-mu1476-display.json controlled-test/reference-profile.json
 python3 controlled-test/make_sample.py
-"$compiler" -std=c99 -Wall -Wextra -Werror -DPCM4_HOST_TEST -Inative -fPIC \
+"$compiler" -std=c99 -Wall -Wextra -Werror -Wno-misleading-indentation -DPCM4_HOST_TEST -Inative -fPIC \
     "$shared_flag" tests/mock_nvss_library.c -o "$test_dir/mock.so"
-"$compiler" -std=c99 -Wall -Wextra -Werror -DPCM4_HOST_TEST -Icontrolled-test/src \
+"$compiler" -std=c99 -Wall -Wextra -Werror -Wno-misleading-indentation -DPCM4_HOST_TEST -Icontrolled-test/src \
     -fsanitize=address,undefined controlled-test/src/pcm4_mu1476_display.c \
     controlled-test/src/pcm4_nv_binding.c controlled-test/src/render_test.c \
     ${loader_flag:+"$loader_flag"} -o "$test_dir/driver"

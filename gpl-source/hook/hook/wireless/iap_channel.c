@@ -34,10 +34,8 @@
  *      deferred so BT RFCOMM stays alive (old iOS keeps iAP2 on Bluetooth).
  *      Stock disableBluetooth puts the BT stack in CarPlay mode (disconnects
  *      every BT device, refuses new ones, telephone NAD -> data), which is
- *      what lets the cluster phone page show CarPlay (0.7.13). 0.7.14: also
- *      held while the HMI reports a Bluetooth hands-free call (/tmp/pcm4-bt-call
- *      reads "1"), so a call already running when CarPlay starts keeps its
- *      audio; replayed within about a second of the call ending.
+ *      what lets the cluster phone page show CarPlay (0.7.13). A hold
+ *      during a Bluetooth call was tried in 0.7.14 and removed before release.
  */
 #define _POSIX_C_SOURCE 200809L
 #include "iap_channel.h"
@@ -510,24 +508,6 @@ static size_t rx_ring_pop_locked(uint8_t *out, size_t cap)
     return n;
 }
 
-/* 0.7.14: the HMI writes "1" to this file while a Bluetooth hands-free call on
- * the paired phone is not idle (Pcm4acSmiProbe.telState). disableBluetooth makes
- * the phone drop every Bluetooth profile, the call's audio included, so it is
- * held until the file reads "0" or is gone (an older HMI add-on never writes it).
- * One short read of a /tmp file; never called with g_lock held. */
-#ifndef IAP_BT_CALL_FILE
-#define IAP_BT_CALL_FILE "/tmp/pcm4-bt-call"
-#endif
-static int bt_call_active(void)
-{
-    char c = 0;
-    int fd = open(IAP_BT_CALL_FILE, O_RDONLY);
-    if (fd < 0) return 0;
-    ssize_t n = read(fd, &c, 1);
-    close(fd);
-    return n == 1 && c == '1';
-}
-
 static void iap_send_completion(int status, void *response, void *ctx)
 {
     uint32_t conn_gen = (uint32_t)(uintptr_t)ctx;
@@ -759,7 +739,6 @@ static void *iap_channel_worker(void *arg)
     uint8_t buf[4096];
 
     LOG_INFO(LOG_MODULE, "iAPChannel worker started gen=%u", gen);
-    int call_hold_logged = 0;
 
     for (;;) {
         int stop = 0;
@@ -811,36 +790,22 @@ static void *iap_channel_worker(void *arg)
         pthread_mutex_unlock(&g_lock);
         if (stop) break;
 
-        /* 0.7.14: not during a Bluetooth call (checked outside g_lock; the
-         * worker wakes at least once a second, so the replay follows the
-         * call's end within about a second). */
         if (bt_due) {
-            if (bt_call_active()) {
-                if (!call_hold_logged) {
-                    call_hold_logged = 1;
-                    LOG_WARN(LOG_MODULE, "holding deferred disableBluetooth: Bluetooth call active (keeping BT link)");
-                }
-            } else {
-                pthread_mutex_lock(&g_lock);
-                if (!g_ch.stop && g_ch.active && g_ch.generation == gen &&
-                    g_ch.pending_disable_bt && g_ch.daemon_connected &&
-                    g_ch.rx_from_phone_count > 0) {
-                    replay_bt = 1;
-                    g_ch.pending_disable_bt = 0;
-                    bt_flags = g_ch.disable_bt_flags;
-                    bt_qual = g_ch.disable_bt_qual;
-                    bt_params = g_ch.disable_bt_params;
-                    g_ch.disable_bt_qual = NULL;
-                    g_ch.disable_bt_params = NULL;
-                    bt_tx = g_ch.tx_ok_count;
-                    bt_rx = g_ch.rx_from_phone_count;
-                }
-                pthread_mutex_unlock(&g_lock);
-                if (replay_bt && call_hold_logged) {
-                    LOG_WARN(LOG_MODULE, "Bluetooth call ended; releasing held disableBluetooth");
-                }
-                call_hold_logged = 0;
+            pthread_mutex_lock(&g_lock);
+            if (!g_ch.stop && g_ch.active && g_ch.generation == gen &&
+                g_ch.pending_disable_bt && g_ch.daemon_connected &&
+                g_ch.rx_from_phone_count > 0) {
+                replay_bt = 1;
+                g_ch.pending_disable_bt = 0;
+                bt_flags = g_ch.disable_bt_flags;
+                bt_qual = g_ch.disable_bt_qual;
+                bt_params = g_ch.disable_bt_params;
+                g_ch.disable_bt_qual = NULL;
+                g_ch.disable_bt_params = NULL;
+                bt_tx = g_ch.tx_ok_count;
+                bt_rx = g_ch.rx_from_phone_count;
             }
+            pthread_mutex_unlock(&g_lock);
         }
 
         if (replay_bt) {
@@ -1383,14 +1348,13 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         void *new_qual = control->qualifier ? icf.retain(control->qualifier) : NULL;
         void *new_params = control->params ? icf.retain(control->params) : NULL;
         void *drop_qual = NULL, *drop_params = NULL;
-        const int call = bt_call_active();  /* 0.7.14: before g_lock */
 
         pthread_mutex_lock(&g_lock);
         active = (g_ch.active && control->session != NULL && g_ch.session == control->session);
         dconn = g_ch.daemon_connected;
         tx_ok = g_ch.tx_ok_count;
         rx_cnt = g_ch.rx_from_phone_count;
-        ready = active && dconn && rx_cnt > 0 && !call;
+        ready = active && dconn && rx_cnt > 0;
         if (!ready && active) {
             drop_qual = g_ch.disable_bt_qual;
             drop_params = g_ch.disable_bt_params;
@@ -1412,9 +1376,9 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
 
         if (!ready) {
             LOG_WARN(LOG_MODULE,
-                     "%s disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u call=%d; keeping BT RFCOMM)",
+                     "%s disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u; keeping BT RFCOMM)",
                      active ? "deferring" : "suppressing",
-                     active, dconn, tx_ok, rx_cnt, call);
+                     active, dconn, tx_ok, rx_cnt);
             control->handled = 1;
             control->result = 0;
         } else {

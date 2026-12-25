@@ -351,18 +351,6 @@ int main(void)
     assert(recv(dfd, rx, 4, MSG_WAITALL) == 4 && memcmp(rx, "PONG", 4) == 0);
     CFRelease(payload); CFRelease(k_data); CFRelease(cparams); CFRelease(cmd_iap);
 
-    /* 7b. 0.7.14: a Bluetooth call (HMI flag "1") holds disableBluetooth even when
-     * proven; once the flag reads "0" the worker replays it within about a second. */
-    FILE *call_flag = fopen(IAP_BT_CALL_FILE, "w");
-    assert(call_flag && fputs("1\n", call_flag) >= 0 && fclose(call_flag) == 0);
-    hook_control_ctx_t c_call = { .session = session, .command = cmd_dbt, .handled = 0, .result = 0 };
-    cp_iap_channel_on_control(&c_call);
-    assert(c_call.handled == 1 && c_call.result == 0);
-    usleep(1300000);
-    call_flag = fopen(IAP_BT_CALL_FILE, "w");
-    assert(call_flag && fputs("0\n", call_flag) >= 0 && fclose(call_flag) == 0);
-    usleep(1300000);
-
     /* 8. disableBluetooth NOW (proven active + daemon + tx_ok + rx_cnt) MUST be allowed! */
     hook_control_ctx_t c_dbt2 = { .session = session, .command = cmd_dbt, .handled = 0, .result = 0 };
     cp_iap_channel_on_control(&c_dbt2);
@@ -404,10 +392,9 @@ int main(void)
 
     /* 9. Clean teardown joins worker without leaks or double-close. */
     cp_iap_channel_teardown(session, NULL);
-    unlink(IAP_BT_CALL_FILE);
     close(dfd);
     close(daemon_lfd);
     CFRelease(session);
-    puts("iap_channel runtime: CFString key, PF fixed port, RECORD relay, scoped 130 teardown, reconnect gate reset, call hold PASS");
+    puts("iap_channel runtime: CFString key, PF fixed port, RECORD relay, scoped 130 teardown, reconnect gate reset PASS");
     return 0;
 }

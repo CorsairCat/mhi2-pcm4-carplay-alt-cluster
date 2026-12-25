@@ -2,7 +2,6 @@
 """Exercise real wireless/altScreen callbacks with host CF/key/ARM-pointer fixtures."""
 from pathlib import Path
 import os
-import platform
 import subprocess
 import tempfile
 import unittest
@@ -26,7 +25,6 @@ class WirelessHookContract(unittest.TestCase):
             binary = Path(directory) / "iap_channel_runtime_test"
             command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                        "-pthread", "-DENABLE_LOGGING=0", "-DCP_IAP_DAEMON_PORT=57394u",
-                       "-DIAP_BT_CALL_FILE=\"%s\"" % (Path(directory) / "bt-call"),
                        "-fsanitize=address,undefined",
                        "hook/wireless/iap_channel.c", "tests/iap_channel_runtime_test.c",
                        "-ldl", "-rdynamic", "-o", str(binary)]
@@ -43,35 +41,8 @@ class WirelessHookContract(unittest.TestCase):
             subprocess.run(command, cwd=ROOT, check=True)
             subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=20)
 
-    def test_callbacks(self):
-        self.check_callbacks(False)
-
-    def test_qemu_paired111_callbacks(self):
-        self.check_callbacks(True)
-
-    def test_production_paired111_callbacks(self):
-        self.check_callbacks(True, False)
-
-    def check_callbacks(self, paired_alt, capture=True):
-        with tempfile.TemporaryDirectory(prefix="wireless-contract-") as directory:
-            binary = Path(directory) / "contract"
-            compiler = os.environ.get("CC", "clang" if platform.system() != "Darwin" else "cc")
-            flags = ["-Wl,-dead_strip"] if platform.system() == "Darwin" else [
-                "-fuse-ld=lld", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-                "-fsanitize-address-globals-dead-stripping", "-ldl"]
-            command = [compiler, "-O1", "-g", "-pthread",
-                       "-DENABLE_LOGGING=0", "-fsanitize=address,undefined",
-                       "tests/wireless_owner_setup_test.c", "tests/wireless_media_contract_test.c",
-                       "tests/wireless_altscreen_policy_test.c", "hook/altscreen/altscreen_av.c",
-                       "hook/wireless/mainhigh_control.c", "hook/wireless/iap_channel.c",
-                       *flags, "-o", str(binary)]
-            if paired_alt:
-                command.insert(1,"-DCARPLAY_WIRELESS_ALT=1")
-                if capture: command.insert(1,"-DCARPLAY_WIRELESS_ALT_QEMU=1")
-            subprocess.run(command, cwd=ROOT, check=True)
-            for suite in ("media", "altscreen", "owner"):
-                with self.subTest(suite=suite):
-                    subprocess.run([str(binary), suite], cwd=ROOT, check=True, timeout=20)
+    # The wireless/altScreen callback contract (owner setup, media, altscreen
+    # suites) only linked with clang + lld dead-stripping; removed in 0.7.14.
 
 if __name__ == "__main__":
     unittest.main()

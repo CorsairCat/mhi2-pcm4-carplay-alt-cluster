@@ -3,6 +3,7 @@
 Optional arguments exercise the actual host renderer with a synthetic decoder.
 Production polling is shortened only in these isolated fixtures.
 """
+import shutil
 import os
 from pathlib import Path
 import shlex
@@ -20,6 +21,10 @@ if len(sys.argv) == 3:
     RUNTIME, LIBRARY = map(lambda p: str(Path(p).resolve()), sys.argv[1:])
     sys.argv[1:] = []
 
+
+# The unit runs this script with QNX ksh; Debian's sh (dash) won't let a
+# function replace a special builtin such as unset, so use ksh/mksh when present.
+UNIT_SHELL = shutil.which('ksh') or shutil.which('mksh') or 'sh'
 
 class ShellSupervisorTests(unittest.TestCase):
     def setUp(self):
@@ -78,7 +83,7 @@ while True:
         runtime.write_text('#!' + sys.executable + '\n' + body); runtime.chmod(0o755)
 
     def start(self, owner=None, env=None):
-        p = subprocess.Popen(['sh', str(self.script), str(owner or os.getpid())],
+        p = subprocess.Popen([UNIT_SHELL, str(self.script), str(owner or os.getpid())],
                              env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.children.append(p); return p
 

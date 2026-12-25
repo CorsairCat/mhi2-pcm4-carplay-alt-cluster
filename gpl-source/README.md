@@ -13,7 +13,7 @@ with our files laid on top. Only our changed and new files are kept here; all ot
 
 | Shipped binary | sha256 (first 16) | Folder here | Upstream files unchanged | Changed by us | New |
 | --- | --- | --- | --- | --- | --- |
-| `libcarplay_hook.so` (0.7.14; 0.7.13 was `0e4f6114b1dcfb08`, 0.7.5 to 0.7.12 `4a97e4907e132d43`) | `015b4a3915aaeb14` | `hook/` | 3384 | 42 | 9 |
+| `libcarplay_hook.so` (0.7.14; 0.7.13 was `0e4f6114b1dcfb08`, 0.7.5 to 0.7.12 `4a97e4907e132d43`) | `39de99babf3ca037` | `hook/` | 3384 | 42 | 9 |
 | `wireless-daemon` (0.7.10 onwards) | `59b967d210645a2c` | `daemon/` (= upstream `wireless/daemon`) | 85 | 17 | 5 |
 | `libsi_adapter.so` (0.7.14; 0.7.5 to 0.7.13 was `0dd0daf9a803c166`) | `702c9fd09a04e860` | `si-adapter/` (= upstream `wireless/si`) | 55 | 9 | 2 |
 
