@@ -122,6 +122,24 @@ grep -q "phones on the hotspot: 2, signal dBm: -45,-61" "$t/out" || { cat "$t/ou
 grep -q "20s after\|0s after a phone joined" "$t/out" || fail "no snapshot after join"
 grep -qiE "aa:bb|11:22:33" "$t/out" && fail "station MAC printed"
 
+# 7b. 0.7.15: a signal-only change inside the window is not logged again;
+# a change in the number of phones is logged at once.
+printf 'Number of STA = 1\nMAC Address: aa:bb:cc:dd:ee:ff\nRssi : -40 dBm\n' > "$t/sta"
+PCM4_UAPUTL="$t/uaputl" PCM4_WIFI_AP_POLL=1 PCM4_WIFI_AP_JOIN_DELAY=0 PCM4_WIFI_AP_START_WAIT=0 \
+    PCM4_WIFI_AP_SIGNAL_EVERY=100 PCM4_WIRELESS_ROOT_PREFIX="$t/r" PCM4_WIFI_AP_LINK="ln -sf" \
+    sh "$t/r/mnt/app/root/pcm4-wireless/pcm4ac-wifi-ap.sh" start > "$t/out" 2>&1 &
+pid=$!
+sleep 2
+printf 'Number of STA = 1\nMAC Address: aa:bb:cc:dd:ee:ff\nRssi : -55 dBm\n' > "$t/sta"
+sleep 2
+printf 'Number of STA = 2\nMAC Address: aa:bb:cc:dd:ee:ff\nRssi : -55 dBm\nMAC Address: 11:22:33:44:55:66\nRssi : -60 dBm\n' > "$t/sta"
+sleep 2
+kill "$pid" 2>/dev/null || :
+wait "$pid" 2>/dev/null || :
+grep -q "signal dBm: -55$" "$t/out" && { cat "$t/out"; fail "signal-only change logged inside the window"; }
+grep -q "phones on the hotspot: 1, signal dBm: -40" "$t/out" || { cat "$t/out"; fail "first station line"; }
+grep -q "phones on the hotspot: 2, signal dBm: -55,-60" "$t/out" || { cat "$t/out"; fail "count change not logged"; }
+
 # 8. Shell tools the unit lacks.
 for f in pcm4ac-wifi-ap.sh pcm4ac-start-ap.sh; do
     grep -v '^[[:space:]]*#' "$here/$f" | grep -nwE 'cmp|printf|tr|date|rmdir' && fail "$f uses a missing tool"

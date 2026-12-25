@@ -35,6 +35,9 @@ U=${PCM4_UAPUTL:-/mnt/app/armle/sbin/uaputl}
 poll=${PCM4_WIFI_AP_POLL:-5}
 join_delay=${PCM4_WIFI_AP_JOIN_DELAY:-20}
 start_wait=${PCM4_WIFI_AP_START_WAIT:-180}
+# 0.7.15: a signal-only change is logged at most once per signal_every
+# seconds; the phone count is logged at once (signal moves on every poll).
+signal_every=${PCM4_WIFI_AP_SIGNAL_EVERY:-60}
 max_snapshots=${PCM4_WIFI_AP_MAX_SNAPSHOTS:-30}
 overlay=$dir/start-ap.sh
 SECONDS=0
@@ -132,6 +135,7 @@ watch_hotspot() {
     was_up=1
     bss_started || was_up=0
     last=""
+    said_at=0
     while :; do
         up=1
         bss_started || up=0
@@ -144,10 +148,11 @@ watch_hotspot() {
             was_up=$up
         fi
         now=$(stations)
-        if [ "$now" != "$last" ]; then
-            old_n=${last%% *}
+        old_n=${last%% *}
+        if [ "${now%% *}" != "$old_n" ] || { [ "$now" != "$last" ] && [ $((SECONDS - said_at)) -ge "$signal_every" ]; }; then
             say "phones on the hotspot: ${now%% *}, signal dBm: ${now#* }"
             last=$now
+            said_at=$SECONDS
             if [ "${now%% *}" -gt 0 ] && { [ -z "$old_n" ] || [ "$old_n" = 0 ]; }; then
                 sleep "$join_delay"
                 snapshot "${join_delay}s after a phone joined"
