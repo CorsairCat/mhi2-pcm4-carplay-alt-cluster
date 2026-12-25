@@ -441,6 +441,7 @@ status_snapshot() {
     echo '== HMI status files'
     tmp_copy pcm4-hmi-health.txt 40
     tmp_copy pcm4ac-page-health 10
+    tmp_copy pcm4ac-hmi-input 5
     tmp_copy pcm4-db-health 20
     tmp_copy pcm4-flags-state 20
     tmp_copy pcm4-cluster-ready 10

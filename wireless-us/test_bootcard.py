@@ -151,6 +151,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     (unit / "tmp/carplay_hook.log").write_text("hook loaded\nroute guidance: destination Main Street\n")
     (unit / "tmp/pcm4-db-settings-a").write_text("profile=256\n")
     (unit / "tmp/pcm4ac-page-health").write_text("result=ready\n")
+    (unit / "tmp/pcm4ac-hmi-input").write_text("PCM4INPUT1\nkeys=3 leaves=2 last_key=27 last_key_ms=900 last_leave_ms=1200\nEND1\n")
     dmdt = unit / "mnt/app/eso/bin/apps/dmdt"
     dmdt.parent.mkdir(parents=True, exist_ok=True)
     dmdt.write_text('#!/bin/sh\necho "dmdt $1 IPL=$IPL_CONFIG_DIR"\n[ "$1" != gs ] || sleep 30\n')
@@ -251,6 +252,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "(query stopped after 5s)" in shown and "sloginfo unavailable" in shown or "system log" in shown, shown
     snap = (folder / "snap-060s.txt").read_text()
     assert "profile=256" in snap and "pcm4-db-settings-b: absent" in snap and "result=ready" in snap, snap
+    assert "keys=3 leaves=2 last_key=27" in snap, snap  # 0.7.15 HMI input counts
     assert "HMI add-on jar" in snap and "wireless CarPlay v0." in snap and "not captured" in snap, snap
     assert "logging done" in out, out
     text = "".join(p.read_text() for p in folder.iterdir())

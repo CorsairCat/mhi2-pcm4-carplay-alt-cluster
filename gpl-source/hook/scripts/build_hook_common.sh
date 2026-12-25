@@ -168,7 +168,7 @@ carplay_build_hook() {
         SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/nvmedia_aac.c wireless/pcm4_alt_bridge.c wireless/audio_queue.c wireless/audio_stream.c"
         # The former libdio_receiver_bridge.so (stock210 production profile):
         # one wrapper per wireless/receiver_bridge source, see dio_bridge_profile.h.
-        SRCS="$SRCS wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
+        SRCS="$SRCS wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c wireless/dio_bridge_telephony.c wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
         HOOK_CFLAGS="$HOOK_CFLAGS -I/src/build/wireless-codecs/opus-1.5.2/include"
         WIRELESS_LIB="/src/build/wireless-sdk/libwireless_pairing.a /src/build/wireless-codecs/opus-qnx/.libs/libopus.a -lbacktrace"
         [ "$HOOK_AUDIO" = "1" ] || SRCS="$SRCS audio/aac_bridge.c"

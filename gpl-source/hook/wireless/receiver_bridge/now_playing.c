@@ -324,6 +324,25 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
     return result;
 }
 
+/* 0.7.15: dio_telephony.c queues through the same native proxy. Copies the
+ * captured route into a zeroed proxy when the listener still resolves (and,
+ * with need_session, the CarPlay screen stream is up). Returns 1 when usable. */
+int now_playing_native_proxy(uint32_t proxy[12], int need_session) {
+    const struct dio_symbols *syms=dio_symbols();
+    int ok=0;
+    memset(proxy,0,12*sizeof(uint32_t));
+    if(!syms||!syms->np_track_payload)return 0;
+    pthread_mutex_lock(&lock);
+    if(ready && (session_open||!need_session) &&
+       resolve_listener(syms,registration)==registered_listener) {
+        memcpy(proxy,registration,sizeof(registration));
+        ok=1;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+extern void dio_telephony_session(int open) __attribute__((weak));
+
 /* 0.7.14: called by the IAPCH SETUP hook when the phone sets up its main
  * screen stream (open=1) and on full session teardown (open=0). Opening sends
  * every kept track and playback field once, through the normal path. */
@@ -346,4 +365,6 @@ void now_playing_session(int open) {
     pthread_mutex_unlock(&lock);
     np_note(note);
     if(flush)(void)now_playing_submit(empty_frame,sizeof(empty_frame));
+    /* 0.7.15: phone state and calls follow the same session (outside lock). */
+    if(dio_telephony_session && (flush || note[0]))dio_telephony_session(open);
 }

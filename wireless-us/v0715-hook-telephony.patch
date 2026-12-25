@@ -1,0 +1,764 @@
+--- a/hook/framework/hook_framework.c
++++ b/hook/framework/hook_framework.c
+@@ -1314,6 +1314,8 @@
+  * boundary lazily calls hook_framework_init() on its first invocation, so all hook-owned
+  * work starts on the first real iAP2 call. */
+ #if HOOK_WIRELESS
++extern int dio_telephony_submit(const uint8_t *frame,size_t length) __attribute__((weak));
++extern void dio_telephony_identify(void) __attribute__((weak));
+ HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t size) {
+     if(!cp_dio_owner_is_wireless()||!getenv("CP_SI_EPOCH")||!data||!size||size>8191||
+        (kind==CP_IAP2_BEGIN&&size>4096)||kind>CP_IAP2_FILE)return -1;
+@@ -1341,6 +1343,7 @@
+         }
+         handle_state_messages(IAP2_MSG_IDENTIFY_START);
+         semantic_location=0;
++        if(dio_telephony_identify)dio_telephony_identify();
+         /* Run the same module preparation as wired Encode on bounded owned
+          * storage. Identification on the daemon already advertised these
+          * capabilities; this initializes their parsers/subscriptions. */
+@@ -1364,6 +1367,9 @@
+         default:goto done;
+         }
+         if(frame.msgid==0xfffc)semantic_location=0;
++        /* 0.7.15: telephony also goes to stock dio, as in wired CarPlay. */
++        if((frame.msgid==0x4155||frame.msgid==0x4158)&&dio_telephony_submit)
++            (void)dio_telephony_submit(data,size);
+         if(frame.msgid==0xfffa) {
+             unsigned requested=0;size_t off=6;
+             while(off<size) {
+--- a/hook/wireless/dio_bridge_telephony.c
++++ b/hook/wireless/dio_bridge_telephony.c
+@@ -0,0 +1,3 @@
++/* Receiver bridge in libcarplay_hook.so: wireless telephony into stock dio (0.7.15). */
++#include "dio_bridge_profile.h"
++#include "../../wireless/receiver_bridge/dio_telephony.c"
+--- a/scripts/build_hook_common.sh
++++ b/scripts/build_hook_common.sh
+@@ -168,7 +168,7 @@
+         SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/nvmedia_aac.c wireless/pcm4_alt_bridge.c wireless/audio_queue.c wireless/audio_stream.c"
+         # The former libdio_receiver_bridge.so (stock210 production profile):
+         # one wrapper per wireless/receiver_bridge source, see dio_bridge_profile.h.
+-        SRCS="$SRCS wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
++        SRCS="$SRCS wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c wireless/dio_bridge_telephony.c wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
+         HOOK_CFLAGS="$HOOK_CFLAGS -I/src/build/wireless-codecs/opus-1.5.2/include"
+         WIRELESS_LIB="/src/build/wireless-sdk/libwireless_pairing.a /src/build/wireless-codecs/opus-qnx/.libs/libopus.a -lbacktrace"
+         [ "$HOOK_AUDIO" = "1" ] || SRCS="$SRCS audio/aac_bridge.c"
+--- a/scripts/run_tests.sh
++++ b/scripts/run_tests.sh
+@@ -81,6 +81,16 @@
+     "$OUT/np_replay/test_now_playing_replay.c" -o "$OUT/np_replay/t" -ldl -lpthread
+ "$OUT/np_replay/t" 2>/dev/null
+ 
++printf '%-32s ' wireless_tel_replay_test
++rm -rf "$OUT/tel_replay" && mkdir -p "$OUT/tel_replay"
++cp wireless/receiver_bridge/now_playing.c wireless/receiver_bridge/now_playing.h \
++    wireless/receiver_bridge/dio_telephony.c wireless/receiver_bridge/dio_telephony.h \
++    wireless/receiver_bridge/test_tel/dio_symbols.h wireless/receiver_bridge/test_tel/test_tel_replay.c \
++    "$OUT/tel_replay/"
++cc -std=c99 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -rdynamic \
++    "$OUT/tel_replay/test_tel_replay.c" -o "$OUT/tel_replay/t" -ldl -lpthread
++"$OUT/tel_replay/t"
++
+ printf '%-32s ' airplay_listener_test
+ cc -std=c99 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+     wireless/receiver_bridge/test_airplay_listener.c -o "$OUT/airplay_listener"
+--- a/wireless/receiver_bridge/dio_symbols.h
++++ b/wireless/receiver_bridge/dio_symbols.h
+@@ -88,6 +88,12 @@
+     uint32_t np_resolve_listener;
+     uint32_t np_track_payload;
+     uint32_t np_playback_payload;
++    /* 0.7.15: telephony getters/queues on the same proxy (dio_telephony.c);
++     * all 0 when not verified (telephony off, Now Playing unaffected). */
++    uint32_t tel_phone_payload;
++    uint32_t tel_phone;
++    uint32_t tel_call_payload;
++    uint32_t tel_call;
+ };
+ 
+ typedef uint32_t (*dio_sym_lookup_fn)(const char *name, void *ctx);
+@@ -1516,6 +1522,69 @@
+     return count == 1u;
+ }
+ 
++/* 0.7.15: CIAP2ClientEventProxy telephony slot getter and queue. Same words
++ * in all seven PCM4 dio_manager files once branch targets are masked; the
++ * slot offset (0x20 phone info, 0x24 call info) is exact. */
++#define DIO_TEL_GETTER(slot) { \
++    {0xe92d4010u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe5900000u | (slot), 0xffffffffu}, \
++    {0xe3500000u, 0xffffffffu}, {0x0a000004u, 0xffffffffu}, {0xe280001cu, 0xffffffffu}, \
++    {0xeb000000u, 0xff000000u}, {0xe5940000u | (slot), 0xffffffffu}, {0xe280001cu, 0xffffffffu}, \
++    {0xe8bd8010u, 0xffffffffu}, {0xeb000000u, 0xff000000u}, {0xe5840000u | (slot), 0xffffffffu}, \
++    {0xe280001cu, 0xffffffffu}, {0xe8bd8010u, 0xffffffffu} }
++#define DIO_TEL_QUEUE(slot) { \
++    {0xe5903000u | (slot), 0xffffffffu}, {0xe92d4010u, 0xffffffffu}, {0xe3530000u, 0xffffffffu}, \
++    {0x13a02000u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0x15802000u | (slot), 0xffffffffu}, \
++    {0x0a000007u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu}, \
++    {0xe1a00003u, 0xffffffffu}, {0xe3a01000u, 0xffffffffu}, {0xedc30b04u, 0xffffffffu}, \
++    {0xe5832008u, 0xffffffffu}, {0xe8bd4010u, 0xffffffffu}, {0xea000000u, 0xff000000u}, \
++    {0xeb000000u, 0xff000000u}, {0xe1a03000u, 0xffffffffu}, {0xeafffff4u, 0xffffffffu} }
++static const struct dio_arm_word DIO_SIG_TEL_PHONE_PAYLOAD[] = DIO_TEL_GETTER(0x20u);
++static const struct dio_arm_word DIO_SIG_TEL_CALL_PAYLOAD[] = DIO_TEL_GETTER(0x24u);
++static const struct dio_arm_word DIO_SIG_TEL_PHONE_QUEUE[] = DIO_TEL_QUEUE(0x20u);
++static const struct dio_arm_word DIO_SIG_TEL_CALL_QUEUE[] = DIO_TEL_QUEUE(0x24u);
++
++/* Branch target of the instruction at va, or 0. */
++static uint32_t dio_branch_at(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size, uint32_t va)
++{
++    uint32_t insn, target;
++    if (!dio_read_u32(rx_mem, rx_va, rx_size, va, &insn) || !dio_decode_branch(va, insn, &target)) return 0;
++    return target;
++}
++
++/* 0.7.15: the telephony functions sit at fixed distances below np_elapsed
++ * (phone payload -0x38, phone queue -0x80, call payload -0xb8, call queue
++ * -0x100). Each must match its signature; both getters' allocators must ask
++ * for the event size (0x50 phone, 0xa0 call: "mov r0,#size" at
++ * allocator+0x10); both queues must post through the same function as the
++ * Now Playing track queue. Any mismatch leaves the four fields 0. */
++static void dio_resolve_telephony(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
++                                  uint32_t np_elapsed, uint32_t np_track_queue,
++                                  struct dio_symbols *out)
++{
++    uint32_t pp = np_elapsed - 0x38u, pq = np_elapsed - 0x80u;
++    uint32_t cp = np_elapsed - 0xb8u, cq = np_elapsed - 0x100u;
++    uint32_t post, alloc, insn;
++    if (np_elapsed < rx_va + 0x100u) return;
++    if (!dio_match_at(rx_mem, rx_va, rx_size, pp, DIO_SIG_TEL_PHONE_PAYLOAD, DIO_ARRAY_LEN(DIO_SIG_TEL_PHONE_PAYLOAD)) ||
++        !dio_match_at(rx_mem, rx_va, rx_size, pq, DIO_SIG_TEL_PHONE_QUEUE, DIO_ARRAY_LEN(DIO_SIG_TEL_PHONE_QUEUE)) ||
++        !dio_match_at(rx_mem, rx_va, rx_size, cp, DIO_SIG_TEL_CALL_PAYLOAD, DIO_ARRAY_LEN(DIO_SIG_TEL_CALL_PAYLOAD)) ||
++        !dio_match_at(rx_mem, rx_va, rx_size, cq, DIO_SIG_TEL_CALL_QUEUE, DIO_ARRAY_LEN(DIO_SIG_TEL_CALL_QUEUE)))
++        return;
++    /* Allocators: the "bl" at getter+0x28 (slot empty) and its size. */
++    alloc = dio_branch_at(rx_mem, rx_va, rx_size, pp + 0x28u);
++    if (!alloc || !dio_read_u32(rx_mem, rx_va, rx_size, alloc + 0x10u, &insn) || insn != 0xe3a00050u) return;
++    alloc = dio_branch_at(rx_mem, rx_va, rx_size, cp + 0x28u);
++    if (!alloc || !dio_read_u32(rx_mem, rx_va, rx_size, alloc + 0x10u, &insn) || insn != 0xe3a000a0u) return;
++    /* Post function: the tail "b" at queue+0x38, same as the track queue's. */
++    post = dio_branch_at(rx_mem, rx_va, rx_size, np_track_queue + 0x38u);
++    if (!post || dio_branch_at(rx_mem, rx_va, rx_size, pq + 0x38u) != post ||
++        dio_branch_at(rx_mem, rx_va, rx_size, cq + 0x38u) != post) return;
++    out->tel_phone_payload = pp;
++    out->tel_phone = pq;
++    out->tel_call_payload = cp;
++    out->tel_call = cq;
++}
++
+ /* Group H rows: payload, queue, playback payload, playback queue, elapsed,
+  * the two layouts, listener drop/owner/resolve/exact, and the three targets,
+  * in that order. Every entry must match exactly at its address. */
+@@ -1962,6 +2031,7 @@
+         out->np_playback = row[3].at;
+         out->np_elapsed = row[4].at;
+         out->np_resolve_listener = row[11].at;
++        dio_resolve_telephony(rx_mem, rx_va, rx_size, out->np_elapsed, out->np_track, out);
+     } else {
+         out->fail_stage = 11;
+         if (!dio_scan_unique(rx_mem, rx_va, rx_size, DIO_SIG_NP_TRACK, DIO_ARRAY_LEN(DIO_SIG_NP_TRACK), &out->np_track))
+--- a/wireless/receiver_bridge/dio_telephony.c
++++ b/wireless/receiver_bridge/dio_telephony.c
+@@ -0,0 +1,198 @@
++/* 0.7.15: the wireless iPhone's signal and calls into stock dio_manager,
++ * the way wired CarPlay delivers them.
++ *
++ * Wired: dio reads the PPS telephony object, fills a CIAP2ClientEventProxy
++ * payload and queues it to CDIOManager's client-event listener; the manager
++ * forwards it to DSICarplay (updateTelephonyState / updateCallState), which
++ * drives the status bar phone signal and the HMI's CarPlay call state.
++ * Wireless: the iPhone sends the same data as iAP2 0x4158 / 0x4155, which
++ * reached only tel_hook. Here the merged state is queued through the same
++ * native proxy as Now Playing (now_playing_native_proxy), with the four
++ * getter/queue functions found by dio_symbols.h (tel_*; 0 = off).
++ *
++ * Only wireless_iap2_receive calls dio_telephony_submit, so wired sessions
++ * (which have the PPS path) are untouched. Nothing is sent before the CarPlay
++ * screen stream; at session close each live call is sent once as ended.
++ * Logs carry counts, enums and lengths only: never number, name or carrier. */
++#include "dio_telephony.h"
++#include "dio_symbols.h"
++#include <dlfcn.h>
++#include <pthread.h>
++#include <stdio.h>
++
++int now_playing_native_proxy(uint32_t proxy[12], int need_session);
++extern void cp_np_log_line(const char *line) __attribute__((weak));
++
++typedef void (*tel_set_fn)(void *, const char *, int, unsigned, int);
++
++static pthread_mutex_t tel_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct tel_phone phone, phone_sent;
++static int phone_sent_valid;
++static struct tel_call calls[TEL_CALLS_MAX];
++static unsigned call_count;
++static unsigned phone_n, phone_ok, call_n, call_ok, off_logged;
++
++static void tel_note(const char *line) {
++    fprintf(stderr, "[dio-si] %s\n", line);
++    if (cp_np_log_line) cp_np_log_line(line);
++}
++
++/* Once per reason: telephony stays off and nothing else changes. */
++static int tel_off(unsigned bit, const char *reason) {
++    if (!(off_logged & bit)) {
++        char line[96];
++        off_logged |= bit;
++        snprintf(line, sizeof(line), "tel off reason=%s", reason);
++        tel_note(line);
++    }
++    return 0;
++}
++
++static tel_set_fn tel_setter(void) {
++    return (tel_set_fn)dlsym(RTLD_DEFAULT,
++        "_ZN4util14UnicodeString89setStringEPKcNS_20UnicodeString_common8EncodingEjb");
++}
++
++static int tel_ready(const struct dio_symbols **out, tel_set_fn *set, uint32_t proxy[12], int need_session) {
++    const struct dio_symbols *syms = dio_symbols();
++    if (!syms || !syms->tel_phone_payload || !syms->tel_phone ||
++        !syms->tel_call_payload || !syms->tel_call) return tel_off(1u, "symbols");
++    *set = tel_setter();
++    if (!*set) return tel_off(2u, "dlsym");
++    if (!now_playing_native_proxy(proxy, need_session)) return 0;
++    *out = syms;
++    return 1;
++}
++
++/* Caller holds tel_lock. */
++static int send_phone(const struct dio_symbols *syms, tel_set_fn set, uint32_t *proxy) {
++    unsigned char *p = ((void *(*)(void *))(uintptr_t)syms->tel_phone_payload)(proxy);
++    if (!p) return tel_off(4u, "phone-slot");
++    uint32_t signal = phone.signal > 5 ? 5 : phone.signal;
++    uint32_t registration = phone.registration > 6 ? 0 : phone.registration;
++    memcpy(p + 0, &signal, 4);
++    memcpy(p + 4, &registration, 4);
++    p[8] = phone.airplane ? 1 : 0;
++    if (phone.carrier[0]) set(p + 0x0c, phone.carrier, 3, 0, 0);
++    ((void (*)(void *))(uintptr_t)syms->tel_phone)(proxy);
++    phone_sent = phone;
++    phone_sent_valid = 1;
++    unsigned n = ++phone_ok;
++    if (n <= 3 || n % 30 == 0) {
++        char line[128];
++        snprintf(line, sizeof(line), "tel phone sent n=%u signal=%u reg=%u airplane=%u carrier_len=%u",
++                 n, (unsigned)signal, (unsigned)registration, phone.airplane ? 1u : 0u,
++                 (unsigned)strlen(phone.carrier));
++        tel_note(line);
++    }
++    return 1;
++}
++
++static int send_call(const struct dio_symbols *syms, tel_set_fn set, uint32_t *proxy,
++                     const struct tel_call *c, uint32_t state) {
++    unsigned char *p = ((void *(*)(void *))(uintptr_t)syms->tel_call_payload)(proxy);
++    if (!p) return tel_off(8u, "call-slot");
++    uint32_t direction = c->direction > 2 ? 0 : c->direction;
++    if (state > 3) state = 0;
++    if (c->number[0]) set(p + 0x00, c->number, 3, 0, 0);
++    if (c->name[0]) set(p + 0x28, c->name, 3, 0, 0);
++    memcpy(p + 0x50, &state, 4);
++    memcpy(p + 0x54, &direction, 4);
++    if (c->uuid[0]) set(p + 0x58, c->uuid, 3, 0, 0);
++    ((void (*)(void *))(uintptr_t)syms->tel_call)(proxy);
++    unsigned n = ++call_ok;
++    if (n <= 10 || n % 30 == 0) {
++        char line[160];
++        snprintf(line, sizeof(line),
++                 "tel call sent n=%u state=%u dir=%u id_len=%u num_len=%u name_len=%u live=%u",
++                 n, (unsigned)state, (unsigned)direction, (unsigned)strlen(c->uuid),
++                 (unsigned)strlen(c->number), (unsigned)strlen(c->name), call_count);
++        tel_note(line);
++    }
++    return 1;
++}
++
++static int phone_known(void) { return phone.has_signal || phone.has_registration; }
++
++/* From wireless_iap2_receive (CONTROL), for 0x4155 and 0x4158 only.
++ * Returns 1 when sent, 0 when kept (or off), -1 on a bad frame. */
++int dio_telephony_submit(const uint8_t *frame, size_t length) {
++    const struct dio_symbols *syms = NULL;
++    tel_set_fn set = NULL;
++    uint32_t proxy[12] __attribute__((aligned(8)));
++    int result = 0;
++    if (length < 6) return -1;
++    unsigned msgid = np_be16(frame + 4);
++    pthread_mutex_lock(&tel_lock);
++    if (msgid == 0x4158) {
++        ++phone_n;
++        int changed = tel_decode_phone(frame, length, &phone);
++        if (changed < 0) { result = -1; tel_off(16u, "decode-phone"); }
++        else if (phone_known() &&
++                 (!phone_sent_valid || memcmp(&phone, &phone_sent, sizeof(phone))) &&
++                 tel_ready(&syms, &set, proxy, 1))
++            result = send_phone(syms, set, proxy);
++    } else if (msgid == 0x4155) {
++        struct tel_call u;
++        ++call_n;
++        if (tel_decode_call(frame, length, &u)) { result = -1; tel_off(32u, "decode-call"); }
++        else {
++            int i = tel_merge_call(calls, &call_count, &u);
++            if (i < 0) {
++                /* The first update after subscribing carries no UUID and no
++                 * number: nothing to key it on. */
++                if (call_n <= 3) {
++                    char line[96];
++                    snprintf(line, sizeof(line), "tel call kept n=%u (no id, mask=%x, live=%u)",
++                             call_n, u.mask, call_count);
++                    tel_note(line);
++                }
++            } else {
++                struct tel_call c = calls[i];
++                if (tel_ready(&syms, &set, proxy, 1)) result = send_call(syms, set, proxy, &c, c.state);
++                if (c.state == 0) tel_drop_call(calls, &call_count, (unsigned)i);
++            }
++        }
++    }
++    pthread_mutex_unlock(&tel_lock);
++    return result;
++}
++
++/* now_playing_session(): open=1 at the CarPlay screen stream SETUP (send the
++ * phone state and live calls), open=0 at session teardown (each live call is
++ * sent once as ended, so the HMI never keeps a stale CarPlay call). */
++void dio_telephony_session(int open) {
++    const struct dio_symbols *syms = NULL;
++    tel_set_fn set = NULL;
++    uint32_t proxy[12] __attribute__((aligned(8)));
++    char line[96];
++    unsigned sent = 0, live;
++    pthread_mutex_lock(&tel_lock);
++    live = call_count;
++    if (open) {
++        int phone_now = 0;
++        if (tel_ready(&syms, &set, proxy, 1)) {
++            if (phone_known()) phone_now = send_phone(syms, set, proxy);
++            for (unsigned i = 0; i < call_count; ++i)
++                if (tel_ready(&syms, &set, proxy, 1)) sent += (unsigned)send_call(syms, set, proxy, &calls[i], calls[i].state);
++        }
++        snprintf(line, sizeof(line), "tel session open sent phone=%d calls=%u live=%u", phone_now, sent, live);
++    } else {
++        for (unsigned i = 0; i < call_count; ++i)
++            if (tel_ready(&syms, &set, proxy, 0)) sent += (unsigned)send_call(syms, set, proxy, &calls[i], 0);
++        call_count = 0;
++        phone_sent_valid = 0;
++        snprintf(line, sizeof(line), "tel session close ended=%u live=%u", sent, live);
++    }
++    pthread_mutex_unlock(&tel_lock);
++    if (open || live) tel_note(line);
++}
++
++/* A new iAP2 identification (new phone or new connection): forget the old
++ * phone state. Live calls are kept; the session close already ended them. */
++void dio_telephony_identify(void) {
++    pthread_mutex_lock(&tel_lock);
++    memset(&phone, 0, sizeof(phone));
++    phone_sent_valid = 0;
++    pthread_mutex_unlock(&tel_lock);
++}
+--- a/wireless/receiver_bridge/dio_telephony.h
++++ b/wireless/receiver_bridge/dio_telephony.h
+@@ -0,0 +1,151 @@
++/* 0.7.15: bounded decode of the iPhone's telephony updates (iAP2 0x4158
++ * CommunicationsUpdate, 0x4155 CallStateUpdate) for dio_telephony.c. Pure
++ * functions only, so the host tests can include them. */
++#ifndef MHI2Q_DIO_TELEPHONY_H
++#define MHI2Q_DIO_TELEPHONY_H
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++#include "now_playing.h"
++
++#define TEL_TEXT_MAX 127u
++#define TEL_CALLS_MAX 7u
++
++/* Merged phone state; the iPhone sends one full update, then one-parameter
++ * updates, and the native payload has no "present" flags. */
++struct tel_phone {
++    unsigned has_signal, has_registration, has_airplane, has_carrier;
++    uint32_t signal, registration;
++    unsigned airplane;
++    char carrier[TEL_TEXT_MAX + 1];
++};
++
++/* One 0x4155 update: which fields it carried and their values. */
++enum { TEL_NUMBER = 1u, TEL_NAME = 2u, TEL_STATUS = 4u, TEL_DIRECTION = 8u, TEL_UUID = 16u };
++struct tel_call {
++    unsigned mask;
++    uint32_t state;      /* native: 0 disconnected, 1 active, 2 held, 3 connecting */
++    uint32_t direction;  /* iAP2 = native: 0 unknown, 1 incoming, 2 outgoing */
++    char number[TEL_TEXT_MAX + 1], name[TEL_TEXT_MAX + 1], uuid[TEL_TEXT_MAX + 1];
++};
++
++/* iAP2 CallStateUpdate status -> native call state (same as tel_hook):
++ * 4 active -> 1, 5 held -> 2, 1 sending / 2 ringing / 3 connecting -> 3,
++ * 0 disconnected / 6 disconnecting / other -> 0. */
++static inline uint32_t tel_map_status(unsigned s) {
++    switch (s) {
++    case 4: return 1;
++    case 5: return 2;
++    case 1: case 2: case 3: return 3;
++    default: return 0;
++    }
++}
++
++static inline int tel_text(char *out, const uint8_t *p, size_t n) {
++    if (n && p[n - 1] == 0) --n;
++    if (n > TEL_TEXT_MAX) {                       /* long text is cut, not refused */
++        n = TEL_TEXT_MAX;
++        while (n && (p[n] & 0xc0) == 0x80) --n;   /* cut before a whole character */
++    }
++    return np_text(out, p, n);
++}
++
++/* Walk the parameters of a validated-length frame. Returns 0 on success. */
++static inline int tel_header(const uint8_t *f, size_t len, unsigned msgid) {
++    return !f || len < 6 || len > NP_FRAME_MAX || f[0] != 0x40 || f[1] != 0x40 ||
++           np_be16(f + 2) != len || np_be16(f + 4) != msgid ? -1 : 0;
++}
++
++/* 0x4158: 0 signal (u8 0..5), 1 registration (u8 0..6), 2 airplane (bool),
++ * 4 carrier (utf8). Other parameters are skipped. Merges into *phone and
++ * returns 1 when a field changed, 0 when nothing changed, -1 on a bad frame
++ * (then *phone is unchanged). */
++static inline int tel_decode_phone(const uint8_t *f, size_t len, struct tel_phone *phone) {
++    struct tel_phone next = *phone;
++    if (tel_header(f, len, 0x4158)) return -1;
++    for (size_t pos = 6; pos < len;) {
++        if (len - pos < 4) return -1;
++        size_t plen = np_be16(f + pos);
++        unsigned id = np_be16(f + pos + 2);
++        if (plen < 4 || plen > len - pos) return -1;
++        const uint8_t *v = f + pos + 4;
++        size_t vlen = plen - 4;
++        switch (id) {
++        case 0: if (vlen != 1) return -1; next.signal = v[0] > 5 ? 5 : v[0]; next.has_signal = 1; break;
++        case 1: if (vlen != 1) return -1; next.registration = v[0] > 6 ? 0 : v[0]; next.has_registration = 1; break;
++        case 2: if (vlen != 1) return -1; next.airplane = v[0] ? 1 : 0; next.has_airplane = 1; break;
++        case 4: if (tel_text(next.carrier, v, vlen)) return -1; next.has_carrier = 1; break;
++        default: break;
++        }
++        pos += plen;
++    }
++    int changed = memcmp(&next, phone, sizeof(next)) != 0;
++    *phone = next;
++    return changed;
++}
++
++/* 0x4155: 0 remote ID, 1 display name, 2 status, 3 direction, 4 call UUID.
++ * Returns 0 and fills *call, or -1 on a bad frame. */
++static inline int tel_decode_call(const uint8_t *f, size_t len, struct tel_call *call) {
++    struct tel_call next;
++    memset(&next, 0, sizeof(next));
++    if (tel_header(f, len, 0x4155)) return -1;
++    for (size_t pos = 6; pos < len;) {
++        if (len - pos < 4) return -1;
++        size_t plen = np_be16(f + pos);
++        unsigned id = np_be16(f + pos + 2);
++        if (plen < 4 || plen > len - pos) return -1;
++        const uint8_t *v = f + pos + 4;
++        size_t vlen = plen - 4;
++        switch (id) {
++        case 0: if (tel_text(next.number, v, vlen)) return -1; next.mask |= TEL_NUMBER; break;
++        case 1: if (tel_text(next.name, v, vlen)) return -1; next.mask |= TEL_NAME; break;
++        case 2: if (vlen != 1) return -1; next.state = tel_map_status(v[0]); next.mask |= TEL_STATUS; break;
++        case 3: if (vlen != 1) return -1; next.direction = v[0] > 2 ? 0 : v[0]; next.mask |= TEL_DIRECTION; break;
++        case 4: if (tel_text(next.uuid, v, vlen)) return -1; next.mask |= TEL_UUID; break;
++        default: break;
++        }
++        pos += plen;
++    }
++    *call = next;
++    return 0;
++}
++
++/* Key of a call: its UUID, or its number when it has no UUID. */
++static inline const char *tel_key(const struct tel_call *c) {
++    return (c->mask & TEL_UUID) && c->uuid[0] ? c->uuid :
++           (c->mask & TEL_NUMBER) && c->number[0] ? c->number : NULL;
++}
++
++/* Merge an update into the table. Returns the slot index, or -1 when the
++ * update has no key or the table is full. A state-0 call stays in its slot
++ * (the caller sends it, then frees the slot). */
++static inline int tel_merge_call(struct tel_call *table, unsigned *count, const struct tel_call *u) {
++    const char *key = tel_key(u);
++    unsigned i;
++    if (!key) return -1;
++    for (i = 0; i < *count; ++i) {
++        const char *k = tel_key(&table[i]);
++        if (k && strcmp(k, key) == 0) break;
++    }
++    if (i == *count) {
++        if (*count >= TEL_CALLS_MAX) return -1;
++        memset(&table[i], 0, sizeof(table[i]));
++        ++*count;
++    }
++    struct tel_call *c = &table[i];
++    if (u->mask & TEL_NUMBER) memcpy(c->number, u->number, sizeof(c->number));
++    if (u->mask & TEL_NAME) memcpy(c->name, u->name, sizeof(c->name));
++    if (u->mask & TEL_UUID) memcpy(c->uuid, u->uuid, sizeof(c->uuid));
++    if (u->mask & TEL_STATUS) c->state = u->state;
++    if (u->mask & TEL_DIRECTION) c->direction = u->direction;
++    c->mask |= u->mask;
++    return (int)i;
++}
++
++static inline void tel_drop_call(struct tel_call *table, unsigned *count, unsigned i) {
++    if (i >= *count) return;
++    memmove(&table[i], &table[i + 1], (*count - i - 1) * sizeof(table[0]));
++    --*count;
++}
++#endif
+--- a/wireless/receiver_bridge/now_playing.c
++++ b/wireless/receiver_bridge/now_playing.c
+@@ -324,6 +324,25 @@
+     return result;
+ }
+ 
++/* 0.7.15: dio_telephony.c queues through the same native proxy. Copies the
++ * captured route into a zeroed proxy when the listener still resolves (and,
++ * with need_session, the CarPlay screen stream is up). Returns 1 when usable. */
++int now_playing_native_proxy(uint32_t proxy[12], int need_session) {
++    const struct dio_symbols *syms=dio_symbols();
++    int ok=0;
++    memset(proxy,0,12*sizeof(uint32_t));
++    if(!syms||!syms->np_track_payload)return 0;
++    pthread_mutex_lock(&lock);
++    if(ready && (session_open||!need_session) &&
++       resolve_listener(syms,registration)==registered_listener) {
++        memcpy(proxy,registration,sizeof(registration));
++        ok=1;
++    }
++    pthread_mutex_unlock(&lock);
++    return ok;
++}
++extern void dio_telephony_session(int open) __attribute__((weak));
++
+ /* 0.7.14: called by the IAPCH SETUP hook when the phone sets up its main
+  * screen stream (open=1) and on full session teardown (open=0). Opening sends
+  * every kept track and playback field once, through the normal path. */
+@@ -346,4 +365,6 @@
+     pthread_mutex_unlock(&lock);
+     np_note(note);
+     if(flush)(void)now_playing_submit(empty_frame,sizeof(empty_frame));
++    /* 0.7.15: phone state and calls follow the same session (outside lock). */
++    if(dio_telephony_session && (flush || note[0]))dio_telephony_session(open);
+ }
+--- a/wireless/receiver_bridge/test_dio_symbols.c
++++ b/wireless/receiver_bridge/test_dio_symbols.c
+@@ -209,6 +209,40 @@
+             assert(!s.cn_family);
+         }
+ 
++        /* 0.7.15: telephony getters/queues (np_elapsed - 0x38/0x80/0xb8/0x100). */
++        {
++            static const struct { const char *label; uint32_t elapsed; } tel[] = {
++                {"MU1476", 0x125e88u}, {"MU1502", 0x125e88u}, {"MU1394", 0x128b04u},
++                {"MU1101", 0x12401cu}, {"MU0815", 0x127a40u}, {"MU0816", 0x128cacu},
++                {"MU0818", 0x12a3bcu},
++            };
++            size_t t;
++            for (t = 0; eq && t < sizeof(tel) / sizeof(tel[0]); ++t) {
++                if (strncmp(label, tel[t].label, (size_t)(eq - label)) != 0 ||
++                    strlen(tel[t].label) != (size_t)(eq - label)) continue;
++                assert(s.np_elapsed == tel[t].elapsed);
++                assert(s.tel_phone_payload == tel[t].elapsed - 0x38u);
++                assert(s.tel_phone == tel[t].elapsed - 0x80u);
++                assert(s.tel_call_payload == tel[t].elapsed - 0xb8u);
++                assert(s.tel_call == tel[t].elapsed - 0x100u);
++                printf("PASS %-10s tel=0x%06x/%06x/%06x/%06x\n", tel[t].label,
++                       s.tel_phone_payload, s.tel_phone, s.tel_call_payload, s.tel_call);
++                /* A changed getter word leaves telephony off and the rest valid. */
++                {
++                    struct dio_symbols bad;
++                    uint8_t *word = img.buf + img.rx_off + (s.tel_call_payload - img.rx_va) + 8u;
++                    uint8_t keep = word[0];
++                    word[0] ^= 0x04u;
++                    assert(dio_symbols_resolve_from(img.buf + img.rx_off, img.rx_va, img.rx_sz,
++                                                    img.buf + img.rw_off, img.rw_va, img.rw_sz,
++                                                    elf_dynsym_lookup, &img, &bad));
++                    assert(bad.valid && bad.np_track == s.np_track);
++                    assert(!bad.tel_phone_payload && !bad.tel_phone && !bad.tel_call_payload && !bad.tel_call);
++                    word[0] = keep;
++                }
++            }
++        }
++
+         /* Negative tests on first image */
+         if (idx == 1) {
+             struct dio_symbols bad;
+--- a/wireless/receiver_bridge/test_tel/dio_symbols.h
++++ b/wireless/receiver_bridge/test_tel/dio_symbols.h
+@@ -0,0 +1,11 @@
++/* Host stand-in for the per-firmware symbol table (test only). */
++#ifndef NP_TEST_DIO_SYMBOLS_H
++#define NP_TEST_DIO_SYMBOLS_H
++#include <stdint.h>
++struct dio_symbols {
++    uintptr_t np_track, np_playback, np_elapsed, np_resolve_listener,
++              np_track_payload, np_playback_payload,
++              tel_phone_payload, tel_phone, tel_call_payload, tel_call;
++};
++const struct dio_symbols *dio_symbols(void);
++#endif
+--- a/wireless/receiver_bridge/test_tel/test_tel_replay.c
++++ b/wireless/receiver_bridge/test_tel/test_tel_replay.c
+@@ -0,0 +1,156 @@
++/* 0.7.15: dio_telephony.c with stand-in native getters/queues: merge of
++ * partial 0x4158 updates, nothing before the session, session open/close,
++ * call life, keyless updates, clamping, byte offsets, no text in logs. */
++#define _GNU_SOURCE
++#include "now_playing.c"
++#include "dio_telephony.c"
++#include <assert.h>
++#include <unistd.h>
++#include <fcntl.h>
++
++static unsigned char manager[64], track_slot[256], playback_slot[64];
++static unsigned char phone_slot[0x34], call_slot[0x80];
++static unsigned phones, calls_sent;
++static unsigned char last_phone[0x34], last_call[0x80];
++static int route_ok = 1;
++static void *resolve(uint32_t a, uint32_t b) { (void)a; (void)b; return route_ok ? manager + 8 : NULL; }
++static void *track_payload(void *p) { (void)p; memset(track_slot, 0, sizeof track_slot); return track_slot; }
++static void *playback_payload(void *p) { (void)p; memset(playback_slot, 0, sizeof playback_slot); return playback_slot; }
++static void track(void *p) { (void)p; }
++static void playback(void *p) { (void)p; }
++static void elapsed(void *p, unsigned ms) { (void)p; (void)ms; }
++static void *phone_payload(void *p) { (void)p; memset(phone_slot, 0, sizeof phone_slot); return phone_slot; }
++static void *call_payload(void *p) { (void)p; memset(call_slot, 0, sizeof call_slot); return call_slot; }
++static void phone_queue(void *p) { (void)p; ++phones; memcpy(last_phone, phone_slot, sizeof last_phone); }
++static void call_queue(void *p) { (void)p; ++calls_sent; memcpy(last_call, call_slot, sizeof last_call); }
++void set_string(void *slot, const char *text, int enc, unsigned n, int b)
++    __asm__("_ZN4util14UnicodeString89setStringEPKcNS_20UnicodeString_common8EncodingEjb");
++void set_string(void *slot, const char *text, int enc, unsigned n, int b) {
++    (void)enc; (void)n; (void)b; strncpy(slot, text, 39);
++}
++static struct dio_symbols syms;
++const struct dio_symbols *dio_symbols(void) { return &syms; }
++
++static size_t param(uint8_t *f, size_t n, unsigned id, const void *v, size_t len) {
++    f[n] = (uint8_t)((len + 4) >> 8); f[n + 1] = (uint8_t)(len + 4); f[n + 2] = 0; f[n + 3] = (uint8_t)id;
++    memcpy(f + n + 4, v, len);
++    return n + 4 + len;
++}
++static size_t finish(uint8_t *f, size_t n, unsigned msgid) {
++    f[0] = f[1] = 0x40; f[2] = (uint8_t)(n >> 8); f[3] = (uint8_t)n; f[4] = (uint8_t)(msgid >> 8); f[5] = (uint8_t)msgid;
++    return n;
++}
++static size_t comm(uint8_t *f, int signal, int reg, int airplane, const char *carrier) {
++    size_t n = 6; uint8_t b;
++    if (signal >= 0) { b = (uint8_t)signal; n = param(f, n, 0, &b, 1); }
++    if (reg >= 0) { b = (uint8_t)reg; n = param(f, n, 1, &b, 1); }
++    if (airplane >= 0) { b = (uint8_t)airplane; n = param(f, n, 2, &b, 1); }
++    if (carrier) n = param(f, n, 4, carrier, strlen(carrier) + 1);
++    b = 1; n = param(f, n, 5, &b, 1);
++    return finish(f, n, 0x4158);
++}
++static size_t callu(uint8_t *f, const char *number, const char *name, int status, int dir, const char *uuid) {
++    size_t n = 6; uint8_t b;
++    if (number) n = param(f, n, 0, number, strlen(number) + 1);
++    if (name) n = param(f, n, 1, name, strlen(name) + 1);
++    if (status >= 0) { b = (uint8_t)status; n = param(f, n, 2, &b, 1); }
++    if (dir >= 0) { b = (uint8_t)dir; n = param(f, n, 3, &b, 1); }
++    if (uuid) n = param(f, n, 4, uuid, strlen(uuid) + 1);
++    return finish(f, n, 0x4155);
++}
++static uint32_t u32(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
++
++int main(void) {
++    uint8_t f[512];
++    char logbuf[16384];
++    int pipefd[2], saved;
++    syms.np_resolve_listener = (uintptr_t)resolve;
++    syms.np_track_payload = (uintptr_t)track_payload; syms.np_track = (uintptr_t)track;
++    syms.np_playback_payload = (uintptr_t)playback_payload; syms.np_playback = (uintptr_t)playback;
++    syms.np_elapsed = (uintptr_t)elapsed;
++    syms.tel_phone_payload = (uintptr_t)phone_payload; syms.tel_phone = (uintptr_t)phone_queue;
++    syms.tel_call_payload = (uintptr_t)call_payload; syms.tel_call = (uintptr_t)call_queue;
++    memset(manager + 16, 0x11, 8);
++    assert(pipe(pipefd) == 0);
++    fcntl(pipefd[0], F_SETFL, O_NONBLOCK);
++    saved = dup(2); dup2(pipefd[1], 2);
++
++    /* 2. Before capture and session: nothing is sent. */
++    assert(dio_telephony_submit(f, comm(f, 3, 2, 0, "CarrierX")) == 0);
++    assert(dio_telephony_submit(f, callu(f, "5550100", "Alice Test", 4, 2, "UUID-1")) == 0);
++    assert(phones == 0 && calls_sent == 0);
++    assert(now_playing_capture(manager));
++    assert(dio_telephony_submit(f, comm(f, 3, -1, -1, NULL)) == 0);   /* no session yet */
++    assert(phones == 0);
++    /* Session open sends the phone state and the live call. */
++    now_playing_session(1);
++    assert(phones == 1 && calls_sent == 1);
++    /* 8. Offsets. */
++    assert(u32(last_phone + 0) == 3 && u32(last_phone + 4) == 2 && last_phone[8] == 0);
++    assert(strcmp((char *)last_phone + 0x0c, "CarrierX") == 0);
++    assert(strcmp((char *)last_call + 0x00, "5550100") == 0 && strcmp((char *)last_call + 0x28, "Alice Test") == 0);
++    assert(u32(last_call + 0x50) == 1 && u32(last_call + 0x54) == 2);
++    assert(strcmp((char *)last_call + 0x58, "UUID-1") == 0);
++
++    /* 1. Signal-only update still carries registration, airplane, carrier. */
++    assert(dio_telephony_submit(f, comm(f, 1, -1, -1, NULL)) == 1);
++    assert(phones == 2 && u32(last_phone) == 1 && u32(last_phone + 4) == 2);
++    assert(strcmp((char *)last_phone + 0x0c, "CarrierX") == 0);
++    /* Unchanged update: not sent again. */
++    assert(dio_telephony_submit(f, comm(f, 1, -1, -1, NULL)) == 0 && phones == 2);
++    /* 6. Clamping. */
++    assert(dio_telephony_submit(f, comm(f, 9, 9, 1, NULL)) == 1);
++    assert(u32(last_phone) == 5 && u32(last_phone + 4) == 0 && last_phone[8] == 1);
++
++    /* 3. Call life: ringing incoming -> 3/1, active -> 1, held -> 2, ended -> 0 and removed. */
++    assert(dio_telephony_submit(f, callu(f, "5550199", "Bob Test", 2, 1, "UUID-2")) == 1);
++    assert(u32(last_call + 0x50) == 3 && u32(last_call + 0x54) == 1 && call_count == 2);
++    assert(dio_telephony_submit(f, callu(f, NULL, NULL, 4, -1, "UUID-2")) == 1);
++    assert(u32(last_call + 0x50) == 1 && strcmp((char *)last_call, "5550199") == 0);  /* merged */
++    assert(dio_telephony_submit(f, callu(f, NULL, NULL, 5, -1, "UUID-2")) == 1);
++    assert(u32(last_call + 0x50) == 2);
++    assert(dio_telephony_submit(f, callu(f, NULL, NULL, 0, -1, "UUID-2")) == 1);
++    assert(u32(last_call + 0x50) == 0 && call_count == 1);
++    /* 5. Status-only update without UUID and number: nothing sent. */
++    unsigned before = calls_sent;
++    assert(dio_telephony_submit(f, callu(f, NULL, NULL, 4, -1, NULL)) == 0 && calls_sent == before);
++    /* Malformed TLV chain rejected, state unchanged. */
++    size_t bad = comm(f, 2, -1, -1, NULL); f[7] = 0xff;
++    assert(dio_telephony_submit(f, bad) == -1 && u32(last_phone) == 5);
++
++    /* 4. Session close ends the live call once and empties the table. */
++    before = calls_sent;
++    now_playing_session(0);
++    assert(calls_sent == before + 1 && u32(last_call + 0x50) == 0 && call_count == 0);
++    assert(strcmp((char *)last_call + 0x58, "UUID-1") == 0);
++    /* After close nothing is sent; a new identify forgets the phone. */
++    assert(dio_telephony_submit(f, comm(f, 4, -1, -1, NULL)) == 0);
++    dio_telephony_identify();
++    assert(!phone_known());
++
++    /* 7. Route no longer resolves: nothing is sent. */
++    now_playing_session(1);
++    route_ok = 0;
++    before = phones;
++    assert(dio_telephony_submit(f, comm(f, 2, 1, 0, NULL)) == 0 && phones == before);
++    route_ok = 1;
++
++    /* Symbols off: nothing is sent, Now Playing path untouched. */
++    syms.tel_call = 0;
++    assert(dio_telephony_submit(f, comm(f, 1, 1, 0, NULL)) == 0);
++    syms.tel_call = (uintptr_t)call_queue;
++
++    /* Long carrier is cut, not refused. */
++    char longname[300]; memset(longname, 'a', sizeof longname - 1); longname[299] = 0;
++    assert(dio_telephony_submit(f, comm(f, 2, 1, 0, longname)) == 1);
++
++    /* 10. Logs: none of the number, name, carrier or UUID text. */
++    fflush(stderr); dup2(saved, 2);
++    ssize_t got = read(pipefd[0], logbuf, sizeof logbuf - 1);
++    logbuf[got > 0 ? got : 0] = 0;
++    assert(strstr(logbuf, "tel session open"));
++    assert(!strstr(logbuf, "5550100") && !strstr(logbuf, "5550199") && !strstr(logbuf, "Alice") &&
++           !strstr(logbuf, "Bob") && !strstr(logbuf, "CarrierX") && !strstr(logbuf, "UUID-"));
++    puts("PASS");
++    return 0;
++}

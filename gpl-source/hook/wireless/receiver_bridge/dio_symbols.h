@@ -88,6 +88,12 @@ struct dio_symbols {
     uint32_t np_resolve_listener;
     uint32_t np_track_payload;
     uint32_t np_playback_payload;
+    /* 0.7.15: telephony getters/queues on the same proxy (dio_telephony.c);
+     * all 0 when not verified (telephony off, Now Playing unaffected). */
+    uint32_t tel_phone_payload;
+    uint32_t tel_phone;
+    uint32_t tel_call_payload;
+    uint32_t tel_call;
 };
 
 typedef uint32_t (*dio_sym_lookup_fn)(const char *name, void *ctx);
@@ -1516,6 +1522,69 @@ static int dio_scan_unique_bytes(const uint8_t *mem, uint32_t base_va, uint32_t 
     return count == 1u;
 }
 
+/* 0.7.15: CIAP2ClientEventProxy telephony slot getter and queue. Same words
+ * in all seven PCM4 dio_manager files once branch targets are masked; the
+ * slot offset (0x20 phone info, 0x24 call info) is exact. */
+#define DIO_TEL_GETTER(slot) { \
+    {0xe92d4010u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0xe5900000u | (slot), 0xffffffffu}, \
+    {0xe3500000u, 0xffffffffu}, {0x0a000004u, 0xffffffffu}, {0xe280001cu, 0xffffffffu}, \
+    {0xeb000000u, 0xff000000u}, {0xe5940000u | (slot), 0xffffffffu}, {0xe280001cu, 0xffffffffu}, \
+    {0xe8bd8010u, 0xffffffffu}, {0xeb000000u, 0xff000000u}, {0xe5840000u | (slot), 0xffffffffu}, \
+    {0xe280001cu, 0xffffffffu}, {0xe8bd8010u, 0xffffffffu} }
+#define DIO_TEL_QUEUE(slot) { \
+    {0xe5903000u | (slot), 0xffffffffu}, {0xe92d4010u, 0xffffffffu}, {0xe3530000u, 0xffffffffu}, \
+    {0x13a02000u, 0xffffffffu}, {0xe1a04000u, 0xffffffffu}, {0x15802000u | (slot), 0xffffffffu}, \
+    {0x0a000007u, 0xffffffffu}, {0xe5942008u, 0xffffffffu}, {0xedd40b04u, 0xffffffffu}, \
+    {0xe1a00003u, 0xffffffffu}, {0xe3a01000u, 0xffffffffu}, {0xedc30b04u, 0xffffffffu}, \
+    {0xe5832008u, 0xffffffffu}, {0xe8bd4010u, 0xffffffffu}, {0xea000000u, 0xff000000u}, \
+    {0xeb000000u, 0xff000000u}, {0xe1a03000u, 0xffffffffu}, {0xeafffff4u, 0xffffffffu} }
+static const struct dio_arm_word DIO_SIG_TEL_PHONE_PAYLOAD[] = DIO_TEL_GETTER(0x20u);
+static const struct dio_arm_word DIO_SIG_TEL_CALL_PAYLOAD[] = DIO_TEL_GETTER(0x24u);
+static const struct dio_arm_word DIO_SIG_TEL_PHONE_QUEUE[] = DIO_TEL_QUEUE(0x20u);
+static const struct dio_arm_word DIO_SIG_TEL_CALL_QUEUE[] = DIO_TEL_QUEUE(0x24u);
+
+/* Branch target of the instruction at va, or 0. */
+static uint32_t dio_branch_at(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size, uint32_t va)
+{
+    uint32_t insn, target;
+    if (!dio_read_u32(rx_mem, rx_va, rx_size, va, &insn) || !dio_decode_branch(va, insn, &target)) return 0;
+    return target;
+}
+
+/* 0.7.15: the telephony functions sit at fixed distances below np_elapsed
+ * (phone payload -0x38, phone queue -0x80, call payload -0xb8, call queue
+ * -0x100). Each must match its signature; both getters' allocators must ask
+ * for the event size (0x50 phone, 0xa0 call: "mov r0,#size" at
+ * allocator+0x10); both queues must post through the same function as the
+ * Now Playing track queue. Any mismatch leaves the four fields 0. */
+static void dio_resolve_telephony(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
+                                  uint32_t np_elapsed, uint32_t np_track_queue,
+                                  struct dio_symbols *out)
+{
+    uint32_t pp = np_elapsed - 0x38u, pq = np_elapsed - 0x80u;
+    uint32_t cp = np_elapsed - 0xb8u, cq = np_elapsed - 0x100u;
+    uint32_t post, alloc, insn;
+    if (np_elapsed < rx_va + 0x100u) return;
+    if (!dio_match_at(rx_mem, rx_va, rx_size, pp, DIO_SIG_TEL_PHONE_PAYLOAD, DIO_ARRAY_LEN(DIO_SIG_TEL_PHONE_PAYLOAD)) ||
+        !dio_match_at(rx_mem, rx_va, rx_size, pq, DIO_SIG_TEL_PHONE_QUEUE, DIO_ARRAY_LEN(DIO_SIG_TEL_PHONE_QUEUE)) ||
+        !dio_match_at(rx_mem, rx_va, rx_size, cp, DIO_SIG_TEL_CALL_PAYLOAD, DIO_ARRAY_LEN(DIO_SIG_TEL_CALL_PAYLOAD)) ||
+        !dio_match_at(rx_mem, rx_va, rx_size, cq, DIO_SIG_TEL_CALL_QUEUE, DIO_ARRAY_LEN(DIO_SIG_TEL_CALL_QUEUE)))
+        return;
+    /* Allocators: the "bl" at getter+0x28 (slot empty) and its size. */
+    alloc = dio_branch_at(rx_mem, rx_va, rx_size, pp + 0x28u);
+    if (!alloc || !dio_read_u32(rx_mem, rx_va, rx_size, alloc + 0x10u, &insn) || insn != 0xe3a00050u) return;
+    alloc = dio_branch_at(rx_mem, rx_va, rx_size, cp + 0x28u);
+    if (!alloc || !dio_read_u32(rx_mem, rx_va, rx_size, alloc + 0x10u, &insn) || insn != 0xe3a000a0u) return;
+    /* Post function: the tail "b" at queue+0x38, same as the track queue's. */
+    post = dio_branch_at(rx_mem, rx_va, rx_size, np_track_queue + 0x38u);
+    if (!post || dio_branch_at(rx_mem, rx_va, rx_size, pq + 0x38u) != post ||
+        dio_branch_at(rx_mem, rx_va, rx_size, cq + 0x38u) != post) return;
+    out->tel_phone_payload = pp;
+    out->tel_phone = pq;
+    out->tel_call_payload = cp;
+    out->tel_call = cq;
+}
+
 /* Group H rows: payload, queue, playback payload, playback queue, elapsed,
  * the two layouts, listener drop/owner/resolve/exact, and the three targets,
  * in that order. Every entry must match exactly at its address. */
@@ -1962,6 +2031,7 @@ int dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_
         out->np_playback = row[3].at;
         out->np_elapsed = row[4].at;
         out->np_resolve_listener = row[11].at;
+        dio_resolve_telephony(rx_mem, rx_va, rx_size, out->np_elapsed, out->np_track, out);
     } else {
         out->fail_stage = 11;
         if (!dio_scan_unique(rx_mem, rx_va, rx_size, DIO_SIG_NP_TRACK, DIO_ARRAY_LEN(DIO_SIG_NP_TRACK), &out->np_track))

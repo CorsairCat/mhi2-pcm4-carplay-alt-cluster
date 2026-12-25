@@ -28,7 +28,15 @@ import org.objectweb.asm.tree.analysis.BasicVerifier;
  * "no change" result), so slotsChanged goes on as when nothing was inserted.
  * The helpers return true only while wireless CarPlay runs and the change is
  * an iPod. Pcm4acSmiProbe is replaced by the rebuilt class; every other entry
- * is copied byte for byte. SourceController has two stock versions (the CN
+ * is copied byte for byte.
+ * 0.7.15: the two other automatic activations get the same hold, so the car
+ * never pauses wireless CarPlay or takes its audio for an iPod on its own:
+ *   slotsChanged             "Active media available again" (the iPod was the
+ *                            last media source and its slot came back)
+ *   reactivateSelectedSource start-up / file-player return of the saved source
+ * Each triggerSourceActivation call there runs only when
+ * Pcm4acSmiProbe.holdIpodActivation(context) is false. Choosing the iPod in
+ * the source list (activateSource) stays stock. SourceController has two stock versions (the CN
  * family: MU0815, MU0816, MU0818; the US family: MU1476, MU1394, MU1101,
  * MU1502), both pinned; the two methods are the same code in both.
  *
@@ -70,12 +78,48 @@ public final class PatchSrc implements Opcodes {
         new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
     }
 
+    static final String CONTEXT = "de/audi/app/media/source/ActivationContext";
+    static final String TRIGGER_DESC = "(L" + CONTEXT + ";Z)V";
+
+    /** 0.7.15: wrap each triggerSourceActivation call of the method:
+     *    if (!Pcm4acSmiProbe.holdIpodActivation(ctx)) this.triggerSourceActivation(ctx, flag);
+     *  The operands are parked in new locals; returns the number of calls wrapped. */
+    private static int wrapTrigger(ClassNode node, MethodNode method) throws Exception {
+        int wrapped = 0;
+        for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn.getOpcode() != INVOKESPECIAL) continue;
+            MethodInsnNode call = (MethodInsnNode) insn;
+            if (!call.owner.equals(SRC) || !call.name.equals("triggerSourceActivation") || !call.desc.equals(TRIGGER_DESC)) continue;
+            int self = method.maxLocals, context = self + 1, flag = self + 2;
+            method.maxLocals += 3;
+            LabelNode skip = new LabelNode(new Label());
+            InsnList before = new InsnList();
+            before.add(new VarInsnNode(ISTORE, flag));
+            before.add(new VarInsnNode(ASTORE, context));
+            before.add(new VarInsnNode(ASTORE, self));
+            before.add(new VarInsnNode(ALOAD, context));
+            before.add(new MethodInsnNode(INVOKESTATIC, HELPER, "holdIpodActivation", "(L" + CONTEXT + ";)Z", false));
+            before.add(new JumpInsnNode(IFNE, skip));
+            before.add(new VarInsnNode(ALOAD, self));
+            before.add(new VarInsnNode(ALOAD, context));
+            before.add(new VarInsnNode(ILOAD, flag));
+            method.instructions.insertBefore(call, before);
+            method.instructions.insert(call, skip);
+            insn = skip;
+            wrapped++;
+        }
+        new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+        return wrapped;
+    }
+
     static byte[] patch(byte[] stock) throws Exception {
         ClassNode node = new ClassNode();
         new ClassReader(stock).accept(node, 0);
         if (node.version < 46 || node.version > 49) throw new IllegalArgumentException("Unexpected class version " + node.version);
-        int automatic = 0, bluetooth = 0;
+        int automatic = 0, bluetooth = 0, again = 0, reactivate = 0;
         for (MethodNode method : node.methods) {
+            if (method.name.equals("slotsChanged") && method.desc.equals("(" + SOURCES + ")V")) again += wrapTrigger(node, method);
+            if (method.name.equals("reactivateSelectedSource") && method.desc.equals("(Z)V")) reactivate += wrapTrigger(node, method);
             if (!method.desc.equals("(" + SOURCES + ")Z") || (method.access & ACC_STATIC) != 0) continue;
             if (method.name.equals("checkAutomaticSourceChange")) {
                 guard(node, method, "holdIpodSwitch");
@@ -85,8 +129,9 @@ public final class PatchSrc implements Opcodes {
                 bluetooth++;
             }
         }
-        if (automatic != 1 || bluetooth != 1)
-            throw new IllegalStateException("hooks: checkAutomaticSourceChange " + automatic + ", ipodAMIandA2DPSwitch " + bluetooth);
+        if (automatic != 1 || bluetooth != 1 || again != 1 || reactivate != 1)
+            throw new IllegalStateException("hooks: checkAutomaticSourceChange " + automatic + ", ipodAMIandA2DPSwitch " + bluetooth
+                + ", slotsChanged " + again + ", reactivateSelectedSource " + reactivate);
         // As PatchSmi and PatchTel: hooked stock classes are written as Java 1.4 classes.
         node.version = V1_4;
         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
@@ -120,6 +165,6 @@ public final class PatchSrc implements Opcodes {
                 jar.closeEntry();
             }
         }
-        System.out.println("PatchSrc: " + out.size() + " entries, " + SRC + " hooked (2), " + HELPER + " replaced");
+        System.out.println("PatchSrc: " + out.size() + " entries, " + SRC + " hooked (4), " + HELPER + " replaced");
     }
 }

@@ -1314,6 +1314,8 @@ HOOK_EXPORT int _ZN12NmeTransport4RecvER8NmeArrayIhE(void* self, void* out_array
  * boundary lazily calls hook_framework_init() on its first invocation, so all hook-owned
  * work starts on the first real iAP2 call. */
 #if HOOK_WIRELESS
+extern int dio_telephony_submit(const uint8_t *frame,size_t length) __attribute__((weak));
+extern void dio_telephony_identify(void) __attribute__((weak));
 HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t size) {
     if(!cp_dio_owner_is_wireless()||!getenv("CP_SI_EPOCH")||!data||!size||size>8191||
        (kind==CP_IAP2_BEGIN&&size>4096)||kind>CP_IAP2_FILE)return -1;
@@ -1341,6 +1343,7 @@ HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t s
         }
         handle_state_messages(IAP2_MSG_IDENTIFY_START);
         semantic_location=0;
+        if(dio_telephony_identify)dio_telephony_identify();
         /* Run the same module preparation as wired Encode on bounded owned
          * storage. Identification on the daemon already advertised these
          * capabilities; this initializes their parsers/subscriptions. */
@@ -1364,6 +1367,9 @@ HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t s
         default:goto done;
         }
         if(frame.msgid==0xfffc)semantic_location=0;
+        /* 0.7.15: telephony also goes to stock dio, as in wired CarPlay. */
+        if((frame.msgid==0x4155||frame.msgid==0x4158)&&dio_telephony_submit)
+            (void)dio_telephony_submit(data,size);
         if(frame.msgid==0xfffa) {
             unsigned requested=0;size_t off=6;
             while(off<size) {

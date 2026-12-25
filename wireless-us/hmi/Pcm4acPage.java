@@ -199,8 +199,29 @@ public final class Pcm4acPage {
         panel.cockpit=Cockpit.attach(car);
         health("PASS CarPlay entry attached; entry-subtitle="+entry.subtitleFlag()+(bar==null?"; no titleBar, status on screen":"")+"; "+Cockpit.note);return original;
     }
+    /* 0.7.15: input counter for the call-at-start freeze: every key press and
+     * every screen leave of the HMI passes the two ScreenWidget hooks below.
+     * /tmp/pcm4ac-hmi-input (counts, key code, ms since the first event; no
+     * text) is rewritten for the first 20 events, then at most twice a second,
+     * so a frozen screen shows whether keys still reach the HMI. */
+    private static int keys,leaves,lastKey;
+    private static long firstEvent,lastKeyAt,lastLeaveAt,lastWrite;
+    static String inputLine(){return "PCM4INPUT1\nkeys="+keys+" leaves="+leaves+" last_key="+lastKey+" last_key_ms="+lastKeyAt+" last_leave_ms="+lastLeaveAt+"\nEND1\n";}
+    static void input(boolean key,int code) {
+        try {
+            long now=System.currentTimeMillis();String line;
+            synchronized(Pcm4acPage.class) {
+                if(firstEvent==0)firstEvent=now;
+                if(key){keys++;lastKey=code;lastKeyAt=now-firstEvent;}else{leaves++;lastLeaveAt=now-firstEvent;}
+                if(keys+leaves>20 && now-lastWrite<500)return;
+                lastWrite=now;line=inputLine();
+            }
+            Pcm4acSettings.write("/tmp/pcm4ac-hmi-input",line);
+        }catch(Throwable ignored){}
+    }
     public static boolean back(ScreenWidget root,KeyEvent event,boolean release) {
         try {
+            if(!release)input(true,event.getKeyCode());
             if(event.isConsumed())return false;
             int code=event.getKeyCode();if(code!=15 && code!=41)return false;
             Widget found=find(root,MARKER);
@@ -212,6 +233,7 @@ public final class Pcm4acPage {
         }catch(Throwable failure){health("ERROR back "+where(failure));return false;}
     }
     public static void leaving(ScreenWidget root) {
+        input(false,0);
         try {Widget found=find(root,MARKER);if(found instanceof Panel)((Panel)found).close(false);}
         catch(Throwable failure){health("ERROR leave "+where(failure));}
     }

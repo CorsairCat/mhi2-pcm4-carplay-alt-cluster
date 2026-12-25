@@ -81,6 +81,16 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -rdynamic \
     "$OUT/np_replay/test_now_playing_replay.c" -o "$OUT/np_replay/t" -ldl -lpthread
 "$OUT/np_replay/t" 2>/dev/null
 
+printf '%-32s ' wireless_tel_replay_test
+rm -rf "$OUT/tel_replay" && mkdir -p "$OUT/tel_replay"
+cp wireless/receiver_bridge/now_playing.c wireless/receiver_bridge/now_playing.h \
+    wireless/receiver_bridge/dio_telephony.c wireless/receiver_bridge/dio_telephony.h \
+    wireless/receiver_bridge/test_tel/dio_symbols.h wireless/receiver_bridge/test_tel/test_tel_replay.c \
+    "$OUT/tel_replay/"
+cc -std=c99 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -rdynamic \
+    "$OUT/tel_replay/test_tel_replay.c" -o "$OUT/tel_replay/t" -ldl -lpthread
+"$OUT/tel_replay/t"
+
 printf '%-32s ' airplay_listener_test
 cc -std=c99 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
     wireless/receiver_bridge/test_airplay_listener.c -o "$OUT/airplay_listener"

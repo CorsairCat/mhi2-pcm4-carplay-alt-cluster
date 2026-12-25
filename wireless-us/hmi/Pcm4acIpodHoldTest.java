@@ -51,6 +51,17 @@ public final class Pcm4acIpodHoldTest {
             { "getMediaType", Integer.valueOf(mediaType) }, { "isLoading", Boolean.valueOf(loading) } });
     }
 
+    /** 0.7.15: a context whose getSlot() (slot.getSource().getSlot(slot) in stock) gives the slot back. */
+    static de.audi.app.media.source.ActivationContext activation(final int mediaType) {
+        final ISourceSlot[] self = new ISourceSlot[1];
+        final ISource owner = (ISource) Proxy.newProxyInstance(ISource.class.getClassLoader(), new Class[] { ISource.class },
+            new InvocationHandler() { public Object invoke(Object p, Method m, Object[] a) {
+                return m.getName().equals("getSlot") ? self[0] : null; } });
+        self[0] = (ISourceSlot) stub(ISourceSlot.class, new Object[][] {
+            { "getMediaType", Integer.valueOf(mediaType) }, { "getSource", owner } });
+        return new de.audi.app.media.source.ActivationContext(self[0]);
+    }
+
     static ISource source(int type, ISourceSlot[] slots) {
         List list = new ArrayList(Arrays.asList(slots));
         return (ISource) stub(ISource.class, new Object[][] { { "getSlots", list }, { "getType", Integer.valueOf(type) } });
@@ -101,12 +112,20 @@ public final class Pcm4acIpodHoldTest {
         ISource broken = (ISource) Proxy.newProxyInstance(ISource.class.getClassLoader(), new Class[] { ISource.class },
             new InvocationHandler() { public Object invoke(Object p, Method m, Object[] a) { throw new IllegalStateException("x"); } });
         require(!Pcm4acSmiProbe.holdIpodSwitch(new ISource[] { broken }), "errors keep stock");
+        // 0.7.15: automatic re-activation of an iPod is held; other media and null are not.
+        require(Pcm4acSmiProbe.holdIpodActivation(activation(24)),
+                "iPod re-activation held during wireless CarPlay");
+        require(!Pcm4acSmiProbe.holdIpodActivation(activation(1)),
+                "other media re-activates as stock");
+        require(!Pcm4acSmiProbe.holdIpodActivation(null), "null context");
 
         // Another device's update does not end the session; the wireless phone's own does.
         Pcm4acSmiProbe.connection(15, 0, 0, 1);
         require(Pcm4acSmiProbe.wirelessActive(), "other device update ignored");
         Pcm4acSmiProbe.connection(17, 3, 2, 1);
         require(!Pcm4acSmiProbe.wirelessActive() && !Pcm4acSmiProbe.holdIpodSwitch(ipod), "stopped: stock again");
+        require(!Pcm4acSmiProbe.holdIpodActivation(activation(24)),
+                "no re-activation hold without wireless");
         Pcm4acSmiProbe.connection(17, 2, 2, 1);
         Pcm4acSmiProbe.connection(17, 0, 0, 1);
         require(!Pcm4acSmiProbe.wirelessActive(), "disconnected: stock again");
@@ -118,6 +137,8 @@ public final class Pcm4acIpodHoldTest {
             String[][] hooked = {
                 { "de/audi/app/media/source/SourceController", "holdIpodSwitch", "holdIpodBtSwitch",
                   "checkAutomaticSourceChange", "ipodAMIandA2DPSwitch", "2" },
+                { "de/audi/app/media/source/SourceController", "holdIpodActivation", "holdIpodActivation",
+                  "slotsChanged", "reactivateSelectedSource", "2" },
                 { "de/audi/app/phone/core/terminalmode/TelTerminalModeHandler", "telState", "telState",
                   "updateGlobalTelephoneStateProperty", "updateGlobalTelephoneStateProperty", "1" },
             };
@@ -144,6 +165,6 @@ public final class Pcm4acIpodHoldTest {
             }
             require((read(addon, "local/pcm4/Pcm4acSmiProbe.class")[7] & 255) == 48, "probe is Java 1.4");
         }
-        System.out.println("PASS: iPod hold only during wireless CarPlay and only for an inserted iPod; SourceController and TelTerminalModeHandler hooks type-check");
+        System.out.println("PASS: iPod hold (switch and re-activation) only during wireless CarPlay and only for an iPod; SourceController and TelTerminalModeHandler hooks type-check");
     }
 }

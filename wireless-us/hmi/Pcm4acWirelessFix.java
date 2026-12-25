@@ -446,7 +446,35 @@ public final class Pcm4acWirelessFix {
             note("automatic deactivateDevice skipped for wireless CarPlay");
             return;
         }
+        if (bootWired(control)) return;
         control.deactivateDevice();
+    }
+
+    /** 0.7.15: a phone plugged in at start-up gets wired CarPlay. During the
+     *  stock 20 s last-mode window (LastModeTracker) a ready device that is not
+     *  the saved one is deactivated, which makes a USB iPhone an iPod, and is
+     *  activated at 20 s only if no other phone came up first; with wireless
+     *  CarPlay as the saved phone the cable lost. Here a USB CarPlay iPhone
+     *  (disclaimer accepted or auto-connect, as stock checked) is activated at
+     *  once instead; the SI adapter then hands an already starting wireless
+     *  session over to it. The window ends as soon as any phone is active, so
+     *  a phone plugged in during running wireless CarPlay is not affected.
+     *  Only the LastModeTracker caller; any error keeps the stock call. */
+    static boolean bootWired(TMDeviceControl control) {
+        try {
+            TMDevice device = control.getTmDevice();
+            if (device == null || !device.isCarplayDevice() || isWireless(device)) return false;
+            StackTraceElement[] stack = new Throwable().getStackTrace();
+            boolean tracker = false;
+            for (int i = 0; i < stack.length && i < 5; i++)
+                if (stack[i].getClassName().endsWith("AutomaticDeviceActivator$LastModeTracker")) tracker = true;
+            if (!tracker) return false;
+            control.activateDevice();
+            note("start-up: USB CarPlay iPhone activated (wired first)");
+            return true;
+        } catch (Throwable error) {
+            return false;
+        }
     }
 
     /** Entry of TMDeviceControl.deactivateDevice: who still deactivates a wireless phone. */

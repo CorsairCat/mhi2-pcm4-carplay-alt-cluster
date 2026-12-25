@@ -209,6 +209,40 @@ int main(int argc, char **argv)
             assert(!s.cn_family);
         }
 
+        /* 0.7.15: telephony getters/queues (np_elapsed - 0x38/0x80/0xb8/0x100). */
+        {
+            static const struct { const char *label; uint32_t elapsed; } tel[] = {
+                {"MU1476", 0x125e88u}, {"MU1502", 0x125e88u}, {"MU1394", 0x128b04u},
+                {"MU1101", 0x12401cu}, {"MU0815", 0x127a40u}, {"MU0816", 0x128cacu},
+                {"MU0818", 0x12a3bcu},
+            };
+            size_t t;
+            for (t = 0; eq && t < sizeof(tel) / sizeof(tel[0]); ++t) {
+                if (strncmp(label, tel[t].label, (size_t)(eq - label)) != 0 ||
+                    strlen(tel[t].label) != (size_t)(eq - label)) continue;
+                assert(s.np_elapsed == tel[t].elapsed);
+                assert(s.tel_phone_payload == tel[t].elapsed - 0x38u);
+                assert(s.tel_phone == tel[t].elapsed - 0x80u);
+                assert(s.tel_call_payload == tel[t].elapsed - 0xb8u);
+                assert(s.tel_call == tel[t].elapsed - 0x100u);
+                printf("PASS %-10s tel=0x%06x/%06x/%06x/%06x\n", tel[t].label,
+                       s.tel_phone_payload, s.tel_phone, s.tel_call_payload, s.tel_call);
+                /* A changed getter word leaves telephony off and the rest valid. */
+                {
+                    struct dio_symbols bad;
+                    uint8_t *word = img.buf + img.rx_off + (s.tel_call_payload - img.rx_va) + 8u;
+                    uint8_t keep = word[0];
+                    word[0] ^= 0x04u;
+                    assert(dio_symbols_resolve_from(img.buf + img.rx_off, img.rx_va, img.rx_sz,
+                                                    img.buf + img.rw_off, img.rw_va, img.rw_sz,
+                                                    elf_dynsym_lookup, &img, &bad));
+                    assert(bad.valid && bad.np_track == s.np_track);
+                    assert(!bad.tel_phone_payload && !bad.tel_phone && !bad.tel_call_payload && !bad.tel_call);
+                    word[0] = keep;
+                }
+            }
+        }
+
         /* Negative tests on first image */
         if (idx == 1) {
             struct dio_symbols bad;

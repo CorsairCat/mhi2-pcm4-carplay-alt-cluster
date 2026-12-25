@@ -148,6 +148,24 @@ public final class Pcm4acSmiProbe {
         }
     }
 
+    /** 0.7.15: SourceController.slotsChanged ("active media available again")
+     *  and reactivateSelectedSource call triggerSourceActivation only when this
+     *  is false. True only while wireless CarPlay runs and the source to
+     *  activate is an iPod: that activation pauses the CarPlay phone and takes
+     *  the car's media audio. The user choosing the iPod is not affected
+     *  (activateSource). Never throws. */
+    public static boolean holdIpodActivation(de.audi.app.media.source.ActivationContext context) {
+        try {
+            if (context == null || !wirelessActive()) return false;
+            de.audi.app.media.source.ISourceSlot slot = context.getSlot();
+            if (slot == null || slot.getMediaType() != MEDIATYPE_IPOD) return false;
+            held("reactivation");
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void held(String which) {
         int n;
         synchronized (Pcm4acSmiProbe.class) {
