@@ -58,6 +58,10 @@ SOURCE_CONTROLLER = "de/audi/app/media/source/SourceController.class"   # 0.7.14
 # 0.7.16: cluster song log (PatchNp): the cluster audio module and its focus handler.
 NP_CLUSTER = ("de/audi/app/combi/bap/app/audio/AbstractAppConnectorAudio.class",
               "de/audi/app/combi/bap/app/audio/AudioApplicationInFocusHandler.class")
+# 0.7.17: cluster skip into CarPlay, CN-family HMI (PatchSkip): the stock class
+# that registers the listener, and the listener. Both or neither.
+CARPLAY_SKIP = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi.class",
+                "local/pcm4/Pcm4acCarplaySkip.class")
 # 0.6.15: boot audio hand-back (PatchBootAudio).
 LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
 BOOT_AUDIO = "local/pcm4/Pcm4acBootAudio.class"
@@ -561,6 +565,12 @@ def package(region, output):
         if len(cluster) == 1:
             raise ValueError(f"The wired add-on has only one PatchNp class: {sorted(cluster)}")
         hooked |= cluster
+        # 0.7.17: both skip classes or neither (PatchSkip).
+        skip = set(CARPLAY_SKIP) & set(built.namelist())
+        if len(skip) == 1:
+            raise ValueError(f"The wired add-on has only one PatchSkip class: {sorted(skip)}")
+        if skip:
+            hooked.add(CARPLAY_SKIP[0])
     jar_digest, manifest_digest = replace_callback(files, jar_path, hooked, helpers)
     record["addon_jar_sha256"] = jar_digest
     record["manifest_sha256"] = manifest_digest

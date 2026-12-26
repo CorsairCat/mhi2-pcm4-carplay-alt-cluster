@@ -59,7 +59,7 @@ HOOKED = {
 }
 HELPERS = (b"local/pcm4/Pcm4acSmiProbe", b"local/pcm4/Pcm4acWirelessFix", b"local/pcm4/Pcm4acBluetoothProbe",
            b"local/pcm4/Pcm4acVehicleData", b"local/pcm4/ClusterZoom", b"local/pcm4/Pcm4acBootAudio",
-           b"local/pcm4/Pcm4acPairWindow")
+           b"local/pcm4/Pcm4acPairWindow", b"local/pcm4/Pcm4acCarplaySkip")   # 0.7.17: cluster skip (CN family)
 
 ARM = (b"\x7fELF\x01\x01", b"\x28\x00")
 UNAVAILABLE = re.compile(rb"\b(?:cmp|date|hexdump|od|printf|rmdir|tr|xxd)\b")

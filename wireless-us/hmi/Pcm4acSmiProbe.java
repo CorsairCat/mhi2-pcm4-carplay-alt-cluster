@@ -487,6 +487,15 @@ public final class Pcm4acSmiProbe {
         return "len" + value.length() + ":" + Integer.toHexString(value.toUpperCase().hashCode());
     }
 
+    /** 0.7.17: cluster skip into CarPlay (Pcm4acCarplaySkip, CN-family HMI). Counts only. */
+    static void carplaySkip(String detail) {
+        try {
+            if (enabled()) log("np skip " + detail);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
     private static synchronized void log(String text) {
         try {
             FileOutputStream out = new FileOutputStream(LOG, LOG.length() < LIMIT);
