@@ -341,6 +341,8 @@ pub struct ControlMachine<A: AuthProvider> {
     /// 0.6.17: 0x4E0D seen on this link / 0x4300 said available=false (kept).
     wireless_status_seen: bool,
     wireless_declined: bool,
+    /// 0.7.17: the phone sent 0x4300 with wireless available on this link.
+    carplay_offered: bool,
     metadata: std::collections::VecDeque<Vec<u8>>,
     semantic: std::collections::VecDeque<Vec<u8>>,
     identification_published: bool,
@@ -366,6 +368,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             wireless_refused: false,
             wireless_status_seen: false,
             wireless_declined: false,
+            carplay_offered: false,
             metadata: std::collections::VecDeque::new(),
             semantic: std::collections::VecDeque::new(),
             identification_published: false,
@@ -388,6 +391,11 @@ impl<A: AuthProvider> ControlMachine<A> {
             return Some(false);
         }
         self.wireless_status_seen.then(|| self.wireless_available())
+    }
+    /// 0.7.17 stall watchdog: the phone already sent 0x4300 (available) on this
+    /// link, so a missing session is the car's wait (settle, SI busy), not a stall.
+    pub fn carplay_offered(&self) -> bool {
+        self.carplay_offered && !self.wireless_declined
     }
     /// 0.6.17: the 0x4301 reply depends only on the car's own Wi-Fi settings, so
     /// the car can offer it when the phone reported Available but never sent 0x4300.
@@ -736,6 +744,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                     return Ok(None);
                 }
                 self.wireless_refused = false;
+                self.carplay_offered = true;
                 Ok(Some(self.start_session()))
             }
             (Phase::Authenticated, 0x4E0D) => {

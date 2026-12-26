@@ -23,7 +23,7 @@ struct phone {
  * discovery by up to 2000 ms. Until it reaches ReadyForConnect it drops the
  * DSI CONNECTED that ACTIVATE produces, and then never calls startService.
  * ACTIVATE answers SI_BUSY until the record has been published this long;
- * the daemon retries a busy START every 2 s. */
+ * the daemon retries a busy START every 0.5 s (2 s before 0.7.17). */
 #define SI_HMI_SETTLE_MS 3500ULL
 static uint64_t hmi_settle_ms=SI_HMI_SETTLE_MS;
 struct transaction {

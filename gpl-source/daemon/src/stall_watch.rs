@@ -70,6 +70,12 @@ pub(crate) struct View {
     /// 0.7.9: the phone's CarPlay offer is held by the Wi-Fi settle wait
     /// (wifi_settle.rs); the phone is waiting on the car, not stalled.
     pub settle_hold: bool,
+    /// 0.7.17: the phone sent 0x4300 (available) on this link. The car owns the
+    /// start from here (Wi-Fi settle, SI busy retries, then the recovery media
+    /// watchdog), so this watchdog stays out. US MU1476 0.7.15 boot 7: it read
+    /// "no 0x4300" right after a START answered SI busy and closed a good link
+    /// (4 s lost to the redial).
+    pub offered: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +100,7 @@ struct Watched {
     wifi_skipped: bool,
     closing: bool,
     gave_up_logged: bool,
+    offer_logged: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +172,7 @@ impl StallWatch {
             wifi_skipped: false,
             closing: false,
             gave_up_logged: false,
+            offer_logged: false,
         });
         !ours
     }
@@ -248,6 +256,19 @@ impl StallWatch {
             Status::Unknown => w.available_since = None,
         }
         if view.busy {
+            return Action::None;
+        }
+        if view.offered {
+            if !w.offer_logged {
+                w.offer_logged = true;
+                eprintln!(
+                    "[wireless-stall] gen={} {}: 0x4300 received; the car owns the start, watch idle",
+                    w.generation,
+                    key(w.peer)
+                );
+            }
+            w.available_since = None;
+            w.joined_at = None;
             return Action::None;
         }
         if view.settle_hold {
@@ -362,7 +383,40 @@ mod tests {
     const B: [u8; 6] = [0x20, 1, 2, 3, 4, 5];
 
     fn view(generation: Option<u32>, status: Status, stations: Option<usize>) -> View {
-        View { generation, hmi_waiting: false, status, started: false, busy: false, stations, settle_hold: false }
+        View { generation, hmi_waiting: false, status, started: false, busy: false, stations, settle_hold: false, offered: false }
+    }
+
+    #[test]
+    fn offered_link_waiting_on_si_busy_is_not_a_stall() {
+        // US MU1476 0.7.15 boot 7: 0x4300 at 45.4 s, settle hold until 51.5 s,
+        // START answered SI busy at 51.6 s; the watch read "no 0x4300" and
+        // closed BT. With the 0x4300 seen it stays idle through the busy retries.
+        let peer = [1, 2, 3, 4, 5, 6];
+        let mut w = StallWatch::default();
+        w.requested(peer, 20_000);
+        w.connected(1, Some(peer), 42_000, true, false, Some(0));
+        let mut v = view(Some(1), Status::Available, Some(0));
+        v.offered = true;
+        v.settle_hold = true;
+        assert_eq!(w.step(45_426, v), Action::None);
+        v.stations = Some(1);
+        assert_eq!(w.step(46_540, v), Action::None);
+        v.settle_hold = false;
+        v.started = true;
+        assert_eq!(w.step(51_541, v), Action::None, "START queued");
+        v.started = false; // SI busy: back to AwaitPeer until the retry
+        for t in (51_577..70_000).step_by(250) {
+            assert_eq!(w.step(t, v), Action::None, "t={t}");
+        }
+        v.started = true;
+        assert_eq!(w.step(70_100, v), Action::None, "session started");
+        // Without 0x4300 the same link still counts as stalled.
+        let mut w = StallWatch::default();
+        w.requested(peer, 20_000);
+        w.connected(1, Some(peer), 42_000, true, false, Some(1));
+        let v = view(Some(1), Status::Available, Some(1));
+        assert_eq!(w.step(43_000, v), Action::None);
+        assert!(matches!(w.step(45_100, v), Action::WifiProbe { .. }));
     }
 
     #[test]

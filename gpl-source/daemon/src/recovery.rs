@@ -21,7 +21,11 @@ pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
  * under QEMU TCG or cold iOS join) while staying under SI's 55 s idle-teardown. */
 pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 25_000;
 pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
-const MAX_SI_BUSY_RETRIES: u8 = 5;
+/// 0.7.17: a busy START is retried every `SI_BUSY_RETRY_MS` (was 2 s). The SI
+/// adapter answers busy for its 3.5 s HMI settle after the phone is first
+/// published; 20 x 0.5 s keeps the old 10 s budget (was 5 x 2 s).
+const MAX_SI_BUSY_RETRIES: u8 = 20;
+const SI_BUSY_RETRY_MS: u64 = 500;
 #[cfg(any(test, target_os = "nto"))]
 const RFCOMM_PROBE_RETRY_MS: u64 = 5_000;
 
@@ -1303,7 +1307,10 @@ impl Recovery {
             self.stage = Stage::AwaitPeer;
             self.last_start_failed = true;
         }
-        self.due = now.saturating_add(2000);
+        // 0.7.17: a failed START before 0x4301 was bound is a busy retry (0.5 s);
+        // everything else keeps the 2 s step.
+        let step = if !success && self.bound_reply.is_none() { SI_BUSY_RETRY_MS } else { 2000 };
+        self.due = now.saturating_add(step);
         self.probing = false;
     }
     /// Bounded direct SI START retry when a START request just failed (e.g.
@@ -1851,15 +1858,16 @@ mod tests {
         r.reset(Some(3));
         assert!(r.offer(3, vec![0x43, 0x01]));
         r.started(3, false, 1_000); // SI busy before 0x4301 was ever sent
-        assert_eq!(r.busy_retry_due(3, 2_999, true), None);
-        assert_eq!(r.busy_retry_due(3, 3_000, false), None);
-        // Up to 5 bounded direct retries, 2 s apart
-        let mut t = 3_000;
-        for _ in 0..5 {
+        assert_eq!(r.busy_retry_due(3, 1_500, false), None);
+        // 0.7.17: up to 20 bounded direct retries, 0.5 s apart
+        assert_eq!(r.busy_retry_due(3, 1_499, true), None);
+        let mut t = 1_500;
+        for _ in 0..20 {
             assert_eq!(r.busy_retry_due(3, t, true), Some(vec![0x43, 0x01]));
             assert_eq!(r.busy_retry_due(3, t + 10_000, true), None); // Starting in flight
             r.started(3, false, t + 100);
-            t += 2_100;
+            assert_eq!(r.busy_retry_due(3, t + 599, true), None);
+            t += 600;
         }
         // Exhausted: does not spin forever
         assert_eq!(r.busy_retry_due(3, t + 10_000, true), None);

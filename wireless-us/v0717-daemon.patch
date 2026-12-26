@@ -1,0 +1,196 @@
+diff -ru pcm4-v0710/daemon/src/control.rs pcm4-v0717/daemon/src/control.rs
+--- pcm4-v0710/daemon/src/control.rs	2026-12-23 12:08:54.541114427 -0800
++++ pcm4-v0717/daemon/src/control.rs	2026-12-25 17:06:55.621529692 -0800
+@@ -341,6 +341,8 @@
+     /// 0.6.17: 0x4E0D seen on this link / 0x4300 said available=false (kept).
+     wireless_status_seen: bool,
+     wireless_declined: bool,
++    /// 0.7.17: the phone sent 0x4300 with wireless available on this link.
++    carplay_offered: bool,
+     metadata: std::collections::VecDeque<Vec<u8>>,
+     semantic: std::collections::VecDeque<Vec<u8>>,
+     identification_published: bool,
+@@ -366,6 +368,7 @@
+             wireless_refused: false,
+             wireless_status_seen: false,
+             wireless_declined: false,
++            carplay_offered: false,
+             metadata: std::collections::VecDeque::new(),
+             semantic: std::collections::VecDeque::new(),
+             identification_published: false,
+@@ -389,6 +392,11 @@
+         }
+         self.wireless_status_seen.then(|| self.wireless_available())
+     }
++    /// 0.7.17 stall watchdog: the phone already sent 0x4300 (available) on this
++    /// link, so a missing session is the car's wait (settle, SI busy), not a stall.
++    pub fn carplay_offered(&self) -> bool {
++        self.carplay_offered && !self.wireless_declined
++    }
+     /// 0.6.17: the 0x4301 reply depends only on the car's own Wi-Fi settings, so
+     /// the car can offer it when the phone reported Available but never sent 0x4300.
+     pub fn car_start_session(&self) -> Option<Vec<u8>> {
+@@ -736,6 +744,7 @@
+                     return Ok(None);
+                 }
+                 self.wireless_refused = false;
++                self.carplay_offered = true;
+                 Ok(Some(self.start_session()))
+             }
+             (Phase::Authenticated, 0x4E0D) => {
+diff -ru pcm4-v0710/daemon/src/lib.rs pcm4-v0717/daemon/src/lib.rs
+--- pcm4-v0710/daemon/src/lib.rs	2026-12-23 17:19:37.883623128 -0800
++++ pcm4-v0717/daemon/src/lib.rs	2026-12-25 17:06:55.765532380 -0800
+@@ -2055,6 +2055,7 @@
+                 || receiver.cleanup_pending(),
+             stations: wifi_ie::ap_station_count(),
+             settle_hold: link.generation().is_some_and(wifi_settle::holding),
++            offered: machine.as_ref().is_some_and(|m| m.carplay_offered()),
+         };
+         if stall_view.status == stall_watch::Status::Unavailable
+             && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
+diff -ru pcm4-v0710/daemon/src/recovery.rs pcm4-v0717/daemon/src/recovery.rs
+--- pcm4-v0710/daemon/src/recovery.rs	2026-12-21 21:25:45.098149747 -0800
++++ pcm4-v0717/daemon/src/recovery.rs	2026-12-25 17:06:55.781532679 -0800
+@@ -21,7 +21,11 @@
+  * under QEMU TCG or cold iOS join) while staying under SI's 55 s idle-teardown. */
+ pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 25_000;
+ pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
+-const MAX_SI_BUSY_RETRIES: u8 = 5;
++/// 0.7.17: a busy START is retried every `SI_BUSY_RETRY_MS` (was 2 s). The SI
++/// adapter answers busy for its 3.5 s HMI settle after the phone is first
++/// published; 20 x 0.5 s keeps the old 10 s budget (was 5 x 2 s).
++const MAX_SI_BUSY_RETRIES: u8 = 20;
++const SI_BUSY_RETRY_MS: u64 = 500;
+ #[cfg(any(test, target_os = "nto"))]
+ const RFCOMM_PROBE_RETRY_MS: u64 = 5_000;
+ 
+@@ -1303,7 +1307,10 @@
+             self.stage = Stage::AwaitPeer;
+             self.last_start_failed = true;
+         }
+-        self.due = now.saturating_add(2000);
++        // 0.7.17: a failed START before 0x4301 was bound is a busy retry (0.5 s);
++        // everything else keeps the 2 s step.
++        let step = if !success && self.bound_reply.is_none() { SI_BUSY_RETRY_MS } else { 2000 };
++        self.due = now.saturating_add(step);
+         self.probing = false;
+     }
+     /// Bounded direct SI START retry when a START request just failed (e.g.
+@@ -1851,15 +1858,16 @@
+         r.reset(Some(3));
+         assert!(r.offer(3, vec![0x43, 0x01]));
+         r.started(3, false, 1_000); // SI busy before 0x4301 was ever sent
+-        assert_eq!(r.busy_retry_due(3, 2_999, true), None);
+-        assert_eq!(r.busy_retry_due(3, 3_000, false), None);
+-        // Up to 5 bounded direct retries, 2 s apart
+-        let mut t = 3_000;
+-        for _ in 0..5 {
++        assert_eq!(r.busy_retry_due(3, 1_500, false), None);
++        // 0.7.17: up to 20 bounded direct retries, 0.5 s apart
++        assert_eq!(r.busy_retry_due(3, 1_499, true), None);
++        let mut t = 1_500;
++        for _ in 0..20 {
+             assert_eq!(r.busy_retry_due(3, t, true), Some(vec![0x43, 0x01]));
+             assert_eq!(r.busy_retry_due(3, t + 10_000, true), None); // Starting in flight
+             r.started(3, false, t + 100);
+-            t += 2_100;
++            assert_eq!(r.busy_retry_due(3, t + 599, true), None);
++            t += 600;
+         }
+         // Exhausted: does not spin forever
+         assert_eq!(r.busy_retry_due(3, t + 10_000, true), None);
+diff -ru pcm4-v0710/daemon/src/stall_watch.rs pcm4-v0717/daemon/src/stall_watch.rs
+--- pcm4-v0710/daemon/src/stall_watch.rs	2026-12-23 14:46:28.230207546 -0800
++++ pcm4-v0717/daemon/src/stall_watch.rs	2026-12-25 17:06:55.797532977 -0800
+@@ -70,6 +70,12 @@
+     /// 0.7.9: the phone's CarPlay offer is held by the Wi-Fi settle wait
+     /// (wifi_settle.rs); the phone is waiting on the car, not stalled.
+     pub settle_hold: bool,
++    /// 0.7.17: the phone sent 0x4300 (available) on this link. The car owns the
++    /// start from here (Wi-Fi settle, SI busy retries, then the recovery media
++    /// watchdog), so this watchdog stays out. US MU1476 0.7.15 boot 7: it read
++    /// "no 0x4300" right after a START answered SI busy and closed a good link
++    /// (4 s lost to the redial).
++    pub offered: bool,
+ }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+@@ -94,6 +100,7 @@
+     wifi_skipped: bool,
+     closing: bool,
+     gave_up_logged: bool,
++    offer_logged: bool,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -165,6 +172,7 @@
+             wifi_skipped: false,
+             closing: false,
+             gave_up_logged: false,
++            offer_logged: false,
+         });
+         !ours
+     }
+@@ -250,6 +258,19 @@
+         if view.busy {
+             return Action::None;
+         }
++        if view.offered {
++            if !w.offer_logged {
++                w.offer_logged = true;
++                eprintln!(
++                    "[wireless-stall] gen={} {}: 0x4300 received; the car owns the start, watch idle",
++                    w.generation,
++                    key(w.peer)
++                );
++            }
++            w.available_since = None;
++            w.joined_at = None;
++            return Action::None;
++        }
+         if view.settle_hold {
+             // 0.7.9: before, this read "Available, no 0x4300" 2 s after the
+             // join and closed BT while the car itself held the offer (US
+@@ -362,7 +383,40 @@
+     const B: [u8; 6] = [0x20, 1, 2, 3, 4, 5];
+ 
+     fn view(generation: Option<u32>, status: Status, stations: Option<usize>) -> View {
+-        View { generation, hmi_waiting: false, status, started: false, busy: false, stations, settle_hold: false }
++        View { generation, hmi_waiting: false, status, started: false, busy: false, stations, settle_hold: false, offered: false }
++    }
++
++    #[test]
++    fn offered_link_waiting_on_si_busy_is_not_a_stall() {
++        // US MU1476 0.7.15 boot 7: 0x4300 at 45.4 s, settle hold until 51.5 s,
++        // START answered SI busy at 51.6 s; the watch read "no 0x4300" and
++        // closed BT. With the 0x4300 seen it stays idle through the busy retries.
++        let peer = [1, 2, 3, 4, 5, 6];
++        let mut w = StallWatch::default();
++        w.requested(peer, 20_000);
++        w.connected(1, Some(peer), 42_000, true, false, Some(0));
++        let mut v = view(Some(1), Status::Available, Some(0));
++        v.offered = true;
++        v.settle_hold = true;
++        assert_eq!(w.step(45_426, v), Action::None);
++        v.stations = Some(1);
++        assert_eq!(w.step(46_540, v), Action::None);
++        v.settle_hold = false;
++        v.started = true;
++        assert_eq!(w.step(51_541, v), Action::None, "START queued");
++        v.started = false; // SI busy: back to AwaitPeer until the retry
++        for t in (51_577..70_000).step_by(250) {
++            assert_eq!(w.step(t, v), Action::None, "t={t}");
++        }
++        v.started = true;
++        assert_eq!(w.step(70_100, v), Action::None, "session started");
++        // Without 0x4300 the same link still counts as stalled.
++        let mut w = StallWatch::default();
++        w.requested(peer, 20_000);
++        w.connected(1, Some(peer), 42_000, true, false, Some(1));
++        let v = view(Some(1), Status::Available, Some(1));
++        assert_eq!(w.step(43_000, v), Action::None);
++        assert!(matches!(w.step(45_100, v), Action::WifiProbe { .. }));
+     }
+ 
+     #[test]

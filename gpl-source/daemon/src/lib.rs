@@ -2055,6 +2055,7 @@ fn serve_stream_inner<
                 || receiver.cleanup_pending(),
             stations: wifi_ie::ap_station_count(),
             settle_hold: link.generation().is_some_and(wifi_settle::holding),
+            offered: machine.as_ref().is_some_and(|m| m.carplay_offered()),
         };
         if stall_view.status == stall_watch::Status::Unavailable
             && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
