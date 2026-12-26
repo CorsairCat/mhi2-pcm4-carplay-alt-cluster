@@ -1,6 +1,53 @@
 # PCM4 CarPlay project transfer
 
-Updated 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. The working branch has ongoing wired and wireless changes. Preserve unrelated workspace edits. Keep extracted firmware, third-party payloads, raw diagnostic archives and experimental SD images under `private/` or in the approved local evidence store. This note records results and reproduction paths without copying phone identifiers or raw dumps.
+Updated 2026-12-25 (known issues and versions up to wireless 0.7.17); body last revised 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. The working branch has ongoing wired and wireless changes. Preserve unrelated workspace edits. Keep extracted firmware, third-party payloads, raw diagnostic archives and experimental SD images under `private/` or in the approved local evidence store. This note records results and reproduction paths without copying phone identifiers or raw dumps.
+
+## Known issues (2026-12-25, wireless 0.7.17)
+
+Status as of branch `wireless-0.7.17` (commit `1b78651`). Versions 0.7.13–0.7.17 are on origin branches `wireless-0.7.13` … `wireless-0.7.17`, which the user merges in order. Per-version build details are in `docs/REGION_PORTING.md` → Versions.
+
+### Cluster
+- **Cluster media page stays empty: wired and wireless, US MU1476.**
+  - **What the logs show.** The 0.7.15 logs prove the PCM side up to the stock cluster bridge.
+    - Every song reaches `CurrentPlayingTrackHandler.updateNowPlayingData` with title, artist and album filled (`np page track`).
+    - `TerminalModeBapCombi$AudioStateListener.audioFocusChanged(true)` follows (`np cluster audio-focus=true`), and the bridge replays the cached song to `AppConnectorTerminalMode`.
+    - It is the same on the wired boot 5 and the wireless boot 7 of `private/logs/us-mu1476-v0715-20261225-1656`.
+    - Wireless music uses stock stream type 100 through stock dio, like wired; the hook's type-103 path was not used.
+  - **What is already ruled out.**
+    - The PCM text path: `BAPString` UTF-8, 73 bytes per field, CJK passes, only Arabic is special-cased.
+    - The cluster-module info-state gate: only states 26/30–32 block.
+  - **Suspected cause.** The cluster software was not re-programmed after the PCM moved to MU1476. Porsche TI 66/16 and TI 27/17 require a PIWIS cluster re-program or re-code with every PCM 4.0 update. Not proven.
+  - **Next steps.**
+    - Collect the 0.7.16+ `np bap focus/station/send` lines from one music drive.
+    - In the car: the steering-wheel back button on the media page, and a PCM-Media (USB/radio) song. If those are also blank, the cause is on the cluster side.
+    - Read the cluster's part number and software version (control unit 17).
+  - **No cluster firmware is available to us.** PIWIS only; we don't download one.
+- **Cluster phone page shows "searching for phone" during CarPlay (wired and wireless).** This is stock design, not ours.
+  - `BAPPropertyTelFSGOperationState`, `BAPPropertyTelSignalQuality` and `BAPPropertyTelRegisterState` read only `getCallLeadingDevice()` (Bluetooth HFP). During CarPlay the iPhone drops HFP, so the activation state is NOT_ATTACHED and tel_State is 18.
+  - CarPlay telephony (forwarded since 0.7.15) feeds only the HMI status bar (`PhoneSignalQualityHandler`, model 4638).
+  - MU0815 and MU1476 send the same messages. A bridge into the cluster messages was proposed; **the user decided to skip it** (2026-12-25).
+- **Cluster next/previous on the CN family (MU0815/0816/0818):** fixed in 0.7.17 (`PatchSkip` + `Pcm4acCarplaySkip`, CN jar `3fd8f1dd`), **not car-tested**. MU1101 and later already had it in stock.
+
+### Wireless sessions
+- **CN wireless drops after a few minutes:** the iPhone stops its keep-alive about 8 s after its Bluetooth link drops; libairplay ends the session after 30 s. Cause on the iPhone side unknown; needs a sysdiagnose right after a drop.
+- **CN P1502 can hang at the logo with wireless installed:** cause unknown (`p1502-runs-us-stack`, `cn-black-boot-field-facts` in memory). Restore stock or the restore card recovers.
+- **Call already running when wireless CarPlay starts** (US MU1476, 0.7.13): the screen jumped to the phone page and the PCM stopped responding until a forced reboot. The analysis is parked and not fixed.
+- **CN MU0815:** the stock CarPlay audio service (libairplay) can crash after a session ends (three lifetime bugs, `~/crash-070` on home); the next session reconnects.
+- **MU1394 / MU1101:** no second finger (pinch) over wireless.
+
+### Black-screen and boot
+- **Black-screen fix:**
+  - active only after one wireless session played audio;
+  - doesn't cover wired CarPlay as the last audio source;
+  - MU1476/1502/1394/1101 variants not car-tested.
+
+### Behaviour that is intentional
+- **`held bluetooth-to-ipod … n=N` in the HMI log** during wireless CarPlay appears whenever the Bluetooth or USB source changes. The iPhone dropping its Bluetooth profiles at CarPlay start is enough. The 0.7.14 hold skips stock `ipodAMIandA2DPSwitch` before stock checks for a matching iPod slot, so without a cable it skips a no-op. The user decided to keep it as is.
+- **A CarPlay call arriving during an active PCM Bluetooth call is ended:** stock wired behaviour, unchanged.
+
+### Tests and tooling
+- **Test suite** (`~/fable0717/runtests0717.sh` on home, all 7 profiles): 107/108. The one failure, `ucard-asis` (SD1 read-only remount message on the universal card as-is test), is known and old.
+- **README "release downloads" badge shows "invalid":** shields.io answers "invalid" to GitHub's image proxy but 930 to direct requests; a camo PURGE didn't help. This is shields.io's side, and the repo is fine.
 
 ## Current deliverables and scope
 
@@ -613,6 +660,12 @@ Evidence is under `pcm4-tests/logs/` on SD1, especially the newest `wireless-evi
 
 - **Release rule (2026-12-21, from 0.6.16 r3 on):** every wireless card, regional and universal, carries `pcm4-log.txt` in its top folder (boot logs from the install card) and the GEM Advanced WLAN coding items (status + enable). See `docs/REGION_PORTING.md` → Versions.
 - **Source tree (2026-12-22):** `stage6/` moved to `wired/installer/`, `stage7/` to `wired/settings-page/`, and the wired hook headers `pcm4_db_snapshot.h` and `pcm4_safe_area.h` to `native/` (see `wired/README.md`). On-card and on-unit names (`stage6-*` actions, `pcm4-tests/stage6`, `Stage6*` classes, jar names) and the build host's `pcm4-project/stage6`/`stage7` folders are unchanged. The QNX wired hook builds byte-identical (aa60e1b9) from both layouts; the 216-profile host test passes in both. Older entries below keep the old paths.
+- **0.7.17 (2026-12-25, built, not car-tested; branch `wireless-0.7.17`):** faster wireless start (daemon `a8fb5e04`): the stall watchdog stands aside after 0x4300 and the start follows the chosen wait, so at a 1 s wait a normal boot opens CarPlay about 12 s after start-up finished, like wired. Repack the same day: CN-family cluster next/previous into CarPlay (`PatchSkip`, CN jar `3fd8f1dd`; US jar unchanged; US cards byte-identical, CN and universal `b159d091` new). Tests 107/108 (known `ucard-asis`).
+- **0.7.16 (2026-12-25, not car-tested):** an iPhone plugged in by cable during wireless CarPlay only charges (SI change); cluster song/source log (`PatchNp`: `np bap …` lines).
+- **0.7.15 (2026-12-25, not car-tested):** iPhone phone and call state into the stock CarPlay service as wired (hook `fdb797df`); wired CarPlay when the car starts with the cable in; no automatic iPod re-activation during wireless CarPlay; HMI input counts in the boot log; quieter hotspot log.
+- **0.7.14 (2026-12-24):** MU0818 profile; song held until the CarPlay screen is up and empty snapshots dropped; no switch to the cable (iPod hold) during wireless CarPlay; boot logs to 15 min.
+- **0.7.13 (2026-12-24):** now-playing merge by track ID (artist/album no longer wiped by a later title); `disableBluetooth` delivered once iAP2 is on Wi‑Fi.
+- **0.7.5–0.7.12 (2026-12-22 to 24):** MU0816 and MU1101 profiles and the black-screen fix on all versions (0.7.5); trial confirm without firewall read-back (0.7.6); Cayenne 958 480×512 and Version row (0.7.7); car GPS to the iPhone again (0.7.8); Wireless start wait row and no extra calls (0.7.9); start follows the wait (0.7.10); no long "loading Home" after a CarPlay shutdown (0.7.11); start-wait row restored (0.7.12). MU0816, MU1101 and MU1502 have since been used in cars.
 - **0.7.4 (2026-12-22, built, not car-tested):** daemon, hook and region SI as 0.7.3. Two P1502 cars (exports home `~/p1502-mm/m1`, `m2`) match every pin except `smartphone_integrator` d61153c7: stock 8578e388 with 3 bytes at file 0x480f4 (`mov r7,r2` -> `mov r2,#1` in `CFecManager::notifyKey`, every FEC forced valid), a third-party FEC unlock. User decision: don't patch our SI; accept the file as known and warn. New region key `factory_si_known_patched_sha256` (empty on CN K0816, ER, US); package_region.py writes it as the SI row's alternate column in factory.sha256 and adds it to the identity.manifest `need` and `opt wired/` SI rows (boot gate and universal selection). manage.sh: verify_factory, verify_saved_services and the SD backup accept the alternate for SI only; `si_patch_note` prints a non-blocking warning (M.I.B. + FEC coding, restore the stock SI, guide stormeye818.github.io/porsche-carplay-tool) when the factory/wired SI is the patched one. The wired copy stays the user's file; Restore stock puts it back. New test_si_patched.py (real P1502 export): stock SI installs quietly, patched SI installs with the warning (wireless SI = region SI, wired copy + SD backup = patched), unknown SI refused; plus gem_gate 5 cards, upgrade 0.7.3->0.7.4 and 0.6.17->0.7.4 with restore, universal select, bootcard, wifi_ap, iap2_align, identity_fast, log rotation, wlan_coding: all PASS on home. Release `private/releases/pcm4-wireless-v0.7.4` (universal f0e948d6), not yet sent.
 - **0.7.3 (2026-12-22, built, not car-tested):** daemon and hook as 0.7.2. Finding: on CN `uaputl aggrpriotbl` (our TID 4/5 A-MPDU table, `wifi_ie.rs`) fails with `MsgSendv_r() failed return -14` whenever BSS_ACTIVE (a phone associated) came before the call (6/6) and applied when sent before (14/14); the 991 phone rejoins ~0.5 s after BSS start, our call is ~6 s later. Stock `/eso/telephone/start-ap.sh` (sha 23efb658, identical on CN K0816, P1502, ER, US; run by connectionmanager with `<lbt 0|1> /tmp/uaputl.cfg` before bss_start) disables video aggregation. New `pcm4ac-wifi-ap.sh` (boot.sh, wireless boots, once, nice, background): if the live script equals `pcm4ac-start-ap.stock`, copies `pcm4ac-start-ap.sh` to `/ramdisk/var/run/pcm4-wireless/wifi-ap/` and `ln -sP` over the stock path; ours = stock steps + table `2 255 0 255 1 255 3 255 4 255 5 255 ...`, stock table if refused. Then read-only snapshots (uaputl GETs with no arguments, verified in the stock binary incl. `sys_cfg_80211d` action 0): tx_power, 80211d, channel, 11n, 2040_coex, retry_limit, wmm, aggrpriotbl, addbapara, deepsleep, coex_config at hotspot start, restart and 20 s after each join; phone count + RSSI on change (5 s poll). Log `wifi-ap.log` (bootcard `wifi-ap.txt`, evidence `wifi-ap.txt` + a live snapshot). Kill switch `wifi-ap.disabled`. Open: CN TX power is 8 dBm (requested 18) vs US 9->15; cause (region code / calibration) to be read from this log. SI hand-over ~6 s, BSS start ~12 s: "hotspot already started before the overlay" in the log means it was late. Tests on home: test_wifi_ap.sh, gem_gate 5 cards, upgrade 0.7.2->0.7.3 and 0.6.17->0.7.3 with restore, universal select 4 profiles, test_bootcard (CN, from 0.7.2), iap2_align, identity_fast, log rotation, wlan_coding. Release `private/releases/pcm4-wireless-v0.7.3` (universal de560bf7).
 - **0.7.2 (2026-12-22, built, not car-tested):** daemon c3b15b62 (`wifi_settle.rs`, `wireless-us/v0702-daemon.patch`, home `~/dev/pcm4-qnx-toolchain/pcm4-v0702`): an RFCOMM CarPlay offer (0x4301 and the SI start) is held until the phone has been on the car Wi-Fi 15 s, counted from the `uaputl sta_list` sampler first seeing a station (2 s cadence), at most 25 s; redials and units without sampler data go at once; `[wifi-settle]` lines give join/leave with connected time and the Wi-Fi age at each start. Reason: on CN cold boots every failed first session started 5.9-6.1 s after STA_ASSOC, every working one 20 s or more after. Hook 09c15034 (`wireless-us/v0702-hook-control-record.patch`, home `pcm4-v0702-hook`, stamp 2026-12-22_v0702, same imports/exports as b4c7d69f): WARN `control #n METHOD path -> status in ms` for the first 40 requests per control connection plus slow (>=500 ms), non-2xx and late ones; unanswered ones at the next request, at close, and at 1 s / 5 s (lock-free watch called from the media threads). Path has the URI address removed and digit runs of 6+ replaced by `#`. Release `private/releases/pcm4-wireless-v0.7.2` (universal 2352ea01). Not included: Audi 04148b8 `cp_media_shutdown_screen`.
