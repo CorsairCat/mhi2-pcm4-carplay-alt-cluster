@@ -59,16 +59,24 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * 5 s or 1 s, chosen in a popup like Cluster view. Sent as wait=N with the switches
  * (Flags); the keeper writes wifi-settle.conf and the daemon uses it at the
  * next start. Unavailable with the wired package.
+ *
+ * 0.7.18: "Navigation start wait" (after Wireless start wait): how long the
+ * stock HMI start-up waits for navigation (stock WAIT_FOR_MAP_AVAILABLE, 20 s)
+ * before it starts the rest (phone, car data, CarPlay): 20 s (default), 10 s,
+ * 5 s or 3 s. Sent as navwait=N with the switches; the keeper writes
+ * nav-wait.conf and lsd.sh passes it to the HMI at the next start. Navigation
+ * itself still loads; only the start-up stops waiting for it.
  */
 public final class Pcm4acPage {
-    private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles",WAIT_POPUP="pcm4ac-page-waits";
+    private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles",WAIT_POPUP="pcm4ac-page-waits",NAV_WAIT_POPUP="pcm4ac-page-navwaits";
     /* Item ids (rows[] index): 0-3 cluster controls, 4 cluster display
      * profile, 5-9 the wireless and cluster switches in Flags.KEYS order,
-     * 10 Connect Wireless CarPlay, 11 Version, 12 Wireless start wait. ORDER is the list
-     * order: connect | cluster map, cluster view, cluster display, turn-by-turn |
-     * speed limit, ETA, map zoom | vehicle data, app channel, motion, start wait | version. */
-    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,WAIT=12,ROWS=13;
-    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,WAIT,VERSION};
+     * 10 Connect Wireless CarPlay, 11 Version, 12 Wireless start wait, 13 Navigation
+     * start wait. ORDER is the list order: connect | cluster map, cluster view,
+     * cluster display, turn-by-turn | speed limit, ETA, map zoom | vehicle data,
+     * app channel, motion, start wait, navigation wait | version. */
+    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,WAIT=12,NAV_WAIT=13,ROWS=14;
+    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,WAIT,NAV_WAIT,VERSION};
     static final String INSTALL_RECORD="/mnt/persist/pcm4-carplay/installed";
     /** The install record's version and package, or null when absent or unreadable. */
     static String[] installed(String path) {
@@ -185,9 +193,10 @@ public final class Pcm4acPage {
             health("PASS construction-only; stock tree unchanged; no DB writes");return original;
         }
         Widget parent=stock.getParent(),statusParent=bar!=null?bar:root,car=find(root,"carImage");
-        try {parent.add(panel);statusParent.add(panel.status);root.add(panel.popup);root.add(panel.profiles);root.add(panel.waits);stock.add(entry);}
+        try {parent.add(panel);statusParent.add(panel.status);root.add(panel.popup);root.add(panel.profiles);root.add(panel.waits);root.add(panel.navWaits);stock.add(entry);}
         catch(Throwable failure) {
             try {if(entry.getParent()!=null)stock.remove(entry);}catch(Throwable ignored){}
+            try {if(panel.navWaits.getParent()!=null)root.remove(panel.navWaits);}catch(Throwable ignored){}
             try {if(panel.waits.getParent()!=null)root.remove(panel.waits);}catch(Throwable ignored){}
             try {if(panel.profiles.getParent()!=null)root.remove(panel.profiles);}catch(Throwable ignored){}
             try {if(panel.popup.getParent()!=null)root.remove(panel.popup);}catch(Throwable ignored){}
@@ -283,6 +292,8 @@ public final class Pcm4acPage {
             {"Cluster map and options","Kombi-Karte und Optionen","Carte au combiné et options","Mappa nel quadro e opzioni","Mapa del cuadro y opciones","仪表盘地图和选项","儀錶板地圖和選項","メーター地図とオプション"},
             {"Version","Version","Version","Versione","Versión","版本","版本","バージョン"},
             {"Wireless start wait","WLAN-Startwartezeit","Attente démarrage sans fil","Attesa avvio wireless","Espera de inicio inalámbrico","无线启动等待","無線啟動等待","ワイヤレス開始待ち"},
+            {"Navigation start wait","Navi-Startwartezeit","Attente démarrage navigation","Attesa avvio navigazione","Espera de inicio de navegación","导航启动等待","導航啟動等待","ナビ起動待ち"},
+            {"%s s · next start","%s s · nächster Start","%s s · prochain démarrage","%s s · prossimo avvio","%s s · próximo arranque","%s 秒 · 下次启动生效","%s 秒 · 下次啟動生效","%s 秒 · 次回起動時"},
             {"%s s","%s s","%s s","%s s","%s s","%s 秒","%s 秒","%s 秒"},
             {"%s s (default)","%s s (Standard)","%s s (par défaut)","%s s (predefinito)","%s s (predeterminado)","%s 秒（默认）","%s 秒（預設）","%s 秒（標準）"},
             {"Wired","Kabelgebunden","Filaire","Cablato","Con cable","有线","有線","有線"},
@@ -332,13 +343,19 @@ public final class Pcm4acPage {
                 case FLAG_ROW+4: return t("Turn guidance");
                 case VERSION: return t("Version");
                 case WAIT: return t("Wireless start wait");
+                case NAV_WAIT: return t("Navigation start wait");
                 default: return t("Connect Wireless CarPlay");
             }
         }
         /** The start wait subtitle and popup choice: "10 s"; "15 s (default)" with mark. */
         String waitName(int seconds){return waitName(seconds,false);}
-        String waitName(int seconds,boolean mark) {
-            String text=t(mark && seconds==Flags.WAITS[0]?"%s s (default)":"%s s");int at=text.indexOf("%s");
+        String waitName(int seconds,boolean mark){return choiceName(0,seconds,mark);}
+        /** A Flags choice c (0 start wait, 1 navigation wait): "10 s"; the first with mark "(default)". */
+        String choiceName(int c,int seconds,boolean mark){return seconds(mark && seconds==Flags.CHOICES[c][0]?"%s s (default)":"%s s",seconds);}
+        /** The navigation wait subtitle: "3 s · next start" (0.7.18). */
+        String navWaitName(int seconds){return seconds("%s s · next start",seconds);}
+        String seconds(String key,int seconds) {
+            String text=t(key);int at=text.indexOf("%s");
             return at<0?seconds+" "+text:text.substring(0,at)+seconds+text.substring(at+2);
         }
         /** The Version subtitle: "v0.7.7 · Wired" or "v0.7.7 · Wireless"; Unavailable without a record. */
@@ -479,7 +496,7 @@ public final class Pcm4acPage {
     }
     static final class Panel extends ListMenu implements Pcm4acSettings.UiListener {
         final ListMenu stock;final Label title,status;final Row[] rows=new Row[ROWS];final Text labels=new Text(displayLocale());
-        final Flags flags=new Flags();final Popup popup,profiles,waits;
+        final Flags flags=new Flags();final Popup popup,profiles,waits,navWaits;
         /** The cockpit picture of this screen; null keeps the stock car picture (0.6.1 look). */
         Cockpit cockpit;
         /** The CAR-list entry that opens this page (set by Entry). */
@@ -502,7 +519,7 @@ public final class Pcm4acPage {
             for(int i=0;i<ORDER.length;i++){int id=ORDER[i];rows[id]=new Row(this,id);add(rows[id]);}
             // Save status, right-aligned in the title bar (stock info label: font 2, CAR colour 2).
             status=label(300,7,480,35,2,28,INFO_COLORS);status.setWidgetName(STATUS);status.setHAlign(2);
-            popup=new Popup(this,Popup.VIEW);profiles=new Popup(this,Popup.DISPLAY);waits=new Popup(this,Popup.WAIT);
+            popup=new Popup(this,Popup.VIEW);profiles=new Popup(this,Popup.DISPLAY);waits=new Popup(this,Popup.WAIT);navWaits=new Popup(this,Popup.NAV_WAIT);
             refresh();status.setVisible(false);setVisible(false);
         }
         public void changed() {
@@ -586,6 +603,9 @@ public final class Pcm4acPage {
             boolean wired=record!=null && "alt-screen".equals(record[1]);
             rows[WAIT].describe(wired?labels.t("Wireless CarPlay not installed"):labels.waitName(flags.currentWait(System.currentTimeMillis())));
             rows[WAIT].setEnabled(!wired);
+            // 0.7.18: the navigation start wait; lsd.sh reads it only in the wireless package.
+            rows[NAV_WAIT].describe(wired?labels.t("Wireless CarPlay not installed"):labels.navWaitName(flags.currentChoice(1,System.currentTimeMillis())));
+            rows[NAV_WAIT].setEnabled(!wired);
             // Unknown profile: only the first item stays live, to load the settings.
             rows[CLUSTER].setEnabled(!busy);
             for(int i=MODE;i<=ETA;i++)rows[i].setEnabled(known && !busy);
@@ -595,6 +615,7 @@ public final class Pcm4acPage {
             if(popup.open)popup.refresh(p);
             if(profiles.open)profiles.refresh(p);
             if(waits.open)waits.refresh(p);
+            if(navWaits.open)navWaits.refresh(p);
             if(open)cockpit(p);
             // 0.6.7: every changed widget repaints, not only the list.
             status.setInvalid(true);
@@ -672,7 +693,7 @@ public final class Pcm4acPage {
         }
         void close(boolean focus) {
             if(!open)return;
-            popup.close(false);profiles.close(false);waits.close(false);
+            popup.close(false);profiles.close(false);waits.close(false);navWaits.close(false);
             open=false;Pcm4acSettings.unobserve(this);
             try {Pcm4acPairWindow.listen(null);}catch(Throwable missing){}
             setVisible(false);status.setVisible(false);stock.setVisible(stockVisible);
@@ -704,12 +725,13 @@ public final class Pcm4acPage {
         public void touchScreenMoved(GestureEvent e,int x,int y){if(shownPopup()==null)super.touchScreenMoved(e,x,y);}
         public void touchScreenFlicked(GestureEvent e,int x,int y){if(shownPopup()==null)super.touchScreenFlicked(e,x,y);}
         /** The open choice popup, or null. */
-        Popup shownPopup(){return popup.open?popup:profiles.open?profiles:waits.open?waits:null;}
+        Popup shownPopup(){return popup.open?popup:profiles.open?profiles:waits.open?waits:navWaits.open?navWaits:null;}
         /** Hands the knob back to the page after the popup closes. */
         void refocus(){requestDDSFocus(this,getDDSFocusPriority());}
         void selected(int id) {
             if(id==VERSION)return;
             if(id==WAIT){waits.show(Pcm4acSettings.currentProfile());return;}
+            if(id==NAV_WAIT){navWaits.show(Pcm4acSettings.currentProfile());return;}
             if(id==PAIR) {
                 Pcm4acPairWindow.toggle();refresh();
                 health("PAIR "+pairView()[0]);
@@ -736,10 +758,12 @@ public final class Pcm4acPage {
             apply(action);
         }
         /** Queues wait=seconds for the keeper (0.7.9). */
-        void chooseWait(int seconds) {
+        void chooseWait(int seconds){chooseWait(0,seconds);}
+        /** Queues Flags choice c (wait= or navwait=, 0.7.18) for the keeper. */
+        void chooseWait(int c,int seconds) {
             long now=System.currentTimeMillis();
-            flagFailed=!flags.requestWait(seconds,now);uiRefused=false;refresh();
-            health((flagFailed?"NOT QUEUED ":"QUEUED ")+"wait="+seconds);
+            flagFailed=!flags.requestChoice(c,seconds,now);uiRefused=false;refresh();
+            health((flagFailed?"NOT QUEUED ":"QUEUED ")+Flags.CHOICE_KEYS[c]+"="+seconds);
         }
         void apply(String action) {
             boolean accepted=Pcm4acSettings.selectFromUi(action);uiRefused=!accepted;flagFailed=false;refresh();
@@ -823,14 +847,16 @@ public final class Pcm4acPage {
      */
     static final class Popup extends WidgetContainer {
         /** VIEW: the cluster view (3 choices); DISPLAY: the cluster display profile (2 choices);
-         * WAIT: the wireless start wait (Flags.WAITS, 4 choices, 0.7.9). */
-        static final int VIEW=0,DISPLAY=1,WAIT=2;
+         * WAIT: the wireless start wait (Flags.WAITS, 4 choices, 0.7.9);
+         * NAV_WAIT: the navigation start wait (Flags.NAV_WAITS, 4 choices, 0.7.18).
+         * WAIT and NAV_WAIT are Flags choice kind-WAIT. */
+        static final int VIEW=0,DISPLAY=1,WAIT=2,NAV_WAIT=3;
         final Panel panel;final int kind;final ListMenu list;final Button closer;final Label heading;
         final Button[] choices;final Tick[] ticks;final Label[] names;
         boolean open;
         Popup(Panel panel,int kind) {
-            super(5,20,790,417);this.panel=panel;this.kind=kind;setWidgetName(kind==VIEW?POPUP:kind==DISPLAY?PROFILES:WAIT_POPUP);
-            int n=kind==VIEW?3:kind==DISPLAY?2:Flags.WAITS.length;choices=new Button[n];ticks=new Tick[n];names=new Label[n];
+            super(5,20,790,417);this.panel=panel;this.kind=kind;setWidgetName(kind==VIEW?POPUP:kind==DISPLAY?PROFILES:kind==WAIT?WAIT_POPUP:NAV_WAIT_POPUP);
+            int n=kind==VIEW?3:kind==DISPLAY?2:Flags.CHOICES[kind-WAIT].length;choices=new Button[n];ticks=new Tick[n];names=new Label[n];
             // A stock container renderer, as every stock container has: without one the
             // children's renderers find no parent drawable and the first paint throws
             // (LabelRenderer.initRoot NullPointerException, 0.6.5 cluster view popup).
@@ -839,7 +865,7 @@ public final class Pcm4acPage {
             add(image(212,0,0,20,60,1,1));add(image(211,20,0,750,60,750,1));add(image(213,770,0,20,60,1,1));
             add(image(209,0,60,20,327,1,163.5f));add(image(208,20,60,750,327,750,327));add(image(210,770,60,20,327,1,163.5f));
             add(image(206,0,387,20,30,1,1));add(image(205,20,387,750,30,750,1));add(image(207,770,387,20,30,1,1));
-            heading=label(36,10,670,50,0,35,null);heading.setText(panel.labels.t(kind==VIEW?"Cluster view":kind==DISPLAY?"Cluster display":"Wireless start wait"));add(heading);
+            heading=label(36,10,670,50,0,35,null);heading.setText(panel.labels.t(kind==VIEW?"Cluster view":kind==DISPLAY?"Cluster display":kind==WAIT?"Wireless start wait":"Navigation start wait"));add(heading);
             closer=new Button(715,15,51,43){public void fireEvent(){
                 try{Popup.this.close(true);}catch(Throwable failure){health("ERROR action "+where(failure));}}};
             closer.setLongPressTime(0);
@@ -855,7 +881,7 @@ public final class Pcm4acPage {
                 row.setLongPressTime(0);row.setRenderer(new GroupButtonRenderer(row));
                 HGroup line=new HGroup(0,0,756,68);line.setRenderer(new HGroupRenderer(line));line.setItemSpacing(new int[]{21,10,35});
                 names[i]=label(20,0,664,68,1,50,null);names[i].setButtonType(1);names[i].setTouchAreaMode(1);
-                names[i].setText(kind==VIEW?panel.labels.modeName(i):kind==DISPLAY?panel.labels.profileName(i):panel.labels.waitName(Flags.WAITS[i],true));
+                names[i].setText(kind==VIEW?panel.labels.modeName(i):kind==DISPLAY?panel.labels.profileName(i):panel.labels.choiceName(kind-WAIT,Flags.CHOICES[kind-WAIT][i],true));
                 ticks[i]=new Tick(panel,-1-i,true);ticks[i].owner=this;
                 line.add(names[i]);line.add(ticks[i]);row.add(line);
                 choices[i]=row;list.add(row);
@@ -871,11 +897,11 @@ public final class Pcm4acPage {
         }
         /** The current choice: the view of profile p, or the saved display profile; -1 unknown. */
         int current(int p) {
-            if(kind==WAIT){int w=panel.flags.currentWait(System.currentTimeMillis());
-                for(int i=0;i<Flags.WAITS.length;i++)if(Flags.WAITS[i]==w)return i;return -1;}
+            if(kind>=WAIT){int[] values=Flags.CHOICES[kind-WAIT];int w=panel.flags.currentChoice(kind-WAIT,System.currentTimeMillis());
+                for(int i=0;i<values.length;i++)if(values[i]==w)return i;return -1;}
             return kind==VIEW?(p>=0?Panel.choice(p):-1):Pcm4acSettings.currentCluster();
         }
-        String what(){return kind==VIEW?"cluster view":kind==DISPLAY?"cluster display":"start wait";}
+        String what(){return kind==VIEW?"cluster view":kind==DISPLAY?"cluster display":kind==WAIT?"start wait":"navigation wait";}
         void refresh(int p){int c=current(p);for(int i=0;i<ticks.length;i++)ticks[i].checked(c>=0 && i==c);}
         void show(int p) {
             if(open)return;
@@ -909,8 +935,9 @@ public final class Pcm4acPage {
         void chosen(int choice) {
             int p=Pcm4acSettings.currentProfile(),c=current(p);
             close(true);
-            // 0.7.9: the start wait goes to the root keeper (Flags), not the settings database.
-            if(kind==WAIT){if(choice!=c)panel.chooseWait(Flags.WAITS[choice]);else panel.refresh();return;}
+            // 0.7.9: the start wait goes to the root keeper (Flags), not the settings database
+            // (0.7.18: the navigation wait too).
+            if(kind>=WAIT){if(choice!=c)panel.chooseWait(kind-WAIT,Flags.CHOICES[kind-WAIT][choice]);else panel.refresh();return;}
             if(c<0 || Pcm4acSettings.uiBusy()){panel.refresh();return;}
             if(choice==c){panel.refresh();return;}
             if(kind==DISPLAY){panel.apply(choice==1?"cluster-profile-cayenne":"cluster-profile-standard");return;}
@@ -1123,45 +1150,58 @@ public final class Pcm4acPage {
         static String statePath="/tmp/pcm4-flags-state",requestPath="/tmp/pcm4-flags-request";
         private final boolean[] pending=new boolean[KEYS.length],requested=new boolean[KEYS.length];
         private final long[] requestedAt=new long[KEYS.length];
-        /* 0.7.9: wait=15|10|5|1 (seconds, popup order), pending like a switch. */
-        static final int[] WAITS={15,10,5,1};
-        private int waitPending=15;private boolean waitRequested;private long waitAt;
+        /* Choices (seconds, popup order, the first the default), pending like a switch:
+         * 0.7.9 wait=15|10|5|1 (wireless start wait); 0.7.18 navwait=20|10|5|3
+         * (navigation start wait). */
+        static final String[] CHOICE_KEYS={"wait","navwait"};
+        static final int[][] CHOICES={{15,10,5,1},{20,10,5,3}};
+        static final int[] WAITS=CHOICES[0],NAV_WAITS=CHOICES[1];
+        private final int[] choicePending={CHOICES[0][0],CHOICES[1][0]};
+        private final boolean[] choiceRequested=new boolean[CHOICES.length];
+        private final long[] choiceAt=new long[CHOICES.length];
 
         /** The last wait=15|10|5|1 line; 15 without one. */
-        static int parseWait(String text) {
-            int wait=15;
-            if(text==null)return wait;
+        static int parseWait(String text){return parseChoice(text,0);}
+        /** The last valid KEY=value line of choice c; its default without one. */
+        static int parseChoice(String text,int c) {
+            int[] values=CHOICES[c];int value=values[0];
+            if(text==null)return value;
+            String key=CHOICE_KEYS[c]+"=";
             int start=0;
             while(start<text.length()) {
                 int end=text.indexOf('\n',start);if(end<0)end=text.length();
                 String line=text.substring(start,end).trim();start=end+1;
-                if(!line.startsWith("wait="))continue;
-                String v=line.substring(5).trim();
-                for(int i=0;i<WAITS.length;i++)if(String.valueOf(WAITS[i]).equals(v))wait=WAITS[i];
+                if(!line.startsWith(key))continue;
+                String v=line.substring(key.length()).trim();
+                for(int i=0;i<values.length;i++)if(String.valueOf(values[i]).equals(v))value=values[i];
             }
-            return wait;
+            return value;
         }
         /** The wait the row shows now. */
-        synchronized int currentWait(long now) {
-            int wait=parseWait(readState());
-            if(!waitRequested)return wait;
+        synchronized int currentWait(long now){return currentChoice(0,now);}
+        /** The value of choice c the row shows now. */
+        synchronized int currentChoice(int c,long now) {
+            int value=parseChoice(readState(),c);
+            if(!choiceRequested[c])return value;
             boolean waiting=new File(requestPath).exists();
-            if(wait==waitPending && !waiting)waitRequested=false;
-            else if(waiting || (now>=waitAt && now-waitAt<PENDING_MS))return waitPending;
-            else waitRequested=false;
-            return wait;
+            if(value==choicePending[c] && !waiting)choiceRequested[c]=false;
+            else if(waiting || (now>=choiceAt[c] && now-choiceAt[c]<PENDING_MS))return choicePending[c];
+            else choiceRequested[c]=false;
+            return value;
         }
         /** Queues wait=seconds with any switch still pending. */
-        synchronized boolean requestWait(int seconds,long now) {
-            boolean was=waitRequested;int old=waitPending;long oldAt=waitAt;
-            waitPending=seconds;waitRequested=true;waitAt=now;
+        synchronized boolean requestWait(int seconds,long now){return requestChoice(0,seconds,now);}
+        /** Queues choice c = seconds with any switch or choice still pending. */
+        synchronized boolean requestChoice(int c,int seconds,long now) {
+            boolean was=choiceRequested[c];int old=choicePending[c];long oldAt=choiceAt[c];
+            choicePending[c]=seconds;choiceRequested[c]=true;choiceAt[c]=now;
             if(writeRequest())return true;
-            waitRequested=was;waitPending=old;waitAt=oldAt;return false;
+            choiceRequested[c]=was;choicePending[c]=old;choiceAt[c]=oldAt;return false;
         }
         private boolean writeRequest() {
             StringBuffer b=new StringBuffer();
             for(int k=0;k<KEYS.length;k++)if(requested[k])b.append(KEYS[k]).append('=').append(pending[k]?'1':'0').append('\n');
-            if(waitRequested)b.append("wait=").append(waitPending).append('\n');
+            for(int c=0;c<CHOICES.length;c++)if(choiceRequested[c])b.append(CHOICE_KEYS[c]).append('=').append(choicePending[c]).append('\n');
             try {replace(requestPath,b.toString());return true;}
             catch(IOException failed){return false;}
         }

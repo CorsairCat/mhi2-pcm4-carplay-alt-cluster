@@ -841,12 +841,32 @@ if [ -f {WATCHER_DIR}/pcm4-bootcard.sh ] && [ -d /ramdisk/var/run ] && mkdir /ra
 	fi
 fi
 """.encode()
+# The 0.6.7-0.7.17 lsd.sh (v0.4.2 + LSD_WATCHER): installed on cars now, so a known variant.
+WIRED_LSD_0617 = "a6609df058807e06f213060e6650fc81875f342ae651709cd730f9ea56b0a94f"
+# 0.7.18: Navigation start wait (settings page -> keeper -> nav-wait.conf). The stock HMI
+# start-up waits up to WAIT_FOR_MAP_AVAILABLE ms for navigation before it starts the rest of
+# the HMI; the stock lsd.sh sets it to 20000 once. That line is replaced by these, which set
+# it once to the kept value (else 20000); navigation still loads after a shorter wait.
+STOCK_NAV_WAIT = b'VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=20000"\n'
+LSD_NAV_WAIT = b"""# PCM4 (0.7.18): Navigation start wait from the CarPlay settings page (stock 20000 ms).
+# No file, an unreadable file or any other value: stock. Built-ins only.
+PCM4_NAV_WAIT=20000
+if [ -f /mnt/persist/pcm4-wireless/nav-wait.conf ] && [ -r /mnt/persist/pcm4-wireless/nav-wait.conf ]; then
+	PCM4_NAV_CONF=
+	{ read PCM4_NAV_CONF; } 2>/dev/null < /mnt/persist/pcm4-wireless/nav-wait.conf
+	case "$PCM4_NAV_CONF" in
+	ms=3000|ms=5000|ms=10000) PCM4_NAV_WAIT=${PCM4_NAV_CONF#ms=} ;;
+	esac
+fi
+VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=$PCM4_NAV_WAIT"
+"""
 
 
 def replace_wired_lsd(files, record):
     """v0.6.7: the wired lsd.sh (the wired package) also starts
-    the installed boot-time SD card check, after the j9 start. The v0.4.2
-    wired lsd.sh stays a known variant, so an installed one is an upgrade."""
+    the installed boot-time SD card check, after the j9 start. 0.7.18: it
+    also passes the kept Navigation start wait to the HMI. The v0.4.2 and the
+    0.6.7-0.7.17 wired lsd.sh stay known variants, so an installed one is an upgrade."""
     new = None
     path = FULL
     old, mode = files[path + WIRED_LSD]
@@ -854,7 +874,13 @@ def replace_wired_lsd(files, record):
         raise ValueError("The wired lsd.sh is not the v0.4.2 one.")
     if not old.endswith(b"\nfi\n") or b"pcm4-bootcard" in old:
         raise ValueError("The wired lsd.sh does not end with the j9 start.")
-    new = old + LSD_WATCHER
+    if digest(old + LSD_WATCHER) != WIRED_LSD_0617:
+        raise ValueError("The v0.4.2 lsd.sh with the watcher is not the 0.6.7-0.7.17 one.")
+    if old.count(STOCK_NAV_WAIT) != 1 or old.count(b"WAIT_FOR_MAP_AVAILABLE") != 1:
+        raise ValueError("The wired lsd.sh does not set the stock navigation wait once.")
+    new = old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT) + LSD_WATCHER
+    if new.count(b"-DWAIT_FOR_MAP_AVAILABLE=") != 1:
+        raise ValueError("The navigation wait is not set once.")
     new_digest = digest(new)
     files[path + WIRED_LSD] = (new, mode)
     manifest, mmode = files[path + "manifest"]
@@ -874,8 +900,9 @@ def replace_wired_lsd(files, record):
     lines = registry.decode().splitlines()
     if f"{WIRED_LSD_PATH}|{WIRED_LSD_BASE}" not in lines:
         raise ValueError("The wired installer does not know the v0.4.2 wired lsd.sh.")
-    if f"{WIRED_LSD_PATH}|{new_digest}" not in lines:
-        registry += f"{WIRED_LSD_PATH}|{new_digest}\n".encode()
+    for known in (WIRED_LSD_0617, new_digest):
+        if f"{WIRED_LSD_PATH}|{known}" not in lines:
+            registry += f"{WIRED_LSD_PATH}|{known}\n".encode()
     files[REGISTRY] = (registry, rmode)
 
 

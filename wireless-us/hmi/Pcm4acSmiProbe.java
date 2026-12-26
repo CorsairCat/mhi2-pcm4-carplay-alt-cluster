@@ -40,8 +40,10 @@ public final class Pcm4acSmiProbe {
             } catch (Throwable error) {
                 detail = " check-error=" + error.getClass().getName();
             }
+            // 0.7.18: the navigation start wait the HMI got from lsd.sh (ms; "stock" = 20 s).
             log("smi probe class loaded enabled=" + enabled + detail
-                    + " vm=" + System.getProperty("java.vm.version"));
+                    + " vm=" + System.getProperty("java.vm.version")
+                    + " nav-wait=" + System.getProperty("WAIT_FOR_MAP_AVAILABLE", "stock"));
         } catch (Throwable ignored) {
             // Evidence is optional.
         }

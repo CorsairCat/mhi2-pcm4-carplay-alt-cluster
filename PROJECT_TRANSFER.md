@@ -1,10 +1,10 @@
 # PCM4 CarPlay project transfer
 
-Updated 2026-12-25 (known issues and versions up to wireless 0.7.17); body last revised 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. The working branch has ongoing wired and wireless changes. Preserve unrelated workspace edits. Keep extracted firmware, third-party payloads, raw diagnostic archives and experimental SD images under `private/` or in the approved local evidence store. This note records results and reproduction paths without copying phone identifiers or raw dumps.
+Updated 2026-12-26 (known issues and versions up to wireless 0.7.18); body last revised 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. The working branch has ongoing wired and wireless changes. Preserve unrelated workspace edits. Keep extracted firmware, third-party payloads, raw diagnostic archives and experimental SD images under `private/` or in the approved local evidence store. This note records results and reproduction paths without copying phone identifiers or raw dumps.
 
-## Known issues (2026-12-25, wireless 0.7.17)
+## Known issues (2026-12-26, wireless 0.7.18)
 
-Status as of branch `wireless-0.7.17` (commit `1b78651`). Versions 0.7.13–0.7.17 are on origin branches `wireless-0.7.13` … `wireless-0.7.17`, which the user merges in order. Per-version build details are in `docs/REGION_PORTING.md` → Versions.
+Status as of branch `wireless-0.7.18`. Versions 0.7.13–0.7.18 are on origin branches `wireless-0.7.13` … `wireless-0.7.18`, which the user merges in order. Per-version build details are in `docs/REGION_PORTING.md` → Versions.
 
 ### Cluster
 - **Cluster media page stays empty: wired and wireless, US MU1476.**
@@ -27,6 +27,11 @@ Status as of branch `wireless-0.7.17` (commit `1b78651`). Versions 0.7.13–0.7.
   - CarPlay telephony (forwarded since 0.7.15) feeds only the HMI status bar (`PhoneSignalQualityHandler`, model 4638).
   - MU0815 and MU1476 send the same messages. A bridge into the cluster messages was proposed; **the user decided to skip it** (2026-12-25).
 - **Cluster next/previous on the CN family (MU0815/0816/0818):** fixed in 0.7.17 (`PatchSkip` + `Pcm4acCarplaySkip`, CN jar `3fd8f1dd`), **not car-tested**. MU1101 and later already had it in stock.
+
+### Start-up
+- **Navigation start wait (0.7.18, not car-tested).** The stock HMI start-up blocks up to `WAIT_FOR_MAP_AVAILABLE` (20 s, set in `lsd.sh`) for navigation before phone, car data, STARTUP FINISHED and the SI DSI; on US MU1476 about 15 s per boot (nav domain 17 s, ready 32 s). The settings row sets 20 / 10 / 5 / 3 s through `nav-wait.conf`, read by `lsd.sh` at the next start.
+  - **Open:** whether `/mnt/persist` is mounted when `lsd.sh` runs (if not, the stock 20 s applies; the `nav-wait=` value in the `smi probe class loaded` line of `hmi-log.txt` shows it), how much earlier CarPlay starts, and whether a short wait slows navigation itself or anything else waits for it.
+  - Navigation coded off (`setSysConstBool(459)` → `disableDomain(6)`) was rejected: it removes the cluster map and turn-by-turn contexts our cluster features need.
 
 ### Wireless sessions
 - **CN wireless drops after a few minutes:** the iPhone stops its keep-alive about 8 s after its Bluetooth link drops; libairplay ends the session after 30 s. Cause on the iPhone side unknown; needs a sysdiagnose right after a drop.
@@ -660,6 +665,7 @@ Evidence is under `pcm4-tests/logs/` on SD1, especially the newest `wireless-evi
 
 - **Release rule (2026-12-21, from 0.6.16 r3 on):** every wireless card, regional and universal, carries `pcm4-log.txt` in its top folder (boot logs from the install card) and the GEM Advanced WLAN coding items (status + enable). See `docs/REGION_PORTING.md` → Versions.
 - **Source tree (2026-12-22):** `stage6/` moved to `wired/installer/`, `stage7/` to `wired/settings-page/`, and the wired hook headers `pcm4_db_snapshot.h` and `pcm4_safe_area.h` to `native/` (see `wired/README.md`). On-card and on-unit names (`stage6-*` actions, `pcm4-tests/stage6`, `Stage6*` classes, jar names) and the build host's `pcm4-project/stage6`/`stage7` folders are unchanged. The QNX wired hook builds byte-identical (aa60e1b9) from both layouts; the 216-profile host test passes in both. Older entries below keep the old paths.
+- **0.7.18 (2026-12-26, built, not car-tested; branch `wireless-0.7.18`):** Navigation start wait row on the settings page (20 / 10 / 5 / 3 s → `nav-wait.conf` → `lsd.sh` sets `-DWAIT_FOR_MAP_AVAILABLE` once). Jars: the shipped 0.7.17 jars with `Pcm4acPage*` and `Pcm4acSmiProbe` recompiled (CN `8071254c`, US `707a6ea2`); installed `lsd.sh` `ebb6fb5a`. Every other component as 0.7.17. Tests 114/115 (known `ucard-asis`), including 0.7.17 → 0.7.18 upgrades on all 7 profiles. Universal card `a36ec067`.
 - **0.7.17 (2026-12-25, built, not car-tested; branch `wireless-0.7.17`):** faster wireless start (daemon `a8fb5e04`): the stall watchdog stands aside after 0x4300 and the start follows the chosen wait, so at a 1 s wait a normal boot opens CarPlay about 12 s after start-up finished, like wired. Repack the same day: CN-family cluster next/previous into CarPlay (`PatchSkip`, CN jar `3fd8f1dd`; US jar unchanged; US cards byte-identical, CN and universal `b159d091` new). Tests 107/108 (known `ucard-asis`).
 - **0.7.16 (2026-12-25, not car-tested):** an iPhone plugged in by cable during wireless CarPlay only charges (SI change); cluster song/source log (`PatchNp`: `np bap …` lines).
 - **0.7.15 (2026-12-25, not car-tested):** iPhone phone and call state into the stock CarPlay service as wired (hook `fdb797df`); wired CarPlay when the car starts with the cable in; no automatic iPod re-activation during wireless CarPlay; HMI input counts in the boot log; quieter hotspot log.

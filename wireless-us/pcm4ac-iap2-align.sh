@@ -66,6 +66,10 @@
 #     the car Wi-Fi before CarPlay starts) writes wifi-settle.conf
 #     (seconds=N; 15, the default, removes it); the daemon reads it when its
 #     next hold begins. The state file gains wait=N.
+#     0.7.18: navwait=3|5|10|20 (Navigation start wait, seconds the stock HMI
+#     start-up waits for navigation) writes nav-wait.conf (ms=N000; 20, the
+#     default, removes it); lsd.sh passes it to the HMI as
+#     -DWAIT_FOR_MAP_AVAILABLE at the next start. The state file gains navwait=N.
 #   - Motion calibration: /tmp/pcm4-motion-calibration (from the HMI; small,
 #     numbers only) is kept in motion-calibration; at boot the kept file is
 #     copied back to /tmp before the HMI looks for it.
@@ -506,6 +510,28 @@ apply_wait() {
     esac
 }
 
+# 0.7.18: navwait=3|5|10|20 -> nav-wait.conf (20 = stock = no file).
+apply_navwait() {
+    v=$(sed -n 's/^navwait=\([0-9][0-9]*\)$/\1/p' "$flags_request" 2>/dev/null | sed -n '$p')
+    case $v in
+    3|5|10)
+        [ "$(nav_wait)" = "$v" ] && return 0
+        { echo "ms=${v}000" > "$state/nav-wait.conf.new" &&
+            mv -f "$state/nav-wait.conf.new" "$state/nav-wait.conf"; } 2>/dev/null &&
+            say "setting navwait=$v: nav-wait.conf written" ;;
+    20)
+        [ ! -f "$state/nav-wait.conf" ] ||
+            { rm -f "$state/nav-wait.conf" 2>/dev/null && say "setting navwait=20: nav-wait.conf removed"; } ;;
+    esac
+}
+
+# The navigation wait lsd.sh will pass at the next start: 3, 5 or 10 from
+# nav-wait.conf, else 20 (stock).
+nav_wait() {
+    w=$(sed -n 's/^ms=\([0-9][0-9]*\)000$/\1/p' "$state/nav-wait.conf" 2>/dev/null | sed -n '$p')
+    case $w in 3|5|10) echo "$w" ;; *) echo 20 ;; esac
+}
+
 # The wait the daemon will use: 1, 5 or 10 from wifi-settle.conf, else 15.
 settle_wait() {
     w=$(sed -n 's/^seconds=\([0-9][0-9]*\)$/\1/p' "$state/wifi-settle.conf" 2>/dev/null | sed -n '$p')
@@ -524,6 +550,7 @@ flag_state() {
     echo "zoom=$z"
     echo "tbt=$t"
     echo "wait=$(settle_wait)"
+    echo "navwait=$(nav_wait)"
 }
 
 keep_once() {
@@ -534,6 +561,7 @@ keep_once() {
         apply_flag zoom cluster-zoom.disabled 0
         apply_flag tbt cluster-tbt.disabled 0
         apply_wait
+        apply_navwait
     fi
     [ ! -e "$flags_request" ] || rm -f "$flags_request" 2>/dev/null
     flag_state > "$flags_state.new" 2>/dev/null && mv -f "$flags_state.new" "$flags_state" 2>/dev/null

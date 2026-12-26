@@ -190,7 +190,8 @@ def check_jar(jar):
     page = b"".join(body for name, body in classes.items() if name.startswith(PAGE_PREFIX))
     for marker in (b"/tmp/pcm4-flags-request", b"/tmp/pcm4-flags-state", b"Vehicle data",
                    b"Car app", b"Motion data", b"Turn guidance",  # 0.6.7 short labels
-                   b"Wireless start wait"):  # 0.7.9 row; 0.7.11 shipped without it (stale base jar)
+                   b"Wireless start wait",  # 0.7.9 row; 0.7.11 shipped without it (stale base jar)
+                   b"Navigation start wait", b"navwait"):  # 0.7.18 row
         if marker not in page:
             raise ValueError(f"{jar}: Pcm4acPage lacks {marker.decode()!r}.")
 
