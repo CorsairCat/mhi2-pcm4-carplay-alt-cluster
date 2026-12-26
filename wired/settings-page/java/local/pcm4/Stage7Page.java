@@ -85,28 +85,28 @@ public final class Stage7Page {
     }
 
     static final class Text {
-        // English message key, German, French, Italian, Spanish.
+        // English message key, German, French, Italian, Spanish, Russian.
         private static final String[][] EUROPEAN={
-            {"CarPlay settings","CarPlay-Einstellungen","Réglages CarPlay","Impostazioni CarPlay","Ajustes de CarPlay"},
-            {"Cluster CarPlay override","CarPlay im Kombiinstrument","CarPlay au combiné","CarPlay nel quadro strumenti","CarPlay en el cuadro de instrumentos"},
-            {"Mode: ","Modus: ","Mode : ","Modalità: ","Modo: "},
-            {"unknown","unbekannt","inconnu","sconosciuta","desconocido"},
-            {"Map only","Nur Karte","Carte seule","Solo mappa","Solo mapa"},
-            {"Instructions only","Nur Navigationshinweise","Guidage seul","Solo indicazioni","Solo indicaciones"},
-            {"Map + instructions","Karte und Navigationshinweise","Carte et guidage","Mappa e indicazioni","Mapa e indicaciones"},
-            {"Speed limit","Tempolimit","Limitation de vitesse","Limite di velocità","Límite de velocidad"},
-            {"Arrival info (ETA)","Voraussichtliche Ankunft","Heure d’arrivée estimée","Arrivo previsto","Hora estimada de llegada"},
-            {"Back to vehicle settings","Zurück zu den Fahrzeugeinstellungen","Retour aux réglages du véhicule","Torna alle impostazioni del veicolo","Volver a los ajustes del vehículo"},
-            {" - unavailable"," – nicht verfügbar"," – indisponible"," – non disponibile"," – no disponible"},
-            {" (phone default)"," (Telefoneinstellung)"," (selon le téléphone)"," (come sul telefono)"," (según el teléfono)"},
-            {"Database not loaded","Einstellungen nicht geladen","Réglages non chargés","Impostazioni non caricate","Ajustes sin cargar"},
-            {"Settings loaded","Einstellungen geladen","Réglages chargés","Impostazioni caricate","Ajustes cargados"},
-            {"Saving settings...","Einstellungen werden gespeichert…","Enregistrement des réglages…","Salvataggio impostazioni…","Guardando ajustes…"},
-            {"Settings saved","Einstellungen gespeichert","Réglages enregistrés","Impostazioni salvate","Ajustes guardados"},
-            {"Saved ON - reconnect CarPlay to apply","Aktiviert. CarPlay neu verbinden.","Activé. Reconnectez CarPlay.","Attivato. Ricollega CarPlay.","Activado. Vuelve a conectar CarPlay."},
-            {"Saved OFF - reconnect CarPlay to apply","Deaktiviert. CarPlay neu verbinden.","Désactivé. Reconnectez CarPlay.","Disattivato. Ricollega CarPlay.","Desactivado. Vuelve a conectar CarPlay."},
-            {"Unable to save settings","Speichern fehlgeschlagen","Échec de l’enregistrement","Salvataggio non riuscito","No se pudieron guardar los ajustes"},
-            {"Settings unavailable - try again","Einstellungen nicht verfügbar. Erneut versuchen.","Réglages indisponibles. Réessayez.","Impostazioni non disponibili. Riprova.","Ajustes no disponibles. Inténtalo de nuevo."}
+            {"CarPlay settings","CarPlay-Einstellungen","Réglages CarPlay","Impostazioni CarPlay","Ajustes de CarPlay","Настройки CarPlay"},
+            {"Cluster CarPlay override","CarPlay im Kombiinstrument","CarPlay au combiné","CarPlay nel quadro strumenti","CarPlay en el cuadro de instrumentos","CarPlay на приборной панели"},
+            {"Mode: ","Modus: ","Mode : ","Modalità: ","Modo: ","Режим: "},
+            {"unknown","unbekannt","inconnu","sconosciuta","desconocido","неизвестно"},
+            {"Map only","Nur Karte","Carte seule","Solo mappa","Solo mapa","Только карта"},
+            {"Instructions only","Nur Navigationshinweise","Guidage seul","Solo indicazioni","Solo indicaciones","Только подсказки"},
+            {"Map + instructions","Karte und Navigationshinweise","Carte et guidage","Mappa e indicazioni","Mapa e indicaciones","Карта и подсказки"},
+            {"Speed limit","Tempolimit","Limitation de vitesse","Limite di velocità","Límite de velocidad","Ограничение скорости"},
+            {"Arrival info (ETA)","Voraussichtliche Ankunft","Heure d’arrivée estimée","Arrivo previsto","Hora estimada de llegada","Время прибытия (ETA)"},
+            {"Back to vehicle settings","Zurück zu den Fahrzeugeinstellungen","Retour aux réglages du véhicule","Torna alle impostazioni del veicolo","Volver a los ajustes del vehículo","Назад к настройкам авто"},
+            {" - unavailable"," – nicht verfügbar"," – indisponible"," – non disponibile"," – no disponible"," – недоступно"},
+            {" (phone default)"," (Telefoneinstellung)"," (selon le téléphone)"," (come sul telefono)"," (según el teléfono)"," (как на телефоне)"},
+            {"Database not loaded","Einstellungen nicht geladen","Réglages non chargés","Impostazioni non caricate","Ajustes sin cargar","Настройки не загружены"},
+            {"Settings loaded","Einstellungen geladen","Réglages chargés","Impostazioni caricate","Ajustes cargados","Настройки загружены"},
+            {"Saving settings...","Einstellungen werden gespeichert…","Enregistrement des réglages…","Salvataggio impostazioni…","Guardando ajustes…","Сохранение…"},
+            {"Settings saved","Einstellungen gespeichert","Réglages enregistrés","Impostazioni salvate","Ajustes guardados","Настройки сохранены"},
+            {"Saved ON - reconnect CarPlay to apply","Aktiviert. CarPlay neu verbinden.","Activé. Reconnectez CarPlay.","Attivato. Ricollega CarPlay.","Activado. Vuelve a conectar CarPlay.","Включено. Переподключите CarPlay."},
+            {"Saved OFF - reconnect CarPlay to apply","Deaktiviert. CarPlay neu verbinden.","Désactivé. Reconnectez CarPlay.","Disattivato. Ricollega CarPlay.","Desactivado. Vuelve a conectar CarPlay.","Выключено. Переподключите CarPlay."},
+            {"Unable to save settings","Speichern fehlgeschlagen","Échec de l’enregistrement","Salvataggio non riuscito","No se pudieron guardar los ajustes","Не удалось сохранить"},
+            {"Settings unavailable - try again","Einstellungen nicht verfügbar. Erneut versuchen.","Réglages indisponibles. Réessayez.","Impostazioni non disponibili. Riprova.","Ajustes no disponibles. Inténtalo de nuevo.","Недоступно. Повторите попытку."}
         };
         final boolean chinese,traditional;
         private final int european;
@@ -116,7 +116,7 @@ public final class Stage7Page {
             String country=locale.getCountry();
             traditional="TW".equals(country)||"HK".equals(country)||"MO".equals(country);
             european="de".equals(language)?1:"fr".equals(language)?2:
-                "it".equals(language)?3:"es".equals(language)?4:0;
+                "it".equals(language)?3:"es".equals(language)?4:"ru".equals(language)?5:0;
         }
         String label(String en,String cn,String tw) {
             if(chinese)return traditional?tw:cn;

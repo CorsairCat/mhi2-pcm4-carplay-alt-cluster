@@ -185,45 +185,45 @@ public final class Stage7Page {
         return Locale.getDefault();
     }
 
-    /** Page strings: en, de, fr, it, es, zh-CN, zh-TW (en for any other PCM language). */
+    /** Page strings: en, de, fr, it, es, zh-CN, zh-TW, ru (en for any other PCM language). */
     static final class Text {
         static final String[][] S={
-            {"CarPlay settings","CarPlay-Einstellungen","Réglages CarPlay","Impostazioni CarPlay","Ajustes de CarPlay","CarPlay 设置","CarPlay 設定"},
-            {"Cluster map","Kombi-Karte","Carte au combiné","Mappa nel quadro","Mapa en el cuadro","仪表盘地图","儀錶板地圖"},
-            {"Show the map in the cluster","Karte im Kombi anzeigen","Afficher la carte au combiné","Mostra la mappa nel quadro","Mostrar el mapa en el cuadro","在仪表盘显示地图","在儀錶板顯示地圖"},
-            {"Cluster view","Anzeige im Kombi","Affichage au combiné","Vista nel quadro","Vista en el cuadro","仪表盘视图","儀錶板視圖"},
-            {"Map only","Nur Karte","Carte seule","Solo mappa","Solo mapa","仅地图","僅地圖"},
-            {"Instructions only","Nur Navigationshinweise","Guidage seul","Solo indicazioni","Solo indicaciones","仅导航提示","僅導航提示"},
-            {"Map + instructions","Karte und Navigationshinweise","Carte et guidage","Mappa e indicazioni","Mapa e indicaciones","地图和导航提示","地圖和導航提示"},
-            {"Speed limit","Tempolimit","Limitation de vitesse","Limite di velocità","Límite de velocidad","限速提示","限速提示"},
-            {"Show CarPlay speed limit","CarPlay-Tempolimit anzeigen","Afficher la limite CarPlay","Mostra il limite CarPlay","Mostrar el límite de CarPlay","显示 CarPlay 限速","顯示 CarPlay 限速"},
-            {"Arrival time","Ankunftszeit","Heure d’arrivée","Orario di arrivo","Hora de llegada","到达时间","抵達時間"},
-            {"Arrival time and distance left","Ankunftszeit und Restentfernung","Heure d’arrivée et distance","Orario e distanza residua","Hora de llegada y distancia","到达时间和剩余距离","抵達時間和剩餘距離"},
-            {"Follows the phone","Wie am Telefon","Selon le téléphone","Come sul telefono","Según el teléfono","跟随手机","依手機設定"},
-            {"Unavailable","Nicht verfügbar","Indisponible","Non disponibile","No disponible","不可用","無法使用"},
-            {"Settings not loaded - tap to load","Nicht geladen – tippen","Non chargés – toucher","Non caricate – tocca","Sin cargar: toca para cargar","尚未加载设置，点按加载","尚未載入設定，點按載入"},
-            {"Cluster display","Kombi-Display","Écran du combiné","Display del quadro","Pantalla del cuadro","仪表盘显示屏","儀錶板顯示屏"},
-            {"Standard","Standard","Standard","Standard","Estándar","标准","標準"},
-            {"Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958"},
-            {"Standard · after reconnect","Standard · neu verbinden","Standard · reconnexion","Standard · ricollega","Estándar · reconectar","标准 · 重连后生效","標準 · 重連後生效"},
-            {"Cayenne 958 · after reconnect","Cayenne 958 · neu verbinden","Cayenne 958 · reconnexion","Cayenne 958 · ricollega","Cayenne 958 · reconectar","Cayenne 958 · 重连后生效","Cayenne 958 · 重連後生效"},
-            {"Saved - reconnect CarPlay to apply","Gespeichert. CarPlay neu verbinden.","Enregistré. Reconnectez CarPlay.","Salvato. Ricollega CarPlay.","Guardado. Reconecta CarPlay.","已保存，请重新连接 CarPlay","已儲存，請重新連接 CarPlay"},
-            {"Cluster map and options","Kombi-Karte und Optionen","Carte au combiné et options","Mappa nel quadro e opzioni","Mapa del cuadro y opciones","仪表盘地图和选项","儀錶板地圖和選項"},
-            {"Back to vehicle settings","Zurück zu Einstellungen","Retour aux réglages","Torna alle impostazioni","Volver a los ajustes","返回车辆设置","返回車輛設定"},
-            {"Database not loaded","Einstellungen nicht geladen","Réglages non chargés","Impostazioni non caricate","Ajustes sin cargar","尚未加载设置","尚未載入設定"},
-            {"Settings loaded","Einstellungen geladen","Réglages chargés","Impostazioni caricate","Ajustes cargados","设置已加载","設定已載入"},
-            {"Saving settings...","Wird gespeichert…","Enregistrement…","Salvataggio…","Guardando…","正在保存…","正在儲存…"},
-            {"Settings saved","Einstellungen gespeichert","Réglages enregistrés","Impostazioni salvate","Ajustes guardados","设置已保存","設定已儲存"},
-            {"Saved ON - reconnect CarPlay to apply","Ein. CarPlay neu verbinden.","Activé. Reconnectez CarPlay.","Attivato. Ricollega CarPlay.","Activado. Reconecta CarPlay.","已开启，请重新连接 CarPlay","已開啟，請重新連接 CarPlay"},
-            {"Saved OFF - reconnect CarPlay to apply","Aus. CarPlay neu verbinden.","Désactivé. Reconnectez CarPlay.","Disattivato. Ricollega CarPlay.","Desactivado. Reconecta CarPlay.","已关闭，请重新连接 CarPlay","已關閉，請重新連接 CarPlay"},
-            {"Unable to save settings","Speichern fehlgeschlagen","Échec de l’enregistrement","Salvataggio non riuscito","No se pudo guardar","无法保存设置","無法儲存設定"},
-            {"Settings unavailable - try again","Nicht verfügbar. Erneut versuchen.","Indisponible. Réessayez.","Non disponibile. Riprova.","No disponible. Reinténtalo.","设置暂不可用，请重试","設定暫時無法使用，請重試"},
+            {"CarPlay settings","CarPlay-Einstellungen","Réglages CarPlay","Impostazioni CarPlay","Ajustes de CarPlay","CarPlay 设置","CarPlay 設定","Настройки CarPlay"},
+            {"Cluster map","Kombi-Karte","Carte au combiné","Mappa nel quadro","Mapa en el cuadro","仪表盘地图","儀錶板地圖","Карта на панели"},
+            {"Show the map in the cluster","Karte im Kombi anzeigen","Afficher la carte au combiné","Mostra la mappa nel quadro","Mostrar el mapa en el cuadro","在仪表盘显示地图","在儀錶板顯示地圖","Показать карту на панели"},
+            {"Cluster view","Anzeige im Kombi","Affichage au combiné","Vista nel quadro","Vista en el cuadro","仪表盘视图","儀錶板視圖","Вид на панели"},
+            {"Map only","Nur Karte","Carte seule","Solo mappa","Solo mapa","仅地图","僅地圖","Только карта"},
+            {"Instructions only","Nur Navigationshinweise","Guidage seul","Solo indicazioni","Solo indicaciones","仅导航提示","僅導航提示","Только подсказки"},
+            {"Map + instructions","Karte und Navigationshinweise","Carte et guidage","Mappa e indicazioni","Mapa e indicaciones","地图和导航提示","地圖和導航提示","Карта и подсказки"},
+            {"Speed limit","Tempolimit","Limitation de vitesse","Limite di velocità","Límite de velocidad","限速提示","限速提示","Ограничение скорости"},
+            {"Show CarPlay speed limit","CarPlay-Tempolimit anzeigen","Afficher la limite CarPlay","Mostra il limite CarPlay","Mostrar el límite de CarPlay","显示 CarPlay 限速","顯示 CarPlay 限速","Показывать ограничение скорости"},
+            {"Arrival time","Ankunftszeit","Heure d’arrivée","Orario di arrivo","Hora de llegada","到达时间","抵達時間","Время прибытия"},
+            {"Arrival time and distance left","Ankunftszeit und Restentfernung","Heure d’arrivée et distance","Orario e distanza residua","Hora de llegada y distancia","到达时间和剩余距离","抵達時間和剩餘距離","Время прибытия и остаток пути"},
+            {"Follows the phone","Wie am Telefon","Selon le téléphone","Come sul telefono","Según el teléfono","跟随手机","依手機設定","Как на телефоне"},
+            {"Unavailable","Nicht verfügbar","Indisponible","Non disponibile","No disponible","不可用","無法使用","Недоступно"},
+            {"Settings not loaded - tap to load","Nicht geladen – tippen","Non chargés – toucher","Non caricate – tocca","Sin cargar: toca para cargar","尚未加载设置，点按加载","尚未載入設定，點按載入","Не загружено – нажмите"},
+            {"Cluster display","Kombi-Display","Écran du combiné","Display del quadro","Pantalla del cuadro","仪表盘显示屏","儀錶板顯示屏","Дисплей панели"},
+            {"Standard","Standard","Standard","Standard","Estándar","标准","標準","Стандарт"},
+            {"Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958","Cayenne 958"},
+            {"Standard · after reconnect","Standard · neu verbinden","Standard · reconnexion","Standard · ricollega","Estándar · reconectar","标准 · 重连后生效","標準 · 重連後生效","Стандарт · после переподключения"},
+            {"Cayenne 958 · after reconnect","Cayenne 958 · neu verbinden","Cayenne 958 · reconnexion","Cayenne 958 · ricollega","Cayenne 958 · reconectar","Cayenne 958 · 重连后生效","Cayenne 958 · 重連後生效","Cayenne 958 · после переподкл."},
+            {"Saved - reconnect CarPlay to apply","Gespeichert. CarPlay neu verbinden.","Enregistré. Reconnectez CarPlay.","Salvato. Ricollega CarPlay.","Guardado. Reconecta CarPlay.","已保存，请重新连接 CarPlay","已儲存，請重新連接 CarPlay","Сохранено. Переподключите CarPlay."},
+            {"Cluster map and options","Kombi-Karte und Optionen","Carte au combiné et options","Mappa nel quadro e opzioni","Mapa del cuadro y opciones","仪表盘地图和选项","儀錶板地圖和選項","Карта на панели и опции"},
+            {"Back to vehicle settings","Zurück zu Einstellungen","Retour aux réglages","Torna alle impostazioni","Volver a los ajustes","返回车辆设置","返回車輛設定","Назад к настройкам авто"},
+            {"Database not loaded","Einstellungen nicht geladen","Réglages non chargés","Impostazioni non caricate","Ajustes sin cargar","尚未加载设置","尚未載入設定","Настройки не загружены"},
+            {"Settings loaded","Einstellungen geladen","Réglages chargés","Impostazioni caricate","Ajustes cargados","设置已加载","設定已載入","Настройки загружены"},
+            {"Saving settings...","Wird gespeichert…","Enregistrement…","Salvataggio…","Guardando…","正在保存…","正在儲存…","Сохранение…"},
+            {"Settings saved","Einstellungen gespeichert","Réglages enregistrés","Impostazioni salvate","Ajustes guardados","设置已保存","設定已儲存","Настройки сохранены"},
+            {"Saved ON - reconnect CarPlay to apply","Ein. CarPlay neu verbinden.","Activé. Reconnectez CarPlay.","Attivato. Ricollega CarPlay.","Activado. Reconecta CarPlay.","已开启，请重新连接 CarPlay","已開啟，請重新連接 CarPlay","Включено. Переподключите CarPlay."},
+            {"Saved OFF - reconnect CarPlay to apply","Aus. CarPlay neu verbinden.","Désactivé. Reconnectez CarPlay.","Disattivato. Ricollega CarPlay.","Desactivado. Reconecta CarPlay.","已关闭，请重新连接 CarPlay","已關閉，請重新連接 CarPlay","Выключено. Переподключите CarPlay."},
+            {"Unable to save settings","Speichern fehlgeschlagen","Échec de l’enregistrement","Salvataggio non riuscito","No se pudo guardar","无法保存设置","無法儲存設定","Не удалось сохранить"},
+            {"Settings unavailable - try again","Nicht verfügbar. Erneut versuchen.","Indisponible. Réessayez.","Non disponibile. Riprova.","No disponible. Reinténtalo.","设置暂不可用，请重试","設定暫時無法使用，請重試","Недоступно. Повторите попытку."},
         };
         final int column;
         Text(Locale locale) {
             String language=locale.getLanguage(),country=locale.getCountry();
             column="zh".equals(language)?("TW".equals(country)||"HK".equals(country)||"MO".equals(country)?6:5):
-                "de".equals(language)?1:"fr".equals(language)?2:"it".equals(language)?3:"es".equals(language)?4:0;
+                "de".equals(language)?1:"fr".equals(language)?2:"it".equals(language)?3:"es".equals(language)?4:"ru".equals(language)?7:0;
         }
         /** The string for an English key; the key itself if the table lacks it. */
         String t(String en) {

@@ -688,6 +688,21 @@ public final class Pcm4acPageTest {
                     && new Pcm4acPage.Text(java.util.Locale.TRADITIONAL_CHINESE).t("Cluster map and options").equals("儀錶板地圖和選項")
                     && new Pcm4acPage.Text(java.util.Locale.JAPAN).t("Cluster map and options").equals("メーター地図とオプション")
                     && new Pcm4acPage.Text(new java.util.Locale("ja", "")).t("Settings saved").equals("設定を保存しました")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).t("Cluster map and options").equals("Карта на панели и опции")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "")).t("Settings saved").equals("Настройки сохранены")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "KZ")).t("Settings saved").equals("Настройки сохранены")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).result("ERROR write").equals("Не удалось сохранить")
+                    && new Pcm4acPage.Text(java.util.Locale.US).result("ERROR write").equals("ERROR write")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).version(new String[]{"0.7.9", "alt-screen"}).equals("v0.7.9 · Проводной")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).version(new String[]{"0.7.9", "wireless"}).equals("v0.7.9 · Беспроводной")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).version(null).equals("Недоступно")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).pair(new int[]{Pcm4acPairWindow.OPEN, 95}).equals("Виден · 1:35 · нажмите: стоп")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).pair(new int[]{Pcm4acPairWindow.PAIRED, 0}).equals("Сопряжено – запуск CarPlay")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).modeName(0).equals("Только карта")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).modeName(1).equals("Только подсказки")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).modeName(2).equals("Карта и подсказки")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).profileName(0).equals("Стандарт")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).profileName(1).equals("Cayenne 958")
                     && !new Pcm4acPage.Text(java.util.Locale.GERMAN).t("Cluster map and options").startsWith("Cluster"),
                     "entry description strings");
                 Pcm4acPage.Panel bare = new Pcm4acPage.Panel(new ListMenu(319, 50, 481, 360), null);
@@ -905,7 +920,10 @@ public final class Pcm4acPageTest {
                 check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(10).equals("10 秒")
                     && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(15, true).equals("15 秒（默认）")
                     && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(15, true).equals("15 s (Standard)")
-                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(5, true).equals("5 s"), "wait text");
+                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(5, true).equals("5 s")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(10).equals("10 с")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(15, true).equals("15 с (по умолч.)")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(5, true).equals("5 с"), "wait text");
                 panel.record = new String[]{"0.7.9", "alt-screen"}; panel.refresh();
                 check(wait.subtitle().equals("Wireless CarPlay not installed") && !wait.isEnabled(), "wired: no wait");
                 panel.record = null; request.delete(); panel.refresh();
@@ -1089,6 +1107,7 @@ public final class Pcm4acPageTest {
                 { "it", "IT", "Impostazioni CarPlay", "Dati del veicolo", "App del veicolo", "Dati di movimento", "Zoom mappa", "Indicazioni di svolta", "Autonomia, carburante · ricollega", "Mappa nel quadro", "Mostra la mappa nel quadro", "Mappa più stabile · ricollega" },
                 { "es", "MX", "Ajustes de CarPlay", "Datos del vehículo", "App del vehículo", "Datos de movimiento", "Zoom del mapa", "Indicaciones de giro", "Autonomía, gasolina · reconectar", "Mapa en el cuadro", "Mostrar el mapa en el cuadro", "Mapa más estable · reconectar" },
                 { "ja", "JP", "CarPlay 設定", "車両データ", "車両アプリ", "モーションデータ", "地図ズーム", "進路案内", "航続距離と燃料 · 再接続後", "メーター地図", "メーターに地図を表示", "地図位置を安定化 · 再接続後" },
+                { "ru", "RU", "Настройки CarPlay", "Данные автомобиля", "Приложение авто", "Данные движения", "Масштаб карты", "Подсказки поворотов", "Запас хода, бак · переподключить", "Карта на панели", "Показать карту на панели", "Стабильнее карта · переподключить" },
                 { "ko", "KR", "CarPlay settings", "Vehicle data", "Car app", "Motion data", "Map zoom", "Turn guidance", "Range and fuel · after reconnect", "Cluster map", "Show the map in the cluster", "Steadier map · after reconnect" },
             };
             for (int k = 0; k < lang.length; k++) {
@@ -1113,10 +1132,14 @@ public final class Pcm4acPageTest {
             masks();
             cockpit(images, art, dir);
 
-            /* Every string has all eight languages (0.7.5: ja); "Tap to change" is gone (0.6.2). */
+            /* Every string has all nine languages (0.7.5: ja; ru); "Tap to change" is gone (0.6.2). */
             for (int i = 0; i < Pcm4acPage.Text.S.length; i++) {
-                check(Pcm4acPage.Text.S[i].length == 8, "columns " + Pcm4acPage.Text.S[i][0]);
-                for (int c = 0; c < 8; c++) check(Pcm4acPage.Text.S[i][c].length() > 0, "empty " + Pcm4acPage.Text.S[i][0]);
+                check(Pcm4acPage.Text.S[i].length == 9, "columns " + Pcm4acPage.Text.S[i][0]);
+                for (int c = 0; c < 9; c++) {
+                    check(Pcm4acPage.Text.S[i][c].length() > 0, "empty " + Pcm4acPage.Text.S[i][0]);
+                    if (Pcm4acPage.Text.S[i][0].indexOf("%s") >= 0) check(Pcm4acPage.Text.S[i][c].indexOf("%s") >= 0, "%s " + c);
+                    if (Pcm4acPage.Text.S[i][0].indexOf("%t") >= 0) check(Pcm4acPage.Text.S[i][c].indexOf("%t") >= 0, "%t " + c);
+                }
                 check(!Pcm4acPage.Text.S[i][0].equals("Tap to change"), "Tap to change row");
             }
         } finally {
@@ -1126,7 +1149,7 @@ public final class Pcm4acPageTest {
         }
         System.out.println("Pcm4acPageTest: ok (defaults vehicle=1 eap=0 motion=1 zoom=1 tbt=1, request merge/apply/expiry, "
             + "write failure, B1 layout beside the car picture with stock checkboxes, cluster view popup (choices, Back, close, "
-            + "leave), title bar status, Back key and item, reopen, en/de/fr/it/es/zh-CN/zh-TW strings; cockpit shown, hidden, "
+            + "leave), title bar status, Back key and item, reopen, en/de/fr/it/es/zh-CN/zh-TW/ja/ru strings; cockpit shown, hidden, "
             + "restored, fallbacks; dial preview follows the view and the cluster switch; 0.6.9 Cluster display row and popup, "
             + "row and entry subtitles as two plain labels, set before and after connect, heights 42/90 and 72/120 as the stock MultiLine)");
     }

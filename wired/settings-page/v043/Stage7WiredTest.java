@@ -625,6 +625,16 @@ public final class Stage7WiredTest {
                     "entry one-line height " + first.description.getHeight() + "/" + column.getHeight() + "/" + first.getHeight());
                 check(new Stage7Page.Text(java.util.Locale.SIMPLIFIED_CHINESE).t("Cluster map and options").equals("仪表盘地图和选项")
                     && new Stage7Page.Text(java.util.Locale.TRADITIONAL_CHINESE).t("Cluster map and options").equals("儀錶板地圖和選項")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).t("Cluster map and options").equals("Карта на панели и опции")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "")).t("Settings saved").equals("Настройки сохранены")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "KZ")).t("Settings saved").equals("Настройки сохранены")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).result("ERROR write").equals("Не удалось сохранить")
+                    && new Stage7Page.Text(java.util.Locale.US).result("ERROR write").equals("ERROR write")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).modeName(0).equals("Только карта")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).modeName(1).equals("Только подсказки")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).modeName(2).equals("Карта и подсказки")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).profileName(0).equals("Стандарт")
+                    && new Stage7Page.Text(new java.util.Locale("ru", "RU")).profileName(1).equals("Cayenne 958")
                     && !new Stage7Page.Text(java.util.Locale.GERMAN).t("Cluster map and options").startsWith("Cluster"),
                     "entry description strings");
                 Stage7Page.Panel bare = new Stage7Page.Panel(new ListMenu(319, 50, 481, 360), null);
@@ -896,6 +906,7 @@ public final class Stage7WiredTest {
                 { "fr", "CA", "Réglages CarPlay", "Écran du combiné", "Standard · reconnexion", "Carte au combiné", "Afficher la carte au combiné" },
                 { "it", "IT", "Impostazioni CarPlay", "Display del quadro", "Standard · ricollega", "Mappa nel quadro", "Mostra la mappa nel quadro" },
                 { "es", "MX", "Ajustes de CarPlay", "Pantalla del cuadro", "Estándar · reconectar", "Mapa en el cuadro", "Mostrar el mapa en el cuadro" },
+                { "ru", "RU", "Настройки CarPlay", "Дисплей панели", "Стандарт · после переподключения", "Карта на панели", "Показать карту на панели" },
                 { "ja", "JP", "CarPlay settings", "Cluster display", "Standard · after reconnect", "Cluster map", "Show the map in the cluster" },
             };
             for (int k = 0; k < lang.length; k++) {
@@ -920,10 +931,10 @@ public final class Stage7WiredTest {
             masks();
             cockpit(images, art, dir);
 
-            /* Every string has all seven languages; "Tap to change" is gone (0.6.2). */
+            /* Every string has all eight languages; "Tap to change" is gone (0.6.2). */
             for (int i = 0; i < Stage7Page.Text.S.length; i++) {
-                check(Stage7Page.Text.S[i].length == 7, "columns " + Stage7Page.Text.S[i][0]);
-                for (int c = 0; c < 7; c++) check(Stage7Page.Text.S[i][c].length() > 0, "empty " + Stage7Page.Text.S[i][0]);
+                check(Stage7Page.Text.S[i].length == 8, "columns " + Stage7Page.Text.S[i][0]);
+                for (int c = 0; c < 8; c++) check(Stage7Page.Text.S[i][c].length() > 0, "empty " + Stage7Page.Text.S[i][0]);
                 check(!Stage7Page.Text.S[i][0].equals("Tap to change"), "Tap to change row");
             }
         } finally {
@@ -933,7 +944,7 @@ public final class Stage7WiredTest {
         }
         System.out.println("Stage7WiredTest: ok (wired 0.4.7: no wireless items; Cluster display row and popup "
             + "(Standard / Cayenne 958, Back, close, topmost, refused request); B1 layout with stock checkboxes, cluster view "
-            + "popup, title bar status, Back key and item, en/de/fr/it/es/zh-CN/zh-TW strings; cockpit shown, hidden, restored, "
+            + "popup, title bar status, Back key and item, en/de/fr/it/es/zh-CN/zh-TW/ru strings; cockpit shown, hidden, restored, "
             + "fallbacks, own fade, bar crop; masked dial previews; save repaint; row and entry subtitles as two plain labels, set before and after connect, heights 42/90 and 72/120 as the stock MultiLine)");
     }
 }

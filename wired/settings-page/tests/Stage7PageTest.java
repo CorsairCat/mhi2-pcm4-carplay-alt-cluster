@@ -107,6 +107,14 @@ public final class Stage7PageTest {
                        "CarPlay nel quadro strumenti","Disattivato. Ricollega CarPlay.");
         localizedEntry(new java.util.Locale("es","ES"),"Ajustes de CarPlay",
                        "CarPlay en el cuadro de instrumentos","Desactivado. Vuelve a conectar CarPlay.");
+        localizedEntry(new java.util.Locale("ru","RU"),"Настройки CarPlay",
+                       "CarPlay на приборной панели","Выключено. Переподключите CarPlay.");
+        localizedEntry(new java.util.Locale("ru",""),"Настройки CarPlay",
+                       "CarPlay на приборной панели","Выключено. Переподключите CarPlay.");
+        localizedEntry(new java.util.Locale("ru","KZ"),"Настройки CarPlay",
+                       "CarPlay на приборной панели","Выключено. Переподключите CarPlay.");
+        check("Не удалось сохранить".equals(new Stage7Page.Text(new java.util.Locale("ru","RU")).result("ERROR write")));
+        check("ERROR write".equals(new Stage7Page.Text(java.util.Locale.US).result("ERROR write")));
         localizedEntry(new java.util.Locale("nl","NL"),"CarPlay settings",
                        "Cluster CarPlay override","Saved OFF - reconnect CarPlay to apply");
         ScreenWidget root=stock();ListMenu list=(ListMenu)Stage7Page.find(root,"listMenu");
