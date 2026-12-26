@@ -52,7 +52,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
   The last row shows the installed version and whether it is the wired or the wireless build.
 
-  It follows the PCM language: English, German, French, Italian, Spanish, Chinese and Japanese.
+  It follows the PCM language: English, German, French, Italian, Spanish, Chinese, Japanese and Russian.
 - **Safe install:**
   - every action checks the PCM's firmware files first, and refuses and changes nothing on any mismatch;
   - Restore stock puts back every original file.
