@@ -24,6 +24,7 @@
 #include <signal.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,7 @@ typedef int (*spawn_fn)(const char *, int, const int *, const void *,
                         char *const *, char *const *);
 typedef int (*system_fn)(const char *);
 typedef int (*open_fn)(const char *, int, ...);
+typedef int (*creat_fn)(const char *, mode_t);
 
 typedef void *(*job_alloc_fn)(void);
 typedef int (*job_enq_fn)(void *job, int oob);
@@ -84,8 +86,14 @@ struct si_adapter_table {
 #ifdef SI_STAGE2
     int32_t (*connect)(void *, uint32_t, uint32_t);
     int32_t (*carplay_device)(void *, uint32_t, uint32_t);
+    /* 0.7.16: iAP1 launch trigger (handler, log, device). The SI trampoline
+     * reads table_size first, so this slot must stay the last one at +32. */
+    int32_t (*iap1)(void *, uint32_t, uint32_t);
 #endif
 };
+#ifdef SI_STAGE2
+typedef char si_iap1_slot_offset[offsetof(struct si_adapter_table, iap1) == SI_SLOT_OFF_IAP1 ? 1 : -1];
+#endif
 
 static struct si_adapter_table g_table;
 #ifdef SI_STAGE2
@@ -130,6 +138,7 @@ static spawn_fn real_spawn;
 static system_fn real_system;
 static open_fn real_open;
 static open_fn real_open64;
+static creat_fn real_creat64;
 /* Two ABI prefix words, then the native FakeConnectJob virtual slots.
  * Used only by our freshly allocated NOOPs when explicitly enabled. */
 static uint32_t g_noop_vtable[2 + SI_MAX_JOB_SLOTS];
@@ -394,8 +403,38 @@ SI_EXPORT int open64(const char *path, int flags, ...) {
     return r;
 }
 
+/* ------------------------------------------------------------ creat64 */
+/* 0.7.16: SI writes its iAP1 launch flag with creat64(path, 0777) and closes
+ * it; nothing else in SI calls creat64. While a wireless session owns SI the
+ * launch flag is not written (the iPod driver would take the phone at the
+ * next enumeration); SI gets a descriptor for /dev/null instead. Only with an
+ * SI image that also carries the iAP1 trigger hook: without it SI would find
+ * no flag after its port reset and reset the port again. */
+SI_EXPORT int creat64(const char *path, mode_t mode) {
+    cfg_ensure();
+    if (!real_creat64) real_creat64 = (creat_fn)dlsym_next("creat64");
+#ifdef SI_STAGE2
+    if (g_cfg.env_on && g_cfg.wireless && si_guard_iap1_hook() &&
+        __sync_fetch_and_add(&g_stat.published, 0)) {
+        if (!real_open64) real_open64 = (open_fn)dlsym_next("open64");
+        if (real_open64 && si_control_iap1_file_hold(path)) {
+            int fd = real_open64("/dev/null", O_WRONLY, 0);
+            if (fd >= 0) return fd;
+        }
+    }
+#endif
+    if (!real_creat64) { errno = ENOSYS; return -1; }
+    return real_creat64(path, mode);
+}
+
 /* ------------------------------------------------------ slot handlers */
 #ifdef SI_STAGE2
+/* 0.7.16: entry of SI's iAP1 launch trigger. 1 = skip it (SI then takes its
+ * own "flags already exist" return: no request flag, no port reset). */
+static int32_t cb_iap1(void *handler, uint32_t log, uint32_t device) {
+    (void)handler; (void)log;
+    return g_cfg.wireless && si_control_iap1_hold(device);
+}
 static int32_t cb_prepare(void *self, uint32_t retry, uint32_t unused) {
     __sync_fetch_and_add(&g_stat.prepare_hits,1UL);
     return si_native_prepare(self,retry,unused);
@@ -597,6 +636,8 @@ static void *worker_main(void *arg) {
         fcntl(g_endpoint_lock,F_SETLK,&endpoint)) goto disabled;
     g_table.connect=si_native_connect;
     g_table.carplay_device=si_native_carplay_device;
+    g_table.iap1=cb_iap1;
+    log_line("SI image %s the iAP1 trigger hook", si_guard_iap1_hook() ? "carries" : "is without");
     uint64_t epoch=0;
     disabled_stage="system entropy";
     int random=real_open("/dev/urandom",O_RDONLY);

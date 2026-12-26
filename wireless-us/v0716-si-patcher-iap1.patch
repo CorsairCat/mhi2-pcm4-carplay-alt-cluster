@@ -1,0 +1,191 @@
+diff --git si_wireless_patcher.py si_wireless_patcher.py
+index d5eafff..8eaccf8 100644
+--- si_wireless_patcher.py
++++ si_wireless_patcher.py
+@@ -6,6 +6,12 @@ native symbols/globals via .dynsym, .rel.plt, .rel.dyn, and unique masked ARM
+ signatures, then builds the R+X 'SIHX' ABI-3 cave (CRC32-verified header + 5
+ trampolines) in place.
+ 
++0.7.16: on the Porsche PCM4 images a sixth hook sits at the entry of the iAP1
++launch trigger (CMediaConnectorHandler, "triggerIAP1"): adapter slot +32,
++consumed result 0 = the stock "flags already exist" return. Its trampoline
++also reads the adapter table size, so an adapter without that slot runs the
++stock function.
++
+ Exit codes:
+   0 - ready / patched
+   4 - foreign/unsupported smartphone_integrator (fail-closed; skip wireless)
+@@ -50,6 +56,12 @@ PCM4_MU1476_REARM_PRE = binascii.unhexlify('030053e3b4329f15033095170030d31503a0
+ PCM4_MU1476_REARM_POST = binascii.unhexlify('08c08ce2000c8de900c08de59fcbfeebf004c4e1f4d08de2')
+ PCM4_MU1476_REARM_NEW = binascii.unhexlify('2a3309e0')
+ 
++# 0.7.16: entry of the iAP1 launch trigger, up to its first call (flagsExist).
++# The same 44 bytes on all seven PCM4 images; r0 handler, r1 log, r2 device id.
++PCM4_TRIGGER_IAP1_CODE = 'f04f2de91cd04de20190a0e10280a0e14070dde503a0a0e14450dde50060a0e10710a0e1ec419fe50520a0e1'
++# Its three callers (device attach twice, deactivateDevice), MU1476 addresses.
++PCM4_TRIGGER_IAP1_CALLERS = (0x17f1b0, 0x17f220, 0x180784)
++
+ # Exact Porsche signatures for the guarded lifecycle and connection profile.
+ PCM4_MU1476_SI_SIGNATURES = {
+     'prepare': (0x181680, 'f04f2de9286090e50050a0e1c4d04de20170a0e10600a0e1881496e511a5ffeb383095e57c449fe5'),
+@@ -66,6 +78,7 @@ PCM4_MU1476_SI_SIGNATURES = {
+     'upsert': (0x170e5c, 'f04f2de95fdf4de21c689fe5053d8de22c308de50170a0e110389fe506608fe00050a0e108c89fe544208de5'),
+     'chk_app_ok': (0x16a834, 'b43390e5010053e30100000a0000a0e31eff2fe1030051e301f18f90faffffea110000ea0b0000ea050000eaffffffea'),
+     'chk_dev_app': (0x16a328, 'd0c190e504402de500005ce30d00000a014082e20030a0e3000053e30c0000ba0c0053e10a0000aad82190e5'),
++    'trigger_iap1': (0x17ecf8, PCM4_TRIGGER_IAP1_CODE),
+ }
+ 
+ # ER MU1394 (5.51.6 SR1) shares the MU1476 code layout from 0x165000 on:
+@@ -98,6 +111,7 @@ PCM4_MU0815_SI_SIGNATURES = {
+     'chk_app_ok': (0x1697e4, 'b43390e5010053e30100000a0000a0e31eff2fe1030051e301f18f90faffffea110000ea0b0000ea050000eaffffffea'),
+     'chk_dev_app': (0x1692d8, 'd0c190e504402de500005ce30d00000a014082e20030a0e3000053e30c0000ba0c0053e10a0000aad82190e5'),
+     'enum_conv': (0x170e70, '1c309fe5060050e30000a08303308fe01eff2f810c209fe5023083e0000193e7'),
++    'trigger_iap1': (0x17dd7c, PCM4_TRIGGER_IAP1_CODE),
+ }
+ 
+ PCM4_MU0815_SI_SITES = {
+@@ -115,6 +129,9 @@ PCM4_MU0815_SI_SITES = {
+     0x189f24: 0x188140,
+     0x189f3c: 0x188158,
+     0x1808e0: 0x17f960,
++    0x17f1b0: 0x17e234,
++    0x17f220: 0x17e2a4,
++    0x180784: 0x17f800,
+ }
+ 
+ # MU0816 (seen on train P0816, JP-market car; rel/CLU8_ASIA, 5.49.12 SR3) smartphone_integrator
+@@ -237,36 +254,46 @@ def enc_ldr_pc(rt, addr, lit_addr):
+     return 0xE59F0000 | (rt << 12) | off
+ 
+ 
+-def build_hook_trampoline(slot_off, entry_va, hook_va, root_va, displaced, consumed_result):
++def build_hook_trampoline(slot_off, entry_va, hook_va, root_va, displaced, consumed_result, sized=False):
++    # A branch to 'orig' is kept as its condition code until the label is known.
+     ins = [
+-        0xE92D0000 | MASK_R0R3_R12_LR,        # 0: stmfd sp!, {r0-r3,r12,lr}
+-        0,                                    # 1: ldr r12, [pc, #lit]
+-        0xE5900000 | (12 << 16) | (12 << 12), # 2: ldr r12, [r12, #0]
+-        0xE3500000 | (12 << 16) | 0,          # 3: cmp r12, #0
+-        0,                                    # 4: beq orig
+-        0xE5900000 | (12 << 16) | (12 << 12) | slot_off,  # 5: ldr r12, [r12, #slot_off]
+-        0xE3500000 | (12 << 16) | 0,          # 6: cmp r12, #0
+-        0,                                    # 7: beq orig
+-        0xE12FFF3C,                           # 8: blx r12
+-        0xE3500000,                           # 9: cmp r0, #0
+-        0,                                    # 10: beq orig
+-        0xE8BD0000 | MASK_R0R3_R12_LR,        # 11: ldmfd sp!, {r0-r3,r12,lr}
+-        0xE3A00000 | (consumed_result & 0xFF),# 12: mov r0, #consumed_result
+-        0xE12FFF1E,                           # 13: bx lr
+-        0xE8BD0000 | MASK_R0R3_R12_LR,        # 14: orig: ldmfd sp!, {r0-r3,r12,lr}
++        0xE92D0000 | MASK_R0R3_R12_LR,        # stmfd sp!, {r0-r3,r12,lr}
++        None,                                 # ldr r12, [pc, #lit]
++        0xE5900000 | (12 << 16) | (12 << 12), # ldr r12, [r12, #0]
++        0xE3500000 | (12 << 16) | 0,          # cmp r12, #0
++        (0,),                                 # beq orig
+     ]
++    if sized:
++        # 0.7.16: the slot must lie inside the adapter's table (table_size at
++        # +8). An older adapter has other data behind its shorter table.
++        ins.extend((
++            0xE59CE008,                       # ldr lr, [r12, #8]
++            0xE35E0000 | (slot_off + 4),      # cmp lr, #slot_off + 4
++            (3,),                             # bcc orig
++        ))
++    ins.extend((
++        0xE5900000 | (12 << 16) | (12 << 12) | slot_off,  # ldr r12, [r12, #slot_off]
++        0xE3500000 | (12 << 16) | 0,          # cmp r12, #0
++        (0,),                                 # beq orig
++        0xE12FFF3C,                           # blx r12
++        0xE3500000,                           # cmp r0, #0
++        (0,),                                 # beq orig
++        0xE8BD0000 | MASK_R0R3_R12_LR,        # ldmfd sp!, {r0-r3,r12,lr}
++        0xE3A00000 | (consumed_result & 0xFF),# mov r0, #consumed_result
++        0xE12FFF1E,                           # bx lr
++    ))
++    orig_idx = len(ins)
++    ins.append(0xE8BD0000 | MASK_R0R3_R12_LR) # orig: ldmfd sp!, {r0-r3,r12,lr}
+     w0, w1, w2 = struct.unpack_from('<3I', displaced, 0)
+     ins.extend((w0, w1, w2))
+     ins.append(enc_b(hook_va + len(ins) * 4, entry_va + 12))
+     lit_idx = len(ins)
+     ins.append(root_va)
+ 
+-    lit_addr = hook_va + lit_idx * 4
+-    orig_addr = hook_va + 14 * 4
+-    ins[1] = enc_ldr_pc(12, hook_va + 4, lit_addr)
+-    ins[4] = enc_b(hook_va + 16, orig_addr, cond=0)
+-    ins[7] = enc_b(hook_va + 28, orig_addr, cond=0)
+-    ins[10] = enc_b(hook_va + 40, orig_addr, cond=0)
++    ins[1] = enc_ldr_pc(12, hook_va + 4, hook_va + lit_idx * 4)
++    for i in range(orig_idx):
++        if isinstance(ins[i], tuple):
++            ins[i] = enc_b(hook_va + i * 4, hook_va + orig_idx * 4, cond=ins[i][0])
+     return b''.join(struct.pack('<I', w & 0xFFFFFFFF) for w in ins)
+ 
+ 
+@@ -632,6 +659,16 @@ def resolve_si(raw):
+             insn = struct.unpack_from('<I', raw, eligibility_off)[0]
+             if insn >> 24 != 0xeb or decode_bl(site, insn) != sigs[name]:
+                 return None, 'Porsche app eligibility callsite mismatch'
++
++        # 0.7.16: the three callers of the iAP1 launch trigger.
++        for caller in PCM4_TRIGGER_IAP1_CALLERS:
++            site = site_at(caller)
++            caller_off = v2f(loads, site)
++            if caller_off is None:
++                return None, 'Porsche iAP1 trigger callsite out of range'
++            insn = struct.unpack_from('<I', raw, caller_off)[0]
++            if insn >> 24 != 0xeb or decode_bl(site, insn) != sigs['trigger_iap1']:
++                return None, 'Porsche iAP1 trigger callsite mismatch'
+     for name, hexstr in SI_SIGS:
+         if name in sigs:
+             continue
+@@ -685,16 +722,20 @@ def resolve_si(raw):
+             return None, 'ev_ctor target outside RX'
+         ev_ctors.append(t)
+ 
+-    # 8. Verify all 5 hook prologues are PC-relative-free and branch-free
++    # 8. Verify all hook prologues are PC-relative-free and branch-free
++    # (name, entry, adapter slot, consumed result, trampoline checks table size)
+     hooks = (
+-        ('prepare',        prep_va,               12, 0),
+-        ('cleanup',        cln_va,                16, 0),
+-        ('job',            job_exec,              20, 0),
+-        ('connect',        sigs['connect'],       24, 0),
+-        ('carplay_device', sigs['carplay_device'],28, 1),
++        ('prepare',        prep_va,               12, 0, False),
++        ('cleanup',        cln_va,                16, 0, False),
++        ('job',            job_exec,              20, 0, False),
++        ('connect',        sigs['connect'],       24, 0, False),
++        ('carplay_device', sigs['carplay_device'],28, 1, False),
+     )
++    if 'trigger_iap1' in sigs:
++        # 0.7.16 (PCM4 only): returns 0, the stock "flags already exist" result.
++        hooks = hooks + (('iap1', sigs['trigger_iap1'], 32, 0, True),)
+     displaced = {}
+-    for hname, hva, _, _ in hooks:
++    for hname, hva, _, _, _ in hooks:
+         fo = rx_start + (hva - rx_va)
+         pro = check_safe_prologue(raw, fo)
+         if pro is None:
+@@ -789,10 +830,10 @@ def apply_si_stage2(stock_path, out_path):
+         edits.append((info['rearm_off'], info['rearm_new']))
+ 
+     hook_vas = {}
+-    for hname, hva, slot_off, consumed_res in info['hooks']:
++    for hname, hva, slot_off, consumed_res, sized in info['hooks']:
+         code = build_hook_trampoline(
+             slot_off, hva, cave_va + cursor, root_va,
+-            info['displaced'][hname], consumed_res,
++            info['displaced'][hname], consumed_res, sized,
+         )
+         cave[cursor:cursor + len(code)] = code
+         hook_vas[hname] = cave_va + cursor
+@@ -833,6 +874,7 @@ def apply_si_stage2(stock_path, out_path):
+     return 0, {
+         'status': 'patched',
+         'abi': SI_ABI,
++        'hooks': len(info['hooks']),
+         'cave_va': hex(cave_va),
+         'root_va': hex(root_va),
+         'crc32': hex(crc),

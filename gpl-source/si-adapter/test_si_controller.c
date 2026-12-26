@@ -404,7 +404,65 @@ static void hmi_refusal_blocks_auto_activate(void) {
     unsetenv("CARPLAY_SI_HMI_REFUSAL_PATH");
     puts("HMI popup refusal blocks automatic activation PASS");
 }
+/* 0.7.16: a USB iPhone plugged in during wireless CarPlay only charges. The
+ * iAP1 trigger hook and the launch flag file are held exactly while a wireless
+ * session owns SI; everything else is the stock path. */
+static void iap1_charge_only(void) {
+    static const char otg[]="/tmp/smFlagLaunch_iAP1_otg", port[]="/tmp/smFlagLaunch_iAP1_01_02",
+        force[]="/tmp/smFlagLaunch_iAP1_force", req[]="/tmp/smFlagLaunch_iAP1_request";
+    unsigned held=9, file_held=9, want=0, want_file=0;
+    struct mock m; init(&m);
+    /* No wireless phone: stock. */
+    assert(!si_control_iap1_hold(1) && !si_control_iap1_hold(0));
+    assert(!si_control_iap1_file_hold(otg) && !si_control_iap1_file_hold(req));
+    /* A published wireless phone without a session: USB devices stay stock,
+     * the wireless record itself never gets the iAP1 trigger. */
+    struct si_request add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
+    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(otg));
+    assert(si_control_iap1_hold(100)); ++want;
+    /* Session live: trigger held for the USB device, launch flags held. */
+    struct si_request activate=request(SI_ACTIVATE); struct si_reply r=execute(&m,&activate);
+    assert(r.result==SI_OK && r.session_generation);
+    si_control_child_started(r.session_generation,1234); m.child_alive=1; m.s.state=5; si_control_tick(&m);
+    assert(si_control_iap1_hold(1)); ++want;
+    assert(si_control_iap1_hold(100)); ++want;
+    assert(si_control_iap1_file_hold(otg) && si_control_iap1_file_hold(port) && si_control_iap1_file_hold(force));
+    want_file+=3;
+    /* The request flag and every other file always pass. */
+    assert(!si_control_iap1_file_hold(req) && !si_control_iap1_file_hold("/tmp/smFlagLaunch_iAP1_01_02_request"));
+    assert(!si_control_iap1_file_hold("/tmp/other") && !si_control_iap1_file_hold("") && !si_control_iap1_file_hold(NULL));
+    si_control_iap1_counts(&held,&file_held); assert(held==want && file_held==want_file);
+    si_control_tick(&m); si_control_tick(&m);
+    /* A wired hand-over is pending (USB CarPlay allowed and requested): stock. */
+    assert(si_control_before_connect(&m,1,0)==1);
+    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(otg));
+    m.child_alive=0; si_control_tick(&m); assert(m.s.device==1 && m.s.app==0);
+    /* Wired CarPlay runs, then ends: stock all the way. */
+    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(force));
+    m.s.app=-1; m.s.state=0; m.s.device=0; si_control_tick(&m);
+    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(otg));
+    /* Phone being removed while its session still runs: stock for USB. */
+    init(&m); add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
+    activate=request(SI_ACTIVATE); r=execute(&m,&activate); assert(r.result==SI_OK);
+    si_control_child_started(r.session_generation,1234); m.child_alive=1; m.s.state=5; si_control_tick(&m);
+    assert(si_control_iap1_hold(1) && si_control_iap1_file_hold(port));
+    struct si_request detach=request(SI_DETACH_PEER); detach.session_generation=r.session_generation;
+    assert(execute(&m,&detach).result==SI_OK && m.stops==0);
+    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(port));
+    /* Session over (native idle, receiver gone): stock again. */
+    init(&m); add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
+    activate=request(SI_ACTIVATE); r=execute(&m,&activate); assert(r.result==SI_OK);
+    si_control_child_started(r.session_generation,1234); m.child_alive=1; si_control_tick(&m);
+    assert(si_control_iap1_hold(7) && si_control_iap1_file_hold(otg));
+    m.s.app=-1; m.s.state=0; m.s.device=0; m.child_alive=0; si_control_tick(&m);
+    assert(!si_control_iap1_hold(7) && !si_control_iap1_file_hold(otg));
+    /* The counters belong to one SI run. */
+    si_control_iap1_counts(&held,&file_held); assert(held==1 && file_held==1);
+    init(&m); si_control_iap1_counts(&held,&file_held); assert(!held && !file_held);
+    puts("SI iAP1 charge-only: trigger and launch flag held only while a wireless session owns SI; request flag, wired hand-over, removal and idle stay stock PASS");
+}
 int main(void) {
+    iap1_charge_only();
     stalled_cleanup_released();
     early_release_when_receiver_gone_first();
     hmi_refusal_blocks_auto_activate();

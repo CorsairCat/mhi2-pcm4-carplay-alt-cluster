@@ -24,6 +24,11 @@ uint32_t si_guard_job_slots(void);
 const struct si_cave_header *si_guard_header(void);
 int si_guard_is_pcm4(void);
 int si_guard_is_pcm4_mu0815(void);
+/* 0.7.16: adapter table offset of the iAP1 trigger slot, and whether the SI
+ * image carries the hook that calls it (read from the cave by
+ * si_guard_candidate; images patched before 0.7.16 do not). */
+#define SI_SLOT_OFF_IAP1 32u
+int si_guard_iap1_hook(void);
 uint32_t si_guard_controller_impl_offset(void);
 int si_guard_ready(si_read_memory read_memory, void *ctx,
                    struct si_ready_snapshot *snapshot);

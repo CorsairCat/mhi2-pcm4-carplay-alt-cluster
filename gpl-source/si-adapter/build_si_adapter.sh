@@ -72,7 +72,7 @@ fi
 echo "=== dynamic exports ==="
 $NM -D --defined-only "$SO"
 $NM -D --defined-only "$SO" | awk '{print $3}' | sort > $OBJ/actual_exports
-printf '%s\n' spawn system open open64 \
+printf '%s\n' spawn system open open64 creat64 \
     _ZN8servmngt11Application16reportAppRunModeEj \
     _ZN8servmngt11Application19reportSystemRunModeENS_13SystemRunModeEb \
     _ZN8servmngt11Application17setWatchdogPeriodEj > $OBJ/expected_exports

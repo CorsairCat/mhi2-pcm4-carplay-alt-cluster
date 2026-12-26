@@ -262,6 +262,95 @@ public final class Pcm4acSmiProbe {
         }
     }
 
+    /* 0.7.16: what the cluster audio module (BAP) does with CarPlay track data.
+     * Lengths, ids and flags only, never the text. App 3 = TerminalMode. */
+    private static int clStations, clSends;
+    private static boolean clReducedLogged;
+
+    private static boolean sample(int n) {
+        return n <= 20 || n % 30 == 0;
+    }
+
+    /** AbstractAppConnectorAudio.updateCurrentStation entry (all audio apps; only
+     *  TerminalMode is logged). focus false = stock does not send it. */
+    public static void clusterStation(int app, boolean focus,
+            de.audi.atip.interapp.combi.bap.audio.data.CombiBAPCurrentStationInfo info) {
+        try {
+            if (app != 3 || !enabled()) return;
+            int n = ++clStations;
+            if (!clReducedLogged) {
+                clReducedLogged = true;
+                log("np bap coding reduced-audio-info=" + de.audi.app.combi.bap.fw.CombiCodingAccess.isReducedAudioInformation());
+            }
+            if (!sample(n)) return;
+            if (info == null) {
+                log("np bap station n=" + n + " focus=" + focus + " info=null");
+            } else {
+                log("np bap station n=" + n + " focus=" + focus + " primary=" + length(info.getPrimaryInformation())
+                        + " secondary=" + length(info.getSecondaryInformation())
+                        + " tertiary=" + length(info.getTertiaryInformation()));
+            }
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** AbstractAppConnectorAudio.sendCurrentStationProperties entry: functions 21,
+     *  22 and 51 go out now, or are queued while a function sync runs. */
+    public static void clusterSend(int app, de.audi.app.bap.fw.functionsync.IFunctionSynchronizationHandler sync) {
+        try {
+            if (app != 3 || !enabled()) return;
+            int n = ++clSends;
+            if (!sample(n)) return;
+            if (sync == null) {
+                log("np bap send n=" + n + " sync=null");
+            } else {
+                log("np bap send n=" + n + " sync-type=" + sync.getCurrentSyncType() + " state=" + sync.getSyncState()
+                        + " active=" + sync.isSyncActive() + " pending=" + sync.isSyncPending()
+                        + " cancelled=" + sync.isSyncCancelled() + " disabled=" + sync.isFunctionSyncDisabled()
+                        + " queued-sent=" + sync.isQueuedPropertiesSent());
+            }
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** AbstractAppConnectorAudio.updateActiveSource entry: the source type
+     *  (37 = CarPlay) and whether stock sends it (focus). */
+    public static void clusterSource(int app, boolean focus,
+            de.audi.atip.interapp.combi.bap.audio.data.CombiBAPAudioSource source) {
+        try {
+            if (app != 3 || !enabled()) return;
+            log("np bap source type=" + (source == null ? -1 : source.getSourceType()) + " focus=" + focus);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    private static int clInfoStates;
+
+    /** AbstractAppConnectorAudio.updateActiveInfoState entry: the cluster's
+     *  info state (0 = no error, 9 = being loaded: no text shown). */
+    public static void clusterInfoState(int app, boolean focus, int state) {
+        try {
+            if (app != 3 || !enabled()) return;
+            int n = ++clInfoStates;
+            if (sample(n)) log("np bap info-state n=" + n + " state=" + state + " focus=" + focus);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
+    /** AudioApplicationInFocusHandler.updateAudioFocus entry: the audio context
+     *  (48 = CarPlay) and the cluster audio app before it (3 = TerminalMode). */
+    public static void clusterFocus(int scope, int context, int before) {
+        try {
+            if (enabled()) log("np bap focus scope=" + scope + " context=" + context + " app-before=" + before);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
     /** 0.7.14: Bluetooth hands-free call flag for the wireless hook ("1" while a
      *  call on the paired phone is not idle, else "0"). The hook keeps the phone's
      *  Bluetooth link (no disableBluetooth) while it reads "1". */

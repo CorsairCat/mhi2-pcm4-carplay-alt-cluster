@@ -15,9 +15,9 @@ with our files laid on top. Only our changed and new files are kept here; all ot
 | --- | --- | --- | --- | --- | --- |
 | `libcarplay_hook.so` (0.7.15; 0.7.14 was `39de99babf3ca037`, 0.7.13 `0e4f6114b1dcfb08`, 0.7.5 to 0.7.12 `4a97e4907e132d43`) | `fdb797df2207fa64` | `hook/` | 3384 | 42 | 14 |
 | `wireless-daemon` (0.7.10 onwards) | `59b967d210645a2c` | `daemon/` (= upstream `wireless/daemon`) | 85 | 17 | 5 |
-| `libsi_adapter.so` (0.7.14; 0.7.5 to 0.7.13 was `0dd0daf9a803c166`) | `702c9fd09a04e860` | `si-adapter/` (= upstream `wireless/si`) | 55 | 9 | 2 |
+| `libsi_adapter.so` (0.7.16; 0.7.14 and 0.7.15 was `702c9fd09a04e860`, 0.7.5 to 0.7.13 `0dd0daf9a803c166`) | `96fafb1fe4385004` | `si-adapter/` (= upstream `wireless/si`) | 54 | 10 | 3 |
 
-Verified on 2026-12-24: `assemble.sh` followed by the build commands below gives each of the three shipped binaries byte for byte (same sha256). For 0.7.14 the hook and the SI adapter were rebuilt and checked again; the daemon source has not changed since. For 0.7.15 only the hook changed (phone and call state into the stock dio_manager: `wireless/receiver_bridge/dio_telephony.{c,h}`, `hook/wireless/dio_bridge_telephony.c`, and the replay test `wireless/receiver_bridge/test_tel/`). On 2026-12-25 `assemble.sh` and the hook build gave `fdb797df…` byte for byte again.
+Verified on 2026-12-24: `assemble.sh` followed by the build commands below gives each of the three shipped binaries byte for byte (same sha256). For 0.7.14 the hook and the SI adapter were rebuilt and checked again; the daemon source has not changed since. For 0.7.15 only the hook changed (phone and call state into the stock dio_manager: `wireless/receiver_bridge/dio_telephony.{c,h}`, `hook/wireless/dio_bridge_telephony.c`, and the replay test `wireless/receiver_bridge/test_tel/`). On 2026-12-25 `assemble.sh` and the hook build gave `fdb797df…` byte for byte again. For 0.7.16 the SI adapter and the SI patcher changed (a USB iPhone plugged in during wireless CarPlay only charges: new adapter slot for a sixth SI hook at the iAP1 launch trigger, a `creat64` interposer for SI's iAP1 launch flag, `si_adapter.map`, and the Unicorn test `test_si_iap1_trampoline.py`); on 2026-12-25 `assemble.sh` and the SI adapter build gave `96fafb1f…` byte for byte.
 
 `hook/` also holds our changes to upstream's binary patchers (`deploy/binpatch/`), the receiver bridge and the vehicle helper `hook/vehicle/pcm4_vdata.c`.
 
@@ -27,7 +27,7 @@ These tools change stock firmware files on the unit, or our own builds. Each one
 
 | Tool | What it patches | Based on |
 | --- | --- | --- |
-| `si_wireless_patcher.py` | the stock `smartphone_integrator` of every supported MU (wireless CarPlay entry points) | upstream `deploy/binpatch/si_wireless_patcher.py` |
+| `si_wireless_patcher.py` | the stock `smartphone_integrator` of every supported MU (wireless CarPlay entry points; from 0.7.16 also the iAP1 launch trigger). MU1502 is the MU1476 file with other build information: `wireless-us/derive_mu1502_si.py` moves the MU1476 patch onto it | upstream `deploy/binpatch/si_wireless_patcher.py` |
 | `binpatch.py` | helper used by the patchers | upstream `deploy/binpatch/binpatch.py` (unchanged) |
 | `btstack_patcher_pcm4_mu1476.py`, `btstack_patcher_pcm4_mu1502.py` | the stock Bluetooth stack (graft from upstream `wireless/graft`) | upstream `deploy/binpatch/btstack_patcher.py` |
 | `patch_cayenne_hd.py` | our own `libpcm4-carplay.so` and cluster renderers (Cayenne 958 480x512) | ours |

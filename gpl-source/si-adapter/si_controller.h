@@ -41,6 +41,21 @@ void si_control_child_started(uint32_t session, uint32_t pid);
 void si_control_wired_child_started(uint32_t pid);
 uint64_t si_control_epoch(void);
 uint32_t si_control_owner_pid(void);
+/* 0.7.16, charge-only cable during wireless CarPlay. Stock SI answers a USB
+ * iPhone that may not start CarPlay with the iAP1 launch flag and a port reset
+ * (iPod mode), which takes the running wireless session down with it.
+ * Both calls come from SI's own threads: a few loads under the mutex, no I/O.
+ *
+ * si_control_iap1_hold: 1 while a wireless session owns SI (the active phone
+ * has a session, is present, is not being removed and no wired hand-over is
+ * pending: the si_control_child test), or when `device` itself is a wireless
+ * phone record. The caller then skips the stock iAP1 trigger.
+ * si_control_iap1_file_hold: the same for the flag file itself; 1 only for a
+ * launch flag path (not the "_request" flag) while a wireless session owns SI.
+ * Each 1 is counted; si_control_tick writes the two counts to the log. */
+int si_control_iap1_hold(uint32_t device);
+int si_control_iap1_file_hold(const char *path);
+void si_control_iap1_counts(unsigned *held, unsigned *file_held);
 int si_control_cleanup_begun(void *ctx);
 int si_control_submit_child_state(const struct si_child_state *,unsigned *,struct si_reply *);
 /* Test/diagnostic hooks for cold-start last_used clock and policy inspection. */

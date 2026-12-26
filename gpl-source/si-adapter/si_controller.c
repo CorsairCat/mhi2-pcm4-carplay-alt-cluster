@@ -60,6 +60,8 @@ static struct {
     struct si_native_status native;
     struct si_media_target ended;
     int media_pending;
+    /* 0.7.16: stock iAP1 triggers and launch flag files held back (counts only). */
+    unsigned iap1_held, iap1_file_held, iap1_logged, iap1_file_logged;
 } control;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t (*test_clock_fn)(void);
@@ -96,6 +98,12 @@ static struct phone *phone_by_id(uint32_t id) {
 }
 static int phone_live(const struct phone *p) {
     return p && p->present && !p->removing;
+}
+/* A wireless session owns SI (lock held): the si_control_child test plus a
+ * started session. */
+static int wireless_owns_si(void) {
+    const struct phone *p=phone_by_id(control.active);
+    return phone_live(p) && p->session && !control.wired_pending;
 }
 static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
@@ -429,7 +437,15 @@ void si_control_tick(void *ctx) {
             }
         }
     }
+    /* 0.7.16: the hooks only count; the line is written here, once per change. */
+    unsigned iap1_held=control.iap1_held, iap1_file_held=control.iap1_file_held;
+    int iap1_changed=iap1_held!=control.iap1_logged || iap1_file_held!=control.iap1_file_logged;
+    int iap1_wireless=wireless_owns_si();
+    control.iap1_logged=iap1_held; control.iap1_file_logged=iap1_file_held;
     pthread_mutex_unlock(&lock);
+    if (iap1_changed)
+        fprintf(stderr,"[si-adapter] si iap1: held=%u file_held=%u wireless=%d\n",
+            iap1_held,iap1_file_held,iap1_wireless);
     if (drain_changed)
         fprintf(stderr,"[si-drain] active=%u child=%u alive=%d app=%d state=%d device=%u\n",
             seen_active,pid,seen_alive,(int)state.app,(int)state.state,state.device);
@@ -817,6 +833,31 @@ int si_control_cleanup_begun(void *ctx) {
     control.cleanup_receiver_gone=gone;
     pthread_mutex_unlock(&lock);
     return gone;
+}
+int si_control_iap1_hold(uint32_t device) {
+    pthread_mutex_lock(&lock);
+    const struct phone *p=phone_by_id(device);
+    int hold=wireless_owns_si() || (p && p->present);
+    if (hold) ++control.iap1_held;
+    pthread_mutex_unlock(&lock); return hold;
+}
+/* "/tmp/smFlagLaunch_iAP1_otg", "..._<device>_<port>" and "..._force" start the
+ * iPod driver at the next enumeration; "..._request" only asks for the reset. */
+int si_control_iap1_file_hold(const char *path) {
+    static const char request[]="_request";
+    if (!path || !strstr(path,"smFlagLaunch_iAP1")) return 0;
+    size_t n=strlen(path);
+    if (n>=sizeof(request)-1 && !strcmp(path+n-(sizeof(request)-1),request)) return 0;
+    pthread_mutex_lock(&lock);
+    int hold=wireless_owns_si();
+    if (hold) ++control.iap1_file_held;
+    pthread_mutex_unlock(&lock); return hold;
+}
+void si_control_iap1_counts(unsigned *held, unsigned *file_held) {
+    pthread_mutex_lock(&lock);
+    if (held) *held=control.iap1_held;
+    if (file_held) *file_held=control.iap1_file_held;
+    pthread_mutex_unlock(&lock);
 }
 uint32_t si_control_owner_pid(void) {
     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(control.active);

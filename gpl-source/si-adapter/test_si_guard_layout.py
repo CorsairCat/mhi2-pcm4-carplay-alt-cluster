@@ -4,7 +4,8 @@
 The guard reads the listener connect slot and the FakeConnectJob slot count from
 the SI image. The model below is a synthetic image; set SI_STOCK_IMAGES to
 name=path pairs separated by ':' to also run the real patcher and the guard on
-stock smartphone_integrator binaries.
+stock smartphone_integrator binaries (SI_PATCHER_DIR: the folder of the
+si_wireless_patcher.py to use, default deploy/binpatch of the tree).
 """
 import ctypes
 import os
@@ -42,6 +43,7 @@ class Guard:
         self.lib.si_guard_ready.argtypes = [READER, ctypes.c_void_p, ctypes.POINTER(Snapshot)]
         self.lib.si_guard_dispatch_offset.restype = ctypes.c_uint32
         self.lib.si_guard_job_slots.restype = ctypes.c_uint32
+        self.lib.si_guard_iap1_hook.restype = ctypes.c_int
 
 
 class Memory:
@@ -150,6 +152,24 @@ def run(workdir):
         damage(mem)
         check(guard.lib.si_guard_candidate(mem.reader, None) == 0, "rejects " + name)
         check(guard.lib.si_guard_dispatch_offset() == 0, "no offset after " + name)
+    # 0.7.16: the iAP1 trigger hook is the cave trampoline that loads slot +32.
+    guard, mem = Guard(built, workdir), synthetic(0x18, 5)
+    check(guard.lib.si_guard_iap1_hook() == 0, "iap1 hook before candidate")
+    check(guard.lib.si_guard_candidate(mem.reader, None) == 1 and guard.lib.si_guard_iap1_hook() == 0,
+          "image without the iap1 hook")
+    mem.store(CAVE + 0x2B0, 0xE59CC020)
+    check(guard.lib.si_guard_candidate(mem.reader, None) == 0, "iap1 hook appeared later")
+    for where in (0x100, 0x2B0, 0xFFC):
+        guard, mem = Guard(built, workdir), synthetic(0x18, 5)
+        mem.store(CAVE + where, 0xE59CC020)
+        check(guard.lib.si_guard_candidate(mem.reader, None) == 1 and guard.lib.si_guard_iap1_hook() == 1,
+              "iap1 hook at +%#x" % where)
+    for word, where in ((0xE59CC01C, 0x2B0), (0xE59CC020, 0xFC)):
+        guard, mem = Guard(built, workdir), synthetic(0x18, 5)
+        mem.store(CAVE + where, word)
+        check(guard.lib.si_guard_candidate(mem.reader, None) == 1 and guard.lib.si_guard_iap1_hook() == 0,
+              "no iap1 hook from %#x at +%#x" % (word, where))
+
     guard, mem = Guard(built, workdir), synthetic(0x18, 5)
     for i in range(9):
         mem.store(JOB_VT + 4 * i, 0x128000 + 0x100 * i)
@@ -164,7 +184,7 @@ def run(workdir):
 
 
 def real_image(built, workdir, name, path):
-    sys.path.insert(0, str(ROOT / "deploy" / "binpatch"))
+    sys.path.insert(0, os.environ.get("SI_PATCHER_DIR") or str(ROOT / "deploy" / "binpatch"))
     import si_wireless_patcher as patcher
     out = str(Path(workdir) / (name + ".patched"))
     rc, result = patcher.apply_si_stage2(path, out)
@@ -187,12 +207,17 @@ def real_image(built, workdir, name, path):
     holders = [BASE + i for i in range(0, cave - BASE, 4)
                if struct.unpack_from("<I", mem.image, i)[0] == dispatch]
     assert len(holders) == 1, (name, holders)
-    publish_site = {0x1C7C90: 0x167B04, 0x1C6770: 0x166B20}.get(controller_ptr)
+    # PCM4 controller pointer -> publish call site (MU1476, MU1394, MU1101; MU0815, MU0818, MU0816).
+    publish_site = {0x1C7C90: 0x167B04, 0x1C7C30: 0x167B04, 0x1C7C40: 0x167B0C,
+                    0x1C6770: 0x166B20, 0x1C6768: 0x166B20, 0x1C6778: 0x166B28}.get(controller_ptr)
     pcm4 = publish_site is not None
     impl_offset = 0xC44 if pcm4 else 0xCC4
     checks = 3
     snap = Snapshot()
     if pcm4:
+        # 0.7.16: every PCM4 image from the patcher carries the iAP1 trigger hook.
+        assert result.get("hooks") == 6 and guard.lib.si_guard_iap1_hook() == 1, name
+        checks += 1
         make_live(mem, controller_ptr, registration_array, holders[0] - off)
         assert guard.lib.si_guard_ready(mem.reader, None, ctypes.byref(snap)) == 0, name
         mem.store(publish_site, 0xE5940CC4)

@@ -55,6 +55,9 @@ NP_FOCUS = "de/audi/app/terminalmode/combi/TerminalModeBapCombi$AudioStateListen
 SDS_LISTENER = "de/audi/app/sdsmanager/SDSHMIListener.class"   # 0.6.16 pairing window (voice key)
 TEL_HANDLER = "de/audi/app/phone/core/terminalmode/TelTerminalModeHandler.class"   # 0.7.14 Bluetooth call flag
 SOURCE_CONTROLLER = "de/audi/app/media/source/SourceController.class"   # 0.7.14 iPod hold (PatchSrc)
+# 0.7.16: cluster song log (PatchNp): the cluster audio module and its focus handler.
+NP_CLUSTER = ("de/audi/app/combi/bap/app/audio/AbstractAppConnectorAudio.class",
+              "de/audi/app/combi/bap/app/audio/AudioApplicationInFocusHandler.class")
 # 0.6.15: boot audio hand-back (PatchBootAudio).
 LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
 BOOT_AUDIO = "local/pcm4/Pcm4acBootAudio.class"
@@ -67,7 +70,7 @@ ZOOM_STRINGS = (b"changeMapZoomLevel", b"zoomDirection", b"/tmp/pcm4-cluster-zoo
 REGION_KEYS = {
     "region", "label", "train", "mu", "card_name", "feature", "base_card", "base_card_sha256",
     "factory_btstack_sha256", "factory_si_sha256", "factory_si_known_patched_sha256",
-    "factory_libairplay_sha256", "stock_dio_sha256", "wired_dio_sha256", "airplay_profile_sha256", "region_si_sha256", "si_layout", "si_handler_kick",
+    "factory_libairplay_sha256", "stock_dio_sha256", "wired_dio_sha256", "airplay_profile_sha256", "base_si_sha256", "region_si", "region_si_sha256", "si_layout", "si_handler_kick",
     "region_btstack", "region_btstack_sha256", "aac", "si_state18_release", "boot_audio_handback", "touch_second_finger",
     "iap2_align", "iap2_cfg", "iap2_cfg_stock_sha256", "iap2_driver_sha256", "hotspot_iface", "vdata_port",
     "alt_screen_wireless", "markers", "wired_lib", "wired_lib_sha256", "wired_lib_base_sha256",
@@ -298,6 +301,21 @@ def pinned(conf, key, sha_key=None):
     return data
 
 
+def si_image(data):
+    """0.7.16: the wireless SI image must carry the iAP1 trigger hook.
+
+    The patcher's trampoline for it is the only code in the SIHX cave (the last
+    page of the file) that loads adapter slot +32. libsi_adapter.so holds the
+    iAP1 launch flag back during wireless CarPlay, which is only safe with
+    this hook, so an image without it is refused here."""
+    cave = arm_elf(data, "smartphone_integrator", ())[-0x1000:]
+    hook = bytes.fromhex("20c09ce5")  # ldr r12, [r12, #32]
+    if len(data) % 0x1000 or cave[:4] != b"SIHX" or not any(
+            cave[at:at + 4] == hook for at in range(0x100, 0x1000, 4)):
+        raise ValueError("smartphone_integrator: not a wireless SI image with the iAP1 trigger hook.")
+    return data
+
+
 def region_config(name):
     conf = load_conf(REGIONS / f"{name}.conf", REGION_KEYS)
     if conf["region"] != name:
@@ -402,7 +420,9 @@ def package(region, output):
                 for line in files[PREFIX + "factory.sha256"][0].decode().splitlines()]
         old_entry = files[PREFIX + "factory.sha256"]
         files[PREFIX + "factory.sha256"] = (("\n".join(rows) + "\n").encode(),) + tuple(old_entry[1:])
-    for name, key in (("wireless/smartphone_integrator", "region_si_sha256"),
+    # 0.7.16: the base card still carries the first wireless SI image of its
+    # region (base_si_sha256); the card gets region_si (below).
+    for name, key in (("wireless/smartphone_integrator", "base_si_sha256"),
                       ("wireless/dio_manager", "stock_dio_sha256"),
                       ("airplay210.profile", "airplay_profile_sha256")):
         if digest(files[PREFIX + name][0]) != conf[key]:
@@ -416,7 +436,11 @@ def package(region, output):
             b"nvmedia AAC-LC ready", b"two-finger touch: dio_manager touch report layout matches",
             b"voice input: Opus limited to the stock voice rate")),
         PREFIX + "wireless/libsi_adapter.so": arm_elf(pinned(shared, "si_adapter"), "libsi_adapter.so", (
-            b"[si-settle] device=", b"receiver exited before SI cleanup began; releasing state 18 now")),
+            b"[si-settle] device=", b"receiver exited before SI cleanup began; releasing state 18 now",
+            b"si iap1: held=")),
+        # 0.7.16: region-built SI image (gpl-source/patchers/si_wireless_patcher.py on the
+        # stock file; MU1502 by derive_mu1502_si.py), with the iAP1 trigger hook.
+        PREFIX + "wireless/smartphone_integrator": si_image(pinned(conf, "region_si")),
         PREFIX + "pcm4-vdata": arm_elf(pinned(shared, "vdata"), "pcm4-vdata", ()),
         PREFIX + "pcm4-iap2-vehicle": arm_elf(pinned(shared, "iap2_vehicle"), "pcm4-iap2-vehicle", ()),
         PREFIX + "pcm4-exlap-probe": arm_elf(pinned(shared, "exlap_probe"), "pcm4-exlap-probe", ()),
@@ -532,6 +556,11 @@ def package(region, output):
         # 0.7.14: the media app's SourceController (PatchSrc, iPod hold during wireless CarPlay).
         if SOURCE_CONTROLLER in built.namelist():
             hooked.add(SOURCE_CONTROLLER)
+        # 0.7.16: both cluster classes or neither (PatchNp).
+        cluster = set(NP_CLUSTER) & set(built.namelist())
+        if len(cluster) == 1:
+            raise ValueError(f"The wired add-on has only one PatchNp class: {sorted(cluster)}")
+        hooked |= cluster
     jar_digest, manifest_digest = replace_callback(files, jar_path, hooked, helpers)
     record["addon_jar_sha256"] = jar_digest
     record["manifest_sha256"] = manifest_digest

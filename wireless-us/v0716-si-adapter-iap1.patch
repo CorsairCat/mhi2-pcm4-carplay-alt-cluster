@@ -1,0 +1,568 @@
+diff --git build_si_adapter.sh build_si_adapter.sh
+index 8dece6a..b3fdc9a 100755
+--- build_si_adapter.sh
++++ build_si_adapter.sh
+@@ -72,7 +72,7 @@ fi
+ echo "=== dynamic exports ==="
+ $NM -D --defined-only "$SO"
+ $NM -D --defined-only "$SO" | awk '{print $3}' | sort > $OBJ/actual_exports
+-printf '%s\n' spawn system open open64 \
++printf '%s\n' spawn system open open64 creat64 \
+     _ZN8servmngt11Application16reportAppRunModeEj \
+     _ZN8servmngt11Application19reportSystemRunModeENS_13SystemRunModeEb \
+     _ZN8servmngt11Application17setWatchdogPeriodEj > $OBJ/expected_exports
+diff --git si_adapter.c si_adapter.c
+index aa614c3..6b70a15 100755
+--- si_adapter.c
++++ si_adapter.c
+@@ -24,6 +24,7 @@
+ #include <signal.h>
+ #include <pthread.h>
+ #include <stdarg.h>
++#include <stddef.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -59,6 +60,7 @@ typedef int (*spawn_fn)(const char *, int, const int *, const void *,
+                         char *const *, char *const *);
+ typedef int (*system_fn)(const char *);
+ typedef int (*open_fn)(const char *, int, ...);
++typedef int (*creat_fn)(const char *, mode_t);
+ 
+ typedef void *(*job_alloc_fn)(void);
+ typedef int (*job_enq_fn)(void *job, int oob);
+@@ -84,8 +86,14 @@ struct si_adapter_table {
+ #ifdef SI_STAGE2
+     int32_t (*connect)(void *, uint32_t, uint32_t);
+     int32_t (*carplay_device)(void *, uint32_t, uint32_t);
++    /* 0.7.16: iAP1 launch trigger (handler, log, device). The SI trampoline
++     * reads table_size first, so this slot must stay the last one at +32. */
++    int32_t (*iap1)(void *, uint32_t, uint32_t);
+ #endif
+ };
++#ifdef SI_STAGE2
++typedef char si_iap1_slot_offset[offsetof(struct si_adapter_table, iap1) == SI_SLOT_OFF_IAP1 ? 1 : -1];
++#endif
+ 
+ static struct si_adapter_table g_table;
+ #ifdef SI_STAGE2
+@@ -130,6 +138,7 @@ static spawn_fn real_spawn;
+ static system_fn real_system;
+ static open_fn real_open;
+ static open_fn real_open64;
++static creat_fn real_creat64;
+ /* Two ABI prefix words, then the native FakeConnectJob virtual slots.
+  * Used only by our freshly allocated NOOPs when explicitly enabled. */
+ static uint32_t g_noop_vtable[2 + SI_MAX_JOB_SLOTS];
+@@ -394,8 +403,38 @@ SI_EXPORT int open64(const char *path, int flags, ...) {
+     return r;
+ }
+ 
++/* ------------------------------------------------------------ creat64 */
++/* 0.7.16: SI writes its iAP1 launch flag with creat64(path, 0777) and closes
++ * it; nothing else in SI calls creat64. While a wireless session owns SI the
++ * launch flag is not written (the iPod driver would take the phone at the
++ * next enumeration); SI gets a descriptor for /dev/null instead. Only with an
++ * SI image that also carries the iAP1 trigger hook: without it SI would find
++ * no flag after its port reset and reset the port again. */
++SI_EXPORT int creat64(const char *path, mode_t mode) {
++    cfg_ensure();
++    if (!real_creat64) real_creat64 = (creat_fn)dlsym_next("creat64");
++#ifdef SI_STAGE2
++    if (g_cfg.env_on && g_cfg.wireless && si_guard_iap1_hook() &&
++        __sync_fetch_and_add(&g_stat.published, 0)) {
++        if (!real_open64) real_open64 = (open_fn)dlsym_next("open64");
++        if (real_open64 && si_control_iap1_file_hold(path)) {
++            int fd = real_open64("/dev/null", O_WRONLY, 0);
++            if (fd >= 0) return fd;
++        }
++    }
++#endif
++    if (!real_creat64) { errno = ENOSYS; return -1; }
++    return real_creat64(path, mode);
++}
++
+ /* ------------------------------------------------------ slot handlers */
+ #ifdef SI_STAGE2
++/* 0.7.16: entry of SI's iAP1 launch trigger. 1 = skip it (SI then takes its
++ * own "flags already exist" return: no request flag, no port reset). */
++static int32_t cb_iap1(void *handler, uint32_t log, uint32_t device) {
++    (void)handler; (void)log;
++    return g_cfg.wireless && si_control_iap1_hold(device);
++}
+ static int32_t cb_prepare(void *self, uint32_t retry, uint32_t unused) {
+     __sync_fetch_and_add(&g_stat.prepare_hits,1UL);
+     return si_native_prepare(self,retry,unused);
+@@ -597,6 +636,8 @@ static void *worker_main(void *arg) {
+         fcntl(g_endpoint_lock,F_SETLK,&endpoint)) goto disabled;
+     g_table.connect=si_native_connect;
+     g_table.carplay_device=si_native_carplay_device;
++    g_table.iap1=cb_iap1;
++    log_line("SI image %s the iAP1 trigger hook", si_guard_iap1_hook() ? "carries" : "is without");
+     uint64_t epoch=0;
+     disabled_stage="system entropy";
+     int random=real_open("/dev/urandom",O_RDONLY);
+diff --git si_controller.c si_controller.c
+index 379d730..82681df 100755
+--- si_controller.c
++++ si_controller.c
+@@ -60,6 +60,8 @@ static struct {
+     struct si_native_status native;
+     struct si_media_target ended;
+     int media_pending;
++    /* 0.7.16: stock iAP1 triggers and launch flag files held back (counts only). */
++    unsigned iap1_held, iap1_file_held, iap1_logged, iap1_file_logged;
+ } control;
+ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+ static uint64_t (*test_clock_fn)(void);
+@@ -97,6 +99,12 @@ static struct phone *phone_by_id(uint32_t id) {
+ static int phone_live(const struct phone *p) {
+     return p && p->present && !p->removing;
+ }
++/* A wireless session owns SI (lock held): the si_control_child test plus a
++ * started session. */
++static int wireless_owns_si(void) {
++    const struct phone *p=phone_by_id(control.active);
++    return phone_live(p) && p->session && !control.wired_pending;
++}
+ static void fill(struct si_reply *r, struct phone *p) {
+     r->si_epoch=control.epoch; r->app=control.native.app;
+     r->app_state=control.native.state; r->active_device=control.native.device;
+@@ -429,7 +437,15 @@ void si_control_tick(void *ctx) {
+             }
+         }
+     }
++    /* 0.7.16: the hooks only count; the line is written here, once per change. */
++    unsigned iap1_held=control.iap1_held, iap1_file_held=control.iap1_file_held;
++    int iap1_changed=iap1_held!=control.iap1_logged || iap1_file_held!=control.iap1_file_logged;
++    int iap1_wireless=wireless_owns_si();
++    control.iap1_logged=iap1_held; control.iap1_file_logged=iap1_file_held;
+     pthread_mutex_unlock(&lock);
++    if (iap1_changed)
++        fprintf(stderr,"[si-adapter] si iap1: held=%u file_held=%u wireless=%d\n",
++            iap1_held,iap1_file_held,iap1_wireless);
+     if (drain_changed)
+         fprintf(stderr,"[si-drain] active=%u child=%u alive=%d app=%d state=%d device=%u\n",
+             seen_active,pid,seen_alive,(int)state.app,(int)state.state,state.device);
+@@ -818,6 +834,31 @@ int si_control_cleanup_begun(void *ctx) {
+     pthread_mutex_unlock(&lock);
+     return gone;
+ }
++int si_control_iap1_hold(uint32_t device) {
++    pthread_mutex_lock(&lock);
++    const struct phone *p=phone_by_id(device);
++    int hold=wireless_owns_si() || (p && p->present);
++    if (hold) ++control.iap1_held;
++    pthread_mutex_unlock(&lock); return hold;
++}
++/* "/tmp/smFlagLaunch_iAP1_otg", "..._<device>_<port>" and "..._force" start the
++ * iPod driver at the next enumeration; "..._request" only asks for the reset. */
++int si_control_iap1_file_hold(const char *path) {
++    static const char request[]="_request";
++    if (!path || !strstr(path,"smFlagLaunch_iAP1")) return 0;
++    size_t n=strlen(path);
++    if (n>=sizeof(request)-1 && !strcmp(path+n-(sizeof(request)-1),request)) return 0;
++    pthread_mutex_lock(&lock);
++    int hold=wireless_owns_si();
++    if (hold) ++control.iap1_file_held;
++    pthread_mutex_unlock(&lock); return hold;
++}
++void si_control_iap1_counts(unsigned *held, unsigned *file_held) {
++    pthread_mutex_lock(&lock);
++    if (held) *held=control.iap1_held;
++    if (file_held) *file_held=control.iap1_file_held;
++    pthread_mutex_unlock(&lock);
++}
+ uint32_t si_control_owner_pid(void) {
+     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(control.active);
+     uint32_t pid=p?p->child:0; pthread_mutex_unlock(&lock); return pid;
+diff --git si_controller.h si_controller.h
+index 6d2c649..b9893b6 100755
+--- si_controller.h
++++ si_controller.h
+@@ -41,6 +41,21 @@ void si_control_child_started(uint32_t session, uint32_t pid);
+ void si_control_wired_child_started(uint32_t pid);
+ uint64_t si_control_epoch(void);
+ uint32_t si_control_owner_pid(void);
++/* 0.7.16, charge-only cable during wireless CarPlay. Stock SI answers a USB
++ * iPhone that may not start CarPlay with the iAP1 launch flag and a port reset
++ * (iPod mode), which takes the running wireless session down with it.
++ * Both calls come from SI's own threads: a few loads under the mutex, no I/O.
++ *
++ * si_control_iap1_hold: 1 while a wireless session owns SI (the active phone
++ * has a session, is present, is not being removed and no wired hand-over is
++ * pending: the si_control_child test), or when `device` itself is a wireless
++ * phone record. The caller then skips the stock iAP1 trigger.
++ * si_control_iap1_file_hold: the same for the flag file itself; 1 only for a
++ * launch flag path (not the "_request" flag) while a wireless session owns SI.
++ * Each 1 is counted; si_control_tick writes the two counts to the log. */
++int si_control_iap1_hold(uint32_t device);
++int si_control_iap1_file_hold(const char *path);
++void si_control_iap1_counts(unsigned *held, unsigned *file_held);
+ int si_control_cleanup_begun(void *ctx);
+ int si_control_submit_child_state(const struct si_child_state *,unsigned *,struct si_reply *);
+ /* Test/diagnostic hooks for cold-start last_used clock and policy inspection. */
+diff --git si_runtime_guard.c si_runtime_guard.c
+index 71f9ecf..8317c88 100755
+--- si_runtime_guard.c
++++ si_runtime_guard.c
+@@ -82,6 +82,20 @@ static int native_job_layout(si_read_memory read_memory, void *ctx,
+     return 1;
+ }
+ 
++/* 0.7.16: the patcher's iAP1 trigger trampoline is the only code in the cave
++ * that loads adapter slot +32 (ldr r12,[r12,#32]). Trampolines start at +0x100. */
++static int g_iap1_hook;
++static int cave_iap1_hook(si_read_memory read_memory, void *ctx, uint32_t cave_va) {
++    uint32_t words[64];
++    for (uint32_t off = 0x100u; off < 0x1000u; off += (uint32_t)sizeof(words)) {
++        if (!read_memory(ctx, cave_va + off, words, sizeof(words))) return 0;
++        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
++            if (words[i] == (0xe59cc000u | SI_SLOT_OFF_IAP1)) return 1;
++    }
++    return 0;
++}
++int si_guard_iap1_hook(void) { return g_cave_valid && g_iap1_hook; }
++
+ static int pcm4_mu1476_header(const struct si_cave_header *h) {
+     return h->controller_ptr == 0x1c7c90u && h->record_ctor == 0x16ae90u &&
+            h->connect_fn == 0x1679ccu && h->publish == 0x1851e8u;
+@@ -223,7 +237,9 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
+     if (!native_job_layout(read_memory, ctx, &hdr, rx_lo, rx_hi, &dispatch_off, &job_slots))
+         return 0;
+     /* The image is immutable: a later check that reads another layout is a failure. */
++    int iap1_hook = cave_iap1_hook(read_memory, ctx, cave_va);
+     if (g_cave_valid && (dispatch_off != g_dispatch_off || job_slots != g_job_slots ||
++                         iap1_hook != g_iap1_hook ||
+                          memcmp(&hdr, &g_cave_hdr, sizeof(hdr)))) return 0;
+     int cn = pcm4_cn_family_header(&hdr);
+     uint32_t shift = (pcm4_mu0816_header(&hdr) || pcm4_mu1101_header(&hdr)) ? 8u : 0u;
+@@ -231,6 +247,7 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
+         return 0;
+     g_dispatch_off = dispatch_off;
+     g_job_slots = job_slots;
++    g_iap1_hook = iap1_hook;
+     g_cave_hdr = hdr;
+     g_cave_valid = 1;
+     return 1;
+diff --git si_runtime_guard.h si_runtime_guard.h
+index bc3a296..dfd7c93 100755
+--- si_runtime_guard.h
++++ si_runtime_guard.h
+@@ -24,6 +24,11 @@ uint32_t si_guard_job_slots(void);
+ const struct si_cave_header *si_guard_header(void);
+ int si_guard_is_pcm4(void);
+ int si_guard_is_pcm4_mu0815(void);
++/* 0.7.16: adapter table offset of the iAP1 trigger slot, and whether the SI
++ * image carries the hook that calls it (read from the cave by
++ * si_guard_candidate; images patched before 0.7.16 do not). */
++#define SI_SLOT_OFF_IAP1 32u
++int si_guard_iap1_hook(void);
+ uint32_t si_guard_controller_impl_offset(void);
+ int si_guard_ready(si_read_memory read_memory, void *ctx,
+                    struct si_ready_snapshot *snapshot);
+diff --git test_si_controller.c test_si_controller.c
+index fe6a940..dbdc0ca 100755
+--- test_si_controller.c
++++ test_si_controller.c
+@@ -404,7 +404,65 @@ static void hmi_refusal_blocks_auto_activate(void) {
+     unsetenv("CARPLAY_SI_HMI_REFUSAL_PATH");
+     puts("HMI popup refusal blocks automatic activation PASS");
+ }
++/* 0.7.16: a USB iPhone plugged in during wireless CarPlay only charges. The
++ * iAP1 trigger hook and the launch flag file are held exactly while a wireless
++ * session owns SI; everything else is the stock path. */
++static void iap1_charge_only(void) {
++    static const char otg[]="/tmp/smFlagLaunch_iAP1_otg", port[]="/tmp/smFlagLaunch_iAP1_01_02",
++        force[]="/tmp/smFlagLaunch_iAP1_force", req[]="/tmp/smFlagLaunch_iAP1_request";
++    unsigned held=9, file_held=9, want=0, want_file=0;
++    struct mock m; init(&m);
++    /* No wireless phone: stock. */
++    assert(!si_control_iap1_hold(1) && !si_control_iap1_hold(0));
++    assert(!si_control_iap1_file_hold(otg) && !si_control_iap1_file_hold(req));
++    /* A published wireless phone without a session: USB devices stay stock,
++     * the wireless record itself never gets the iAP1 trigger. */
++    struct si_request add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
++    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(otg));
++    assert(si_control_iap1_hold(100)); ++want;
++    /* Session live: trigger held for the USB device, launch flags held. */
++    struct si_request activate=request(SI_ACTIVATE); struct si_reply r=execute(&m,&activate);
++    assert(r.result==SI_OK && r.session_generation);
++    si_control_child_started(r.session_generation,1234); m.child_alive=1; m.s.state=5; si_control_tick(&m);
++    assert(si_control_iap1_hold(1)); ++want;
++    assert(si_control_iap1_hold(100)); ++want;
++    assert(si_control_iap1_file_hold(otg) && si_control_iap1_file_hold(port) && si_control_iap1_file_hold(force));
++    want_file+=3;
++    /* The request flag and every other file always pass. */
++    assert(!si_control_iap1_file_hold(req) && !si_control_iap1_file_hold("/tmp/smFlagLaunch_iAP1_01_02_request"));
++    assert(!si_control_iap1_file_hold("/tmp/other") && !si_control_iap1_file_hold("") && !si_control_iap1_file_hold(NULL));
++    si_control_iap1_counts(&held,&file_held); assert(held==want && file_held==want_file);
++    si_control_tick(&m); si_control_tick(&m);
++    /* A wired hand-over is pending (USB CarPlay allowed and requested): stock. */
++    assert(si_control_before_connect(&m,1,0)==1);
++    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(otg));
++    m.child_alive=0; si_control_tick(&m); assert(m.s.device==1 && m.s.app==0);
++    /* Wired CarPlay runs, then ends: stock all the way. */
++    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(force));
++    m.s.app=-1; m.s.state=0; m.s.device=0; si_control_tick(&m);
++    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(otg));
++    /* Phone being removed while its session still runs: stock for USB. */
++    init(&m); add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
++    activate=request(SI_ACTIVATE); r=execute(&m,&activate); assert(r.result==SI_OK);
++    si_control_child_started(r.session_generation,1234); m.child_alive=1; m.s.state=5; si_control_tick(&m);
++    assert(si_control_iap1_hold(1) && si_control_iap1_file_hold(port));
++    struct si_request detach=request(SI_DETACH_PEER); detach.session_generation=r.session_generation;
++    assert(execute(&m,&detach).result==SI_OK && m.stops==0);
++    assert(!si_control_iap1_hold(1) && !si_control_iap1_file_hold(port));
++    /* Session over (native idle, receiver gone): stock again. */
++    init(&m); add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
++    activate=request(SI_ACTIVATE); r=execute(&m,&activate); assert(r.result==SI_OK);
++    si_control_child_started(r.session_generation,1234); m.child_alive=1; si_control_tick(&m);
++    assert(si_control_iap1_hold(7) && si_control_iap1_file_hold(otg));
++    m.s.app=-1; m.s.state=0; m.s.device=0; m.child_alive=0; si_control_tick(&m);
++    assert(!si_control_iap1_hold(7) && !si_control_iap1_file_hold(otg));
++    /* The counters belong to one SI run. */
++    si_control_iap1_counts(&held,&file_held); assert(held==1 && file_held==1);
++    init(&m); si_control_iap1_counts(&held,&file_held); assert(!held && !file_held);
++    puts("SI iAP1 charge-only: trigger and launch flag held only while a wireless session owns SI; request flag, wired hand-over, removal and idle stay stock PASS");
++}
+ int main(void) {
++    iap1_charge_only();
+     stalled_cleanup_released();
+     early_release_when_receiver_gone_first();
+     hmi_refusal_blocks_auto_activate();
+diff --git test_si_guard_layout.py test_si_guard_layout.py
+index c3cec5c..255db82 100644
+--- test_si_guard_layout.py
++++ test_si_guard_layout.py
+@@ -4,7 +4,8 @@
+ The guard reads the listener connect slot and the FakeConnectJob slot count from
+ the SI image. The model below is a synthetic image; set SI_STOCK_IMAGES to
+ name=path pairs separated by ':' to also run the real patcher and the guard on
+-stock smartphone_integrator binaries.
++stock smartphone_integrator binaries (SI_PATCHER_DIR: the folder of the
++si_wireless_patcher.py to use, default deploy/binpatch of the tree).
+ """
+ import ctypes
+ import os
+@@ -42,6 +43,7 @@ class Guard:
+         self.lib.si_guard_ready.argtypes = [READER, ctypes.c_void_p, ctypes.POINTER(Snapshot)]
+         self.lib.si_guard_dispatch_offset.restype = ctypes.c_uint32
+         self.lib.si_guard_job_slots.restype = ctypes.c_uint32
++        self.lib.si_guard_iap1_hook.restype = ctypes.c_int
+ 
+ 
+ class Memory:
+@@ -150,6 +152,24 @@ def run(workdir):
+         damage(mem)
+         check(guard.lib.si_guard_candidate(mem.reader, None) == 0, "rejects " + name)
+         check(guard.lib.si_guard_dispatch_offset() == 0, "no offset after " + name)
++    # 0.7.16: the iAP1 trigger hook is the cave trampoline that loads slot +32.
++    guard, mem = Guard(built, workdir), synthetic(0x18, 5)
++    check(guard.lib.si_guard_iap1_hook() == 0, "iap1 hook before candidate")
++    check(guard.lib.si_guard_candidate(mem.reader, None) == 1 and guard.lib.si_guard_iap1_hook() == 0,
++          "image without the iap1 hook")
++    mem.store(CAVE + 0x2B0, 0xE59CC020)
++    check(guard.lib.si_guard_candidate(mem.reader, None) == 0, "iap1 hook appeared later")
++    for where in (0x100, 0x2B0, 0xFFC):
++        guard, mem = Guard(built, workdir), synthetic(0x18, 5)
++        mem.store(CAVE + where, 0xE59CC020)
++        check(guard.lib.si_guard_candidate(mem.reader, None) == 1 and guard.lib.si_guard_iap1_hook() == 1,
++              "iap1 hook at +%#x" % where)
++    for word, where in ((0xE59CC01C, 0x2B0), (0xE59CC020, 0xFC)):
++        guard, mem = Guard(built, workdir), synthetic(0x18, 5)
++        mem.store(CAVE + where, word)
++        check(guard.lib.si_guard_candidate(mem.reader, None) == 1 and guard.lib.si_guard_iap1_hook() == 0,
++              "no iap1 hook from %#x at +%#x" % (word, where))
++
+     guard, mem = Guard(built, workdir), synthetic(0x18, 5)
+     for i in range(9):
+         mem.store(JOB_VT + 4 * i, 0x128000 + 0x100 * i)
+@@ -164,7 +184,7 @@ def run(workdir):
+ 
+ 
+ def real_image(built, workdir, name, path):
+-    sys.path.insert(0, str(ROOT / "deploy" / "binpatch"))
++    sys.path.insert(0, os.environ.get("SI_PATCHER_DIR") or str(ROOT / "deploy" / "binpatch"))
+     import si_wireless_patcher as patcher
+     out = str(Path(workdir) / (name + ".patched"))
+     rc, result = patcher.apply_si_stage2(path, out)
+@@ -187,12 +207,17 @@ def real_image(built, workdir, name, path):
+     holders = [BASE + i for i in range(0, cave - BASE, 4)
+                if struct.unpack_from("<I", mem.image, i)[0] == dispatch]
+     assert len(holders) == 1, (name, holders)
+-    publish_site = {0x1C7C90: 0x167B04, 0x1C6770: 0x166B20}.get(controller_ptr)
++    # PCM4 controller pointer -> publish call site (MU1476, MU1394, MU1101; MU0815, MU0818, MU0816).
++    publish_site = {0x1C7C90: 0x167B04, 0x1C7C30: 0x167B04, 0x1C7C40: 0x167B0C,
++                    0x1C6770: 0x166B20, 0x1C6768: 0x166B20, 0x1C6778: 0x166B28}.get(controller_ptr)
+     pcm4 = publish_site is not None
+     impl_offset = 0xC44 if pcm4 else 0xCC4
+     checks = 3
+     snap = Snapshot()
+     if pcm4:
++        # 0.7.16: every PCM4 image from the patcher carries the iAP1 trigger hook.
++        assert result.get("hooks") == 6 and guard.lib.si_guard_iap1_hook() == 1, name
++        checks += 1
+         make_live(mem, controller_ptr, registration_array, holders[0] - off)
+         assert guard.lib.si_guard_ready(mem.reader, None, ctypes.byref(snap)) == 0, name
+         mem.store(publish_site, 0xE5940CC4)
+diff --git test_si_image_gate.c test_si_image_gate.c
+index 194655e..27572b7 100644
+--- test_si_image_gate.c
++++ test_si_image_gate.c
+@@ -34,9 +34,10 @@ int main(int argc, char **argv) {
+         struct img m; memset(&m, 0, sizeof m); assert(load(eq + 1, &m));
+         g_cave_valid = 0;
+         int ok = si_guard_candidate(rd, &m);
+-        printf("%-4s candidate=%d pcm4=%d mu0815=%d impl_off=0x%x dispatch=0x%x slots=%u ctrl=0x%x\n", label, ok,
++        printf("%-6s candidate=%d pcm4=%d mu0815=%d impl_off=0x%x dispatch=0x%x slots=%u ctrl=0x%x iap1_hook=%d\n", label, ok,
+                si_guard_is_pcm4(), si_guard_is_pcm4_mu0815(), (unsigned)si_guard_controller_impl_offset(),
+-               (unsigned)g_dispatch_off, (unsigned)g_job_slots, (unsigned)g_cave_hdr.controller_ptr);
++               (unsigned)g_dispatch_off, (unsigned)g_job_slots, (unsigned)g_cave_hdr.controller_ptr,
++               si_guard_iap1_hook());
+         free(m.b);
+     }
+     return 0;
+diff --git si_adapter.map si_adapter.map
+--- si_adapter.map
++++ si_adapter.map
+@@ -4,6 +4,7 @@
+     system;
+     open;
+     open64;
++    creat64;
+     slogf;
+     _ZN8servmngt11Application16reportAppRunModeEj;
+     _ZN8servmngt11Application19reportSystemRunModeENS_13SystemRunModeEb;
+diff --git test_si_iap1_trampoline.py test_si_iap1_trampoline.py
+new file mode 100755
+--- /dev/null
++++ test_si_iap1_trampoline.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python3
++"""Run the 0.7.16 iAP1 trigger hook of patched PCM4 SI images in Unicorn.
++
++    test_si_iap1_trampoline.py NAME=PATCHED_SI [NAME=PATCHED_SI ...]
++
++Starts at the hooked function entry (found from the cave: the trampoline that
++loads adapter slot +32) and follows the code until it either returns to the
++caller or reaches the fourth stock instruction. Cases:
++  no adapter (root word 0), an adapter with the older 32-byte table (the word
++  behind it is a live pointer that must never be called), an empty slot, a
++  callback answering 0: the stock function runs with every register intact;
++  a callback answering 1: the function returns 0 to its caller, stack intact.
++Needs the unicorn Python package. No firmware file is written anywhere.
++"""
++import random
++import struct
++import sys
++
++from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
++from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
++
++REGS = [UC_ARM_REG_R0 + i for i in range(13)] + [UC_ARM_REG_SP, UC_ARM_REG_LR]
++HEAP, STACK, CALLBACK, TRAP, RETURN = 0x300000, 0x410000, 0x500000, 0x500800, 0x500100
++SLOT = 32
++PROLOGUE = bytes.fromhex("f04f2de91cd04de20190a0e1")  # push {r4-r11,lr}; sub sp,#28; mov r9,r1
++
++
++def page(value, up=False):
++    return (value + 0xFFF) & ~0xFFF if up else value & ~0xFFF
++
++
++def load(path):
++    image = open(path, "rb").read()
++    phoff, = struct.unpack_from("<I", image, 28)
++    phnum, = struct.unpack_from("<H", image, 44)
++    loads = [p for p in (struct.unpack_from("<8I", image, phoff + 32 * i) for i in range(phnum)) if p[0] == 1]
++    cave = [p for p in loads if p[4] == 0x1000 and image[p[1]:p[1] + 4] == b"SIHX"]
++    assert len(cave) == 1, "one SIHX cave"
++    cave_va, cave_off = cave[0][2], cave[0][1]
++    words = struct.unpack_from("<1024I", image, cave_off)
++    assert words[4] == cave_va
++    root_va = words[5]
++    hits = [i for i in range(64, 1024) if words[i] == (0xE59CC000 | SLOT)]
++    assert len(hits) == 1, "one trampoline loads slot +32"
++    start = hits[0]
++    while words[start] != 0xE92D500F:
++        start -= 1
++    hook_va = cave_va + 4 * start
++    # The entry is the one place whose three first words branch to the trampoline.
++    rx = [p for p in loads if p[2] == 0x100000][0]
++    entries = []
++    for off in range(rx[1], rx[1] + rx[4] - 12, 4):
++        w = struct.unpack_from("<3I", image, off)
++        if w[0] >> 24 == 0xEA and w[0] == w[1] == w[2]:
++            va = rx[2] + off - rx[1]
++            if (va + 8 + ((((w[0] & 0xFFFFFF) ^ 0x800000) - 0x800000) << 2)) & 0xFFFFFFFF == hook_va:
++                entries.append(va)
++    assert len(entries) == 1, "one hooked entry"
++    return image, loads, root_va, hook_va, entries[0]
++
++
++def run(name, path, rng):
++    image, loads, root_va, hook_va, entry = load(path)
++    total = 0
++    for mode in ("no_root", "short_table", "no_slot", "stock", "held"):
++        for _ in range(16):
++            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
++            lo = min(page(p[2]) for p in loads)
++            hi = max(page(p[2] + p[5], True) for p in loads)
++            uc.mem_map(lo, hi - lo)
++            for p in loads:
++                uc.mem_write(p[2], image[p[1]:p[1] + p[4]])
++            uc.mem_map(HEAP, 0x10000)
++            uc.mem_map(STACK - 0x10000, 0x10000)
++            uc.mem_map(CALLBACK, 0x1000)
++            initial = [rng.getrandbits(32) for _ in REGS]
++            initial[13], initial[14] = STACK - 0x100, RETURN
++            for reg, value in zip(REGS, initial):
++                uc.reg_write(reg, value)
++            table = HEAP + 0x100
++            uc.mem_write(root_va, struct.pack("<I", 0 if mode == "no_root" else table))
++            uc.mem_write(table, struct.pack("<3I", 0x78414953, 3, 32 if mode == "short_table" else 36))
++            slot = {"short_table": TRAP, "stock": CALLBACK, "held": CALLBACK}.get(mode, 0)
++            uc.mem_write(table + SLOT, struct.pack("<I", slot))
++            # The callback clobbers every caller-saved register and returns its verdict.
++            verdict = int(mode == "held")
++            uc.mem_write(CALLBACK, struct.pack("<6I", 0xE3A00000 | verdict, 0xE3A010A1, 0xE3A020A2,
++                                               0xE3A030A3, 0xE3A0C0AC, 0xE12FFF1E))
++            calls = []
++            terminal = RETURN if verdict else entry + 12
++
++            def trace(machine, address, size, _):
++                assert address != TRAP, (name, mode, "called the word behind a short table")
++                if address == CALLBACK:
++                    assert machine.reg_read(UC_ARM_REG_SP) % 8 == 0
++                    calls.append(tuple(machine.reg_read(UC_ARM_REG_R0 + i) for i in range(4)))
++                if address == terminal:
++                    machine.emu_stop()
++
++            uc.hook_add(UC_HOOK_CODE, trace)
++            uc.emu_start(entry, 0, count=200)
++            assert uc.reg_read(UC_ARM_REG_PC) == terminal, (name, mode, "wrong exit")
++            assert calls == ([tuple(initial[:4])] if slot == CALLBACK else []), (name, mode, calls)
++            final = [uc.reg_read(reg) for reg in REGS]
++            if verdict:
++                # Returned to the caller with 0; callee-saved registers and the stack untouched.
++                assert final[0] == 0 and final[4:12] == initial[4:12] and final[13] == initial[13], (name, mode)
++            else:
++                # The three displaced instructions ran, then the stock code continues.
++                expect = list(initial)
++                expect[9] = initial[1]
++                expect[13] = initial[13] - 36 - 28
++                assert final == expect, (name, mode, "registers")
++                saved = struct.unpack("<9I", bytes(uc.mem_read(initial[13] - 36, 36)))
++                assert list(saved) == initial[4:12] + [initial[14]], (name, mode, "saved registers")
++            total += 1
++    # The stock bytes under the hook are the ones the trampoline replays.
++    words = image[next(p[1] + hook_va - p[2] for p in loads if p[2] <= hook_va < p[2] + p[4]):][:92]
++    assert words[72:84] == PROLOGUE, (name, "displaced prologue")
++    print("%s: entry %#x -> trampoline %#x, %d runs" % (name, entry, hook_va, total))
++    return total
++
++
++if __name__ == "__main__":
++    rng = random.Random(716)
++    total = sum(run(*item.split("=", 1), rng) for item in sys.argv[1:])
++    print("si iap1 trampoline: %d runs passed on %d images" % (total, len(sys.argv) - 1))

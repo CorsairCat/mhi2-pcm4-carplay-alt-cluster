@@ -34,9 +34,10 @@ int main(int argc, char **argv) {
         struct img m; memset(&m, 0, sizeof m); assert(load(eq + 1, &m));
         g_cave_valid = 0;
         int ok = si_guard_candidate(rd, &m);
-        printf("%-4s candidate=%d pcm4=%d mu0815=%d impl_off=0x%x dispatch=0x%x slots=%u ctrl=0x%x\n", label, ok,
+        printf("%-6s candidate=%d pcm4=%d mu0815=%d impl_off=0x%x dispatch=0x%x slots=%u ctrl=0x%x iap1_hook=%d\n", label, ok,
                si_guard_is_pcm4(), si_guard_is_pcm4_mu0815(), (unsigned)si_guard_controller_impl_offset(),
-               (unsigned)g_dispatch_off, (unsigned)g_job_slots, (unsigned)g_cave_hdr.controller_ptr);
+               (unsigned)g_dispatch_off, (unsigned)g_job_slots, (unsigned)g_cave_hdr.controller_ptr,
+               si_guard_iap1_hook());
         free(m.b);
     }
     return 0;
