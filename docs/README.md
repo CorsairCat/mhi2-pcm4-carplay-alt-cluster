@@ -1,28 +1,19 @@
 # Documentation
 
-Start with [installation through M.I.B.](INSTALL_WITH_MIB.md) or
+Start with the install section of the [README](../README.md) or
 [building and porting to another car](BUILD_AND_PORT.md).
 To collect firmware from a car for a new port, use the [firmware export card](FIRMWARE_EXPORT.md).
 The [latest public release](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest)
-contains the wired SD cards. Experimental wireless trial notes are available
-for [CN MU0815](CN_MU0815_RUNTIME_TRIAL.md) and [US MU1476](US_MU1476_RUNTIME_TRIAL.md).
-The wireless stack is built per region from shared parts; see [region porting](REGION_PORTING.md).
+has the universal SD card; one card installs wired or wireless CarPlay.
+The card is built per firmware profile from shared parts; see [region porting](REGION_PORTING.md).
 The [CN K0816 / MU0815 port record](CN_K0816_MU0815_PORT.md) covers the
-firmware, Java, wireless and recovery changes from US MU1476 to CN Full R2.
-The [EU K5126_1 / MU1394 wired port record](EU_K5126_MU1394_WIRED_PORT.md)
-covers the wired Alt Screen release through v0.4.2.
-The [v0.4 wired release audit](research/PCM4_V04_WIRED_RELEASE_AUDIT_20261214.md)
-checks the CN, EU and US ZIPs against the returned vehicle logs.
-The [complete installer reference](../wired/installer/COMPLETE_INSTALL.md) records current payload/recovery behavior.
-The regional menu offers **Install Wired CarPlay + Alt Screen** and
-**Install Alt Screen without CAR page**.
-
-[Safe-area configuration](../wired/installer/SAFE_AREA.md) covers next-connection profile changes.
+firmware, Java, wireless and recovery changes from US MU1476 to CN.
+Earlier wireless trial notes: [CN MU0815](CN_MU0815_RUNTIME_TRIAL.md), [US MU1476](US_MU1476_RUNTIME_TRIAL.md).
 
 ## Engineering archive
 
 These dated notes preserve the investigation and earlier implementation states.
-Use the complete install guide for the current SD workflow; historical claims
+Historical claims
 and test results apply to the versions named in each document.
 
 - [Delayed override loss: upstream research](research/AUDI_PCM4_DELAYED_OVERRIDE_LOSS_20261101.md)

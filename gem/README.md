@@ -1,5 +1,4 @@
-> Current SD workflow: [Install with or without PCM native UI](../wired/installer/COMPLETE_INSTALL.md).
-> The staged instructions below document the earlier development workflow.
+> Historical: this is the early development workflow. The current card and its install steps are in the [README](../README.md).
 
 Current live speed-limit, ETA and turn-card placement actions: see PCM4_CLUSTER_OPTIONS_20261101.md.
 

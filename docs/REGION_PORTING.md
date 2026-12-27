@@ -271,7 +271,7 @@ The v0.4.2 archives are untouched. `known-variants.manifest` and
 `identity.manifest` accept v0.4.2 (`8634c088`/`3375cb6a`), r3
 (`a8b05d77`/`78b7174f`) and the shared library on the unit.
 
-Tests: `wired/installer/tools/test-native.sh` (216 profiles), `tools/test_pcm4_runtime.sh`
+Tests: `tools/test_pcm4_wired_hook.sh` (216 profiles), `tools/test_pcm4_runtime.sh`
 (with `tests/test_pcm4_hook.c`), `validate_pcm4_hooks.py` CN and US,
 `tests/test_pcm4_hook_audit.py`.
 
@@ -698,21 +698,21 @@ only and Restore stock run `manage.sh reset` first, then the wired install or
 version, region and package a card installed (status only; the checks use
 the manifests). Host test: `test_combined.py` (`one_press`).
 
-## Cluster profile (wired v0.4.3–v0.4.7, wireless 0.6.9+)
+## Cluster profile (0.6.9+)
 
 The `standard|cayenne` cluster profile needs no per-region data:
 
 - `DisplayController.switchToTargetContext` (the stock Cayenne kombi crop 448→0,0,240,257 for mapped car type 9) is byte-identical in CN MU0815, US MU1476, EU/ER MU1394 and P1502.
 - `CarModelAndTypeMapper` maps class 5 / derivate 6 / supplement ≠3 to type 9 in all four. Supplement 3 maps to type 10, which is not cropped. The mapper classes differ only by newer car types, none of them 9 or 10.
-- The hook, the runtime and `Stage6Settings` are region-neutral.
+- The hook, the runtime and `Pcm4acSettings` are region-neutral.
 - Safe area: v0.4.3–v0.4.5 and 0.6.9–0.6.10 used 32,17 186×211, taken from the unreferenced `LayoutProviderPAGKombiCayenne`; all four of its corners are outside the round dial. v0.4.6 and 0.6.11 use 56,25 128×206, which is the standard safe area scaled by 240/448 × 256/448. Its corners sit at ≤0.933 of the ellipse with centre 120,128 and radii 120×128; this is unit-tested.
 - Physical size: v0.4.3/v0.4.4 advertised 59×63 mm for cayenne; v0.4.5 and 0.6.9 advertise the standard 110×110 mm (the 958 window is the same physical size).
 
 For a new region:
 
-1. Apply `wired/installer/tools/v043-cluster-profile.patch`, or the regional hook patch, to the byte-identical v0.4.2 sources.
-2. Recompile `Stage6Settings.java` and check that the unmodified file rebuilds byte-identical to the class in the region's add-on JAR.
-3. Generate the wired page with `wired/settings-page/v043/make_wired_page.py SRC OUT cn|us`. CN K0816 uses `GT4_AS=0` and reflection on `inited`; the us variant uses `GT4_AS=17` and `isInited()`.
+1. The cluster profile is in `native/` (`pcm4_cluster_display.h`); the shared hook needs only the region's `airplay_profiles[]` row.
+2. Recompile `wireless-us/hmi/base/Pcm4acSettings.java` and check that it rebuilds byte-identical to the class in the region's add-on JAR.
+3. The settings page is `wireless-us/hmi/Pcm4acPage.java` for every profile; CN-family firmware uses `GT4_AS=0` and reflection on `inited`, the others `GT4_AS=17` and `isInited()`.
 
 
 WLAN coding utility (repacked into 0.6.15 and 0.6.16, same versions): `wireless-us/wlan-coding.sh`, GEM Advanced `wlan-status` / `wlan-enable`; stock `/eso/bin/apps/pc` writes the M.I.B. `wlan -a 1` keys; host test `wireless-us/test_wlan_coding.py` (run on home). Every later version must keep both Advanced items (`GEM_ADVANCED` in `package_region.py`).

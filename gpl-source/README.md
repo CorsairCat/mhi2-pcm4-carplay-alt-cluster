@@ -3,7 +3,7 @@
 Some of the wireless CarPlay binaries in our releases are built from
 [luka-dev/mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi), which is GPL-3.0.
 This folder holds every file we changed or added in that project, so that anyone can rebuild those binaries.
-The rest of the project's source is in this repository already: `native/`, `wireless-us/`, `hmi/` and `wired/`.
+The rest of the project's source is in this repository already: `native/`, `wireless-us/` and `hmi/`.
 
 Every one of these components is a copy of upstream commit
 [`a76f469`](https://github.com/luka-dev/mib2q-carplay-rgi/tree/a76f46935a3047b9b3c1928cd58731a80218fbf7)

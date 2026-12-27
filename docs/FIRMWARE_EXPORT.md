@@ -9,7 +9,7 @@ Card: `pcm4-firmware-export-porting-set-2026-12-16-sd.zip`.
 ## Before you start
 
 - The unit needs working GEM access and the M.I.B. SD1 launcher, the same as
-  for the installers. See [installation through M.I.B.](INSTALL_WITH_MIB.md).
+  for the installers. See the install section of the [README](../README.md).
 - Use a **separate** SD card, formatted FAT32, with at least **400 MB** free.
   Don't reuse a CarPlay install card.
 - Keep the engine running or the car on a charger. The export takes several
