@@ -1,31 +1,24 @@
 # PCM4 CarPlay project transfer
 
-Updated 2026-12-26 (known issues and versions up to wireless 0.7.18); body last revised 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. The working branch has ongoing wired and wireless changes. Preserve unrelated workspace edits. Keep extracted firmware, third-party payloads, raw diagnostic archives and experimental SD images under `private/` or in the approved local evidence store. This note records results and reproduction paths without copying phone identifiers or raw dumps.
+Updated 2026-12-26 (known issues and versions up to wireless 0.7.19); body last revised 2026-12-16. This checkout is `/Users/zhangchengyu/Desktop/mhi_carplay`. The working branch has ongoing wired and wireless changes. Preserve unrelated workspace edits. Keep extracted firmware, third-party payloads, raw diagnostic archives and experimental SD images under `private/` or in the approved local evidence store. This note records results and reproduction paths without copying phone identifiers or raw dumps.
 
-## Known issues (2026-12-26, wireless 0.7.18)
+## Known issues (2026-12-26, wireless 0.7.19)
 
-Status as of branch `wireless-0.7.18`. Versions 0.7.13–0.7.18 are on origin branches `wireless-0.7.13` … `wireless-0.7.18`, which the user merges in order. Per-version build details are in `docs/REGION_PORTING.md` → Versions.
+Status as of branch `wireless-0.7.19`. Versions 0.7.13–0.7.19 are on origin branches `wireless-0.7.13` … `wireless-0.7.19`, which the user merges in order. Per-version build details are in `docs/REGION_PORTING.md` → Versions.
 
 ### Cluster
-- **Cluster media page stays empty: wired and wireless, US MU1476.**
-  - **What the logs show.** The 0.7.15 logs prove the PCM side up to the stock cluster bridge.
-    - Every song reaches `CurrentPlayingTrackHandler.updateNowPlayingData` with title, artist and album filled (`np page track`).
-    - `TerminalModeBapCombi$AudioStateListener.audioFocusChanged(true)` follows (`np cluster audio-focus=true`), and the bridge replays the cached song to `AppConnectorTerminalMode`.
-    - It is the same on the wired boot 5 and the wireless boot 7 of `private/logs/us-mu1476-v0715-20261225-1656`.
-    - Wireless music uses stock stream type 100 through stock dio, like wired; the hook's type-103 path was not used.
-  - **What is already ruled out.**
-    - The PCM text path: `BAPString` UTF-8, 73 bytes per field, CJK passes, only Arabic is special-cased.
-    - The cluster-module info-state gate: only states 26/30–32 block.
-  - **Suspected cause.** The cluster software was not re-programmed after the PCM moved to MU1476. Porsche TI 66/16 and TI 27/17 require a PIWIS cluster re-program or re-code with every PCM 4.0 update. Not proven.
-  - **Next steps.**
-    - Collect the 0.7.16+ `np bap focus/station/send` lines from one music drive.
-    - In the car: the steering-wheel back button on the media page, and a PCM-Media (USB/radio) song. If those are also blank, the cause is on the cluster side.
-    - Read the cluster's part number and software version (control unit 17).
-  - **No cluster firmware is available to us.** PIWIS only; we don't download one.
-- **Cluster phone page shows "searching for phone" during CarPlay (wired and wireless).** This is stock design, not ours.
-  - `BAPPropertyTelFSGOperationState`, `BAPPropertyTelSignalQuality` and `BAPPropertyTelRegisterState` read only `getCallLeadingDevice()` (Bluetooth HFP). During CarPlay the iPhone drops HFP, so the activation state is NOT_ATTACHED and tel_State is 18.
-  - CarPlay telephony (forwarded since 0.7.15) feeds only the HMI status bar (`PhoneSignalQualityHandler`, model 4638).
-  - MU0815 and MU1476 send the same messages. A bridge into the cluster messages was proposed; **the user decided to skip it** (2026-12-25).
+- **Cluster media page stays empty during wireless CarPlay (US MU1476): cause found, fixed in 0.7.19, not car-tested.**
+  - On the car (0.7.18 logs, `private/logs/us-mu1476-v0718-20261226/`) the media page shows the song on wired CarPlay and stays blank on wireless.
+  - **Cause.** The stock `TerminalModeBapCombi$ActiveDeviceStateListener.updateActiveDeviceState` sends the cluster `ActiveInfoState 9`, `ActiveSource 37` (CarPlay), an empty station and position only when the current device is `ACTIVATING`. It is the only listener that reacts to `ACTIVATING`.
+    - Wired: `ReadyForConnect.activate` → `confirmActivation` (device becomes current) → `Connecting` sets `ACTIVATING` on the current device → the listener sends source 37.
+    - Wireless: `ReadyForConnect.connectionStateConnected` → `ActivatingSubsystem` (`ACTIVATING` while the device is not yet current, nobody is told) → `Active` (`ACTIVE`, "active device selected"). Source 37 is never sent; the logs have no `np bap source` line and the info state never reaches 9.
+    - The Bluetooth handover (`disableBluetooth` → stock dio `CBluetoothController::updateMode`) is the same on both paths; our hook lets it through.
+  - **Fix (0.7.19).** `PatchActivating` adds one check at the top of the stock listener: `Pcm4acClusterSource.activation(device)` returns true once per session for a CarPlay device that is `ACTIVE` without an `ACTIVATING` seen, and the stock block then runs unchanged. Wired sessions (`ACTIVATING` seen) and Android Auto are untouched. Log: `np activation source sent at active (no activating)`.
+- **Cluster phone page: "searching for phone" on wireless, "no phone" on wired (US MU1476).** Open; 0.7.19 may fix it.
+  - The HMI phone side is the same on both paths: the 0.7.18 start-up logs show `telActivationState` 7 → 7 → 5 → 1 (NOT_ATTACHED) on wired and wireless, and wireless boot 5 (17 min of log) stays at 1. So `BAPPropertyTelFSGOperationState` sends telState 18 on both.
+  - `BAPPropertyTelFSGSetup` sends mobile connection type 5 (CarPlay) on both: `TMInterAppHandler` passes every active-device change on, and any CarPlay device has connection method 1.
+  - The only stock HMI class that acts on `ACTIVATING` is `TerminalModeBapCombi$ActiveDeviceStateListener` (fixed in 0.7.19). Its block (`ActiveInfoState 9`, `ActiveSource 37`) is the only HMI-side difference found between the paths, so the cluster may use it for the phone page too. How the cluster firmware uses it is unknown; check on the car with 0.7.19.
+  - Ruled out: state 12 (`ACTIVATIONSTATE_ME_RECONNECT`) appears only at start-up before HFP connects. Stock dio `tearDownTheSession` re-enables Bluetooth (ends the bluetooth CarPlay mode), but no session ended in the wireless boots.
 - **Cluster next/previous on the CN family (MU0815/0816/0818):** fixed in 0.7.17 (`PatchSkip` + `Pcm4acCarplaySkip`, CN jar `3fd8f1dd`), **not car-tested**. MU1101 and later already had it in stock.
 
 ### Start-up
@@ -665,6 +658,7 @@ Evidence is under `pcm4-tests/logs/` on SD1, especially the newest `wireless-evi
 
 - **Release rule (2026-12-21, from 0.6.16 r3 on):** every wireless card, regional and universal, carries `pcm4-log.txt` in its top folder (boot logs from the install card) and the GEM Advanced WLAN coding items (status + enable). See `docs/REGION_PORTING.md` → Versions.
 - **Source tree (2026-12-22):** `stage6/` moved to `wired/installer/`, `stage7/` to `wired/settings-page/`, and the wired hook headers `pcm4_db_snapshot.h` and `pcm4_safe_area.h` to `native/` (see `wired/README.md`). On-card and on-unit names (`stage6-*` actions, `pcm4-tests/stage6`, `Stage6*` classes, jar names) and the build host's `pcm4-project/stage6`/`stage7` folders are unchanged. The QNX wired hook builds byte-identical (aa60e1b9) from both layouts; the 216-profile host test passes in both. Older entries below keep the old paths.
+- **0.7.19 (2026-12-26, built, not car-tested; branch `wireless-0.7.19`):** cluster media page during wireless CarPlay: the cluster gets the CarPlay source when a session arrives `ACTIVE` without `ACTIVATING` (`PatchActivating` + `Pcm4acClusterSource`). Jars: the shipped 0.7.18 jars + the patched stock listener, the helper and `Pcm4acSmiProbe` rebuilt (CN `a1f5b95d`, US `2c4b8514`). Every other component as 0.7.18. The 0.7.18 car test: the Navigation start wait brought no visible gain.
 - **0.7.18 (2026-12-26, built, not car-tested; branch `wireless-0.7.18`):** Navigation start wait row on the settings page (20 / 10 / 5 / 3 s → `nav-wait.conf` → `lsd.sh` sets `-DWAIT_FOR_MAP_AVAILABLE` once). Jars: the shipped 0.7.17 jars with `Pcm4acPage*` and `Pcm4acSmiProbe` recompiled (CN `8071254c`, US `707a6ea2`); installed `lsd.sh` `ebb6fb5a`. Every other component as 0.7.17. Tests 114/115 (known `ucard-asis`), including 0.7.17 → 0.7.18 upgrades on all 7 profiles. Universal card `a36ec067`.
 - **0.7.17 (2026-12-25, built, not car-tested; branch `wireless-0.7.17`):** faster wireless start (daemon `a8fb5e04`): the stall watchdog stands aside after 0x4300 and the start follows the chosen wait, so at a 1 s wait a normal boot opens CarPlay about 12 s after start-up finished, like wired. Repack the same day: CN-family cluster next/previous into CarPlay (`PatchSkip`, CN jar `3fd8f1dd`; US jar unchanged; US cards byte-identical, CN and universal `b159d091` new). Tests 107/108 (known `ucard-asis`).
 - **0.7.16 (2026-12-25, not car-tested):** an iPhone plugged in by cable during wireless CarPlay only charges (SI change); cluster song/source log (`PatchNp`: `np bap …` lines).

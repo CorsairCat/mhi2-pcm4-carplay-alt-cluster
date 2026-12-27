@@ -498,6 +498,15 @@ public final class Pcm4acSmiProbe {
         }
     }
 
+    /** 0.7.19: the cluster's CarPlay source for a session without ACTIVATING (Pcm4acClusterSource). */
+    static void clusterActivation(String detail) {
+        try {
+            if (enabled()) log("np activation " + detail);
+        } catch (Throwable ignored) {
+            // Evidence is optional.
+        }
+    }
+
     private static synchronized void log(String text) {
         try {
             FileOutputStream out = new FileOutputStream(LOG, LOG.length() < LIMIT);

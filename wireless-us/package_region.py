@@ -62,6 +62,10 @@ NP_CLUSTER = ("de/audi/app/combi/bap/app/audio/AbstractAppConnectorAudio.class",
 # that registers the listener, and the listener. Both or neither.
 CARPLAY_SKIP = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi.class",
                 "local/pcm4/Pcm4acCarplaySkip.class")
+# 0.7.19: the cluster's CarPlay source for a wireless session (PatchActivating): the stock
+# listener that sends it and the helper. Both or neither.
+CLUSTER_SOURCE = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi$ActiveDeviceStateListener.class",
+                  "local/pcm4/Pcm4acClusterSource.class")
 # 0.6.15: boot audio hand-back (PatchBootAudio).
 LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
 BOOT_AUDIO = "local/pcm4/Pcm4acBootAudio.class"
@@ -571,6 +575,12 @@ def package(region, output):
             raise ValueError(f"The wired add-on has only one PatchSkip class: {sorted(skip)}")
         if skip:
             hooked.add(CARPLAY_SKIP[0])
+        # 0.7.19: both cluster source classes or neither (PatchActivating).
+        source = set(CLUSTER_SOURCE) & set(built.namelist())
+        if len(source) == 1:
+            raise ValueError(f"The wired add-on has only one PatchActivating class: {sorted(source)}")
+        if source:
+            hooked.add(CLUSTER_SOURCE[0])
     jar_digest, manifest_digest = replace_callback(files, jar_path, hooked, helpers)
     record["addon_jar_sha256"] = jar_digest
     record["manifest_sha256"] = manifest_digest
