@@ -73,6 +73,12 @@ pub trait ReceiverControl {
     fn set_peer(&mut self, _peer: Option<PeerIdentity>) -> io::Result<()> {
         Ok(())
     }
+    /// 0.7.19: show the phone to the HMI (SI HELLO + UPSERT, no ACTIVATE)
+    /// while the start waits for the phone's Wi-Fi, so SI's HMI discovery
+    /// settle (3.5 s) runs during that wait. Ok(true) when SI published it.
+    fn prepublish(&mut self, _generation: u32, _peer: &PeerIdentity) -> io::Result<bool> {
+        Ok(false)
+    }
     /// Live in-place rename for the active admission (used by Wi-Fi iAPChannel
     /// when DeviceInformationUpdate arrives without a live BT RFCOMM link).
     /// Returns the active peer key if an active peer/binding was updated.
@@ -727,6 +733,7 @@ enum Command {
     ClearRfcommIdentification,
     TunnelClosed(u32),
     Peer(Option<PeerIdentity>),
+    Prepublish(u32, PeerIdentity),
     PeerName(String),
     Identification(u32,Vec<u8>),
     SetPolicy(u8),
@@ -889,6 +896,17 @@ impl ReceiverWorker {
                             }
                             if let Err(error) = lease.control.set_peer(peer) {
                                 eprintln!("[receiver-control] peer identity rejected: {error}");
+                            }
+                        }
+                        Command::Prepublish(generation, peer) => {
+                            match lease.control.prepublish(generation, &peer) {
+                                Ok(true) => eprintln!(
+                                    "[si-prepublish] generation {generation}: phone shown to the HMI while the start waits for Wi-Fi"
+                                ),
+                                Ok(false) => {}
+                                Err(error) => eprintln!(
+                                    "[si-prepublish] generation {generation}: not shown early: {error}"
+                                ),
                             }
                         }
                         Command::PeerName(name) => match lease.control.update_peer_name(&name) {
@@ -1434,6 +1452,13 @@ impl ReceiverWorker {
     pub fn set_peer(&self, peer: Option<PeerIdentity>) -> io::Result<()> {
         self.commands
             .send(Command::Peer(peer))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
+    }
+
+    /// 0.7.19: see ReceiverControl::prepublish.
+    pub fn prepublish(&self, generation: u32, peer: PeerIdentity) -> io::Result<()> {
+        self.commands
+            .send(Command::Prepublish(generation, peer))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
     }
 

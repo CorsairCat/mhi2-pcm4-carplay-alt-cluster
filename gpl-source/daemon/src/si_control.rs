@@ -414,6 +414,8 @@ pub struct SiReceiverControl {
     binding: Option<Binding>,
     feature_link: Option<u32>,
     next_si_link: u32,
+    /// 0.7.19: (RFCOMM generation, peer key) already shown to the HMI early.
+    prepublished: Option<(u32, String)>,
     startup_wait: Duration,
     restart_idle_wait: Duration,
     /// SI epoch the unbound wired-release watch last greeted.
@@ -438,6 +440,7 @@ impl SiReceiverControl {
             binding: None,
             feature_link: None,
             next_si_link: 0,
+            prepublished: None,
             startup_wait: startup_wait(std::env::var("CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
             restart_idle_wait: RESTART_IDLE_WAIT,
             watch_epoch: None,
@@ -948,6 +951,33 @@ impl ReceiverControl for SiReceiverControl {
         }
         Ok(())
     }
+    fn prepublish(&mut self, generation: u32, peer: &PeerIdentity) -> io::Result<bool> {
+        if generation == 0
+            || peer.key == "bt:00:00:00:00:00:00"
+            || peer.key == "bt:FF:FF:FF:FF:FF:FF"
+            || self.binding.is_some()
+            || self
+                .prepublished
+                .as_ref()
+                .is_some_and(|(g, k)| *g == generation && *k == peer.key)
+        {
+            return Ok(false);
+        }
+        // Once per generation, even if SI refuses: START publishes anyway.
+        self.prepublished = Some((generation, peer.key.clone()));
+        // Same calls as the first half of begin(): a fresh SI link, HELLO,
+        // UPSERT. A later START takes the next link; SI keeps the record's
+        // first publish time, so its HMI discovery settle has already run.
+        let link = self
+            .next_si_link
+            .checked_add(1)
+            .ok_or_else(|| invalid("SI link sequence exhausted"))?;
+        self.next_si_link = link;
+        let hello = self.client.call(HELLO, 0, link, 0, peer)?;
+        self.client
+            .call(UPSERT, hello.epoch, link, hello.session, peer)?;
+        Ok(true)
+    }
     fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
         if let Some(binding) = &self.binding {
             if !binding.draining {
@@ -1441,6 +1471,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Standalone(c) => c.set_peer(p),
             Self::Si(c) => c.set_peer(p),
+        }
+    }
+    fn prepublish(&mut self, g: u32, p: &PeerIdentity) -> io::Result<bool> {
+        match self {
+            Self::Standalone(_) => Ok(false),
+            Self::Si(c) => c.prepublish(g, p),
         }
     }
     fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
@@ -2039,6 +2075,27 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn prepublish_shows_the_phone_once_per_generation_without_activate() {
+        let path = std::env::temp_dir().join(format!("si-prepub-{}.sock", std::process::id()));
+        let server = idle_si_mock(&path, vec![(HELLO, 0, -1, 0), (UPSERT, 101, -1, 0)]);
+        let mut control = SiReceiverControl::new(&path, 5000).unwrap();
+        let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        assert!(control.prepublish(7, &peer).unwrap());
+        server.join().unwrap(); // exactly HELLO then UPSERT: no ACTIVATE
+        assert_eq!(control.next_si_link, 1);
+        assert!(control.binding.is_none());
+        // Same generation and phone: nothing more is sent (the mock is gone).
+        assert!(!control.prepublish(7, &peer).unwrap());
+        // Never for a zero generation, a placeholder address or a bound receiver.
+        assert!(!control.prepublish(0, &peer).unwrap());
+        let zero = PeerIdentity::from_sdk_address([0; 6]);
+        assert!(!control.prepublish(8, &zero).unwrap());
+        control.binding = Some(draining_live_pid_binding());
+        assert!(!control.prepublish(9, &peer).unwrap());
+        assert_eq!(control.next_si_link, 1);
+        let _ = std::fs::remove_file(path);
     }
     #[test]
     fn wire_matches_c_layout_and_rejects_wrong_envelopes() {

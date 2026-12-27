@@ -1,0 +1,185 @@
+diff -ru pcm4-v0717/daemon/src/lib.rs pcm4-v0719/daemon/src/lib.rs
+--- pcm4-v0717/daemon/src/lib.rs	2026-12-25 17:06:55.765532380 -0800
++++ pcm4-v0719/daemon/src/lib.rs	2026-12-26 20:31:52.107633570 -0800
+@@ -1045,15 +1045,26 @@
+         cached_rfcomm_id,
+         policy_path,
+     )?;
+-    let defer_rfcomm = lost_link.owns_receiver()
++    let other_defer = lost_link.owns_receiver()
+         || lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
+         || tunnel_active
+         || receiver.is_media_active()
+         || receiver.cleanup_pending()
+         || waiting_for_bss
+-        || waiting_for_hmi
+-        // 0.7.2: the phone's Wi-Fi link must be settled (wifi_settle.rs; 0.7.9: 5/10/15 s).
+-        || (!replies.is_empty() && link.generation().is_some_and(|g| wifi_settle::hold(g, now_ms)));
++        || waiting_for_hmi;
++    // 0.7.2: the phone's Wi-Fi link must be settled (wifi_settle.rs; 0.7.9: 5/10/15 s).
++    let settle_hold = !other_defer
++        && !replies.is_empty()
++        && link.generation().is_some_and(|g| wifi_settle::hold(g, now_ms));
++    let defer_rfcomm = other_defer || settle_hold;
++    // 0.7.19: only the Wi-Fi wait holds the start; show the phone to the HMI
++    // now so SI's discovery settle runs during the wait (US MU1476 0.7.18:
++    // every START answered SI busy for 3.5 s after the wait).
++    if settle_hold {
++        if let (Some(g), Some(peer)) = (link.generation(), current_peer.as_ref()) {
++            receiver.prepublish(g, peer.clone())?;
++        }
++    }
+     let mut accepted_replies = Vec::new();
+     for reply in replies {
+         if let Some(g) = link.generation() {
+diff -ru pcm4-v0717/daemon/src/receiver_control.rs pcm4-v0719/daemon/src/receiver_control.rs
+--- pcm4-v0717/daemon/src/receiver_control.rs	2026-12-19 16:03:38.250698570 -0800
++++ pcm4-v0719/daemon/src/receiver_control.rs	2026-12-26 20:31:52.059632286 -0800
+@@ -73,6 +73,12 @@
+     fn set_peer(&mut self, _peer: Option<PeerIdentity>) -> io::Result<()> {
+         Ok(())
+     }
++    /// 0.7.19: show the phone to the HMI (SI HELLO + UPSERT, no ACTIVATE)
++    /// while the start waits for the phone's Wi-Fi, so SI's HMI discovery
++    /// settle (3.5 s) runs during that wait. Ok(true) when SI published it.
++    fn prepublish(&mut self, _generation: u32, _peer: &PeerIdentity) -> io::Result<bool> {
++        Ok(false)
++    }
+     /// Live in-place rename for the active admission (used by Wi-Fi iAPChannel
+     /// when DeviceInformationUpdate arrives without a live BT RFCOMM link).
+     /// Returns the active peer key if an active peer/binding was updated.
+@@ -727,6 +733,7 @@
+     ClearRfcommIdentification,
+     TunnelClosed(u32),
+     Peer(Option<PeerIdentity>),
++    Prepublish(u32, PeerIdentity),
+     PeerName(String),
+     Identification(u32,Vec<u8>),
+     SetPolicy(u8),
+@@ -891,6 +898,17 @@
+                                 eprintln!("[receiver-control] peer identity rejected: {error}");
+                             }
+                         }
++                        Command::Prepublish(generation, peer) => {
++                            match lease.control.prepublish(generation, &peer) {
++                                Ok(true) => eprintln!(
++                                    "[si-prepublish] generation {generation}: phone shown to the HMI while the start waits for Wi-Fi"
++                                ),
++                                Ok(false) => {}
++                                Err(error) => eprintln!(
++                                    "[si-prepublish] generation {generation}: not shown early: {error}"
++                                ),
++                            }
++                        }
+                         Command::PeerName(name) => match lease.control.update_peer_name(&name) {
+                             Ok(Some(key)) => {
+                                 let _ = renamed_tx.send((key, name));
+@@ -1437,6 +1455,13 @@
+             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
+     }
+ 
++    /// 0.7.19: see ReceiverControl::prepublish.
++    pub fn prepublish(&self, generation: u32, peer: PeerIdentity) -> io::Result<()> {
++        self.commands
++            .send(Command::Prepublish(generation, peer))
++            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
++    }
++
+     pub fn update_peer_name(&self, name: String) -> io::Result<()> {
+         self.commands
+             .send(Command::PeerName(name))
+diff -ru pcm4-v0717/daemon/src/si_control.rs pcm4-v0719/daemon/src/si_control.rs
+--- pcm4-v0717/daemon/src/si_control.rs	2026-12-19 15:39:48.539744877 -0800
++++ pcm4-v0719/daemon/src/si_control.rs	2026-12-26 20:31:52.083632928 -0800
+@@ -414,6 +414,8 @@
+     binding: Option<Binding>,
+     feature_link: Option<u32>,
+     next_si_link: u32,
++    /// 0.7.19: (RFCOMM generation, peer key) already shown to the HMI early.
++    prepublished: Option<(u32, String)>,
+     startup_wait: Duration,
+     restart_idle_wait: Duration,
+     /// SI epoch the unbound wired-release watch last greeted.
+@@ -438,6 +440,7 @@
+             binding: None,
+             feature_link: None,
+             next_si_link: 0,
++            prepublished: None,
+             startup_wait: startup_wait(std::env::var("CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
+             restart_idle_wait: RESTART_IDLE_WAIT,
+             watch_epoch: None,
+@@ -948,6 +951,33 @@
+         }
+         Ok(())
+     }
++    fn prepublish(&mut self, generation: u32, peer: &PeerIdentity) -> io::Result<bool> {
++        if generation == 0
++            || peer.key == "bt:00:00:00:00:00:00"
++            || peer.key == "bt:FF:FF:FF:FF:FF:FF"
++            || self.binding.is_some()
++            || self
++                .prepublished
++                .as_ref()
++                .is_some_and(|(g, k)| *g == generation && *k == peer.key)
++        {
++            return Ok(false);
++        }
++        // Once per generation, even if SI refuses: START publishes anyway.
++        self.prepublished = Some((generation, peer.key.clone()));
++        // Same calls as the first half of begin(): a fresh SI link, HELLO,
++        // UPSERT. A later START takes the next link; SI keeps the record's
++        // first publish time, so its HMI discovery settle has already run.
++        let link = self
++            .next_si_link
++            .checked_add(1)
++            .ok_or_else(|| invalid("SI link sequence exhausted"))?;
++        self.next_si_link = link;
++        let hello = self.client.call(HELLO, 0, link, 0, peer)?;
++        self.client
++            .call(UPSERT, hello.epoch, link, hello.session, peer)?;
++        Ok(true)
++    }
+     fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
+         if let Some(binding) = &self.binding {
+             if !binding.draining {
+@@ -1443,6 +1473,12 @@
+             Self::Si(c) => c.set_peer(p),
+         }
+     }
++    fn prepublish(&mut self, g: u32, p: &PeerIdentity) -> io::Result<bool> {
++        match self {
++            Self::Standalone(_) => Ok(false),
++            Self::Si(c) => c.prepublish(g, p),
++        }
++    }
+     fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
+         match self {
+             Self::Standalone(c) => c.update_peer_name(name),
+@@ -2041,6 +2077,27 @@
+         std::fs::remove_file(path).unwrap();
+     }
+     #[test]
++    fn prepublish_shows_the_phone_once_per_generation_without_activate() {
++        let path = std::env::temp_dir().join(format!("si-prepub-{}.sock", std::process::id()));
++        let server = idle_si_mock(&path, vec![(HELLO, 0, -1, 0), (UPSERT, 101, -1, 0)]);
++        let mut control = SiReceiverControl::new(&path, 5000).unwrap();
++        let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
++        assert!(control.prepublish(7, &peer).unwrap());
++        server.join().unwrap(); // exactly HELLO then UPSERT: no ACTIVATE
++        assert_eq!(control.next_si_link, 1);
++        assert!(control.binding.is_none());
++        // Same generation and phone: nothing more is sent (the mock is gone).
++        assert!(!control.prepublish(7, &peer).unwrap());
++        // Never for a zero generation, a placeholder address or a bound receiver.
++        assert!(!control.prepublish(0, &peer).unwrap());
++        let zero = PeerIdentity::from_sdk_address([0; 6]);
++        assert!(!control.prepublish(8, &zero).unwrap());
++        control.binding = Some(draining_live_pid_binding());
++        assert!(!control.prepublish(9, &peer).unwrap());
++        assert_eq!(control.next_si_link, 1);
++        let _ = std::fs::remove_file(path);
++    }
++    #[test]
+     fn wire_matches_c_layout_and_rejects_wrong_envelopes() {
+         let p = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+         let f = encode(UPSERT, 0, 9, 0x1122334455667788, 7, 3, 0, &p).unwrap();

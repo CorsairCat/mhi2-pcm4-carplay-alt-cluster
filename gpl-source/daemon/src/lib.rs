@@ -1045,15 +1045,26 @@ fn step_control<
         cached_rfcomm_id,
         policy_path,
     )?;
-    let defer_rfcomm = lost_link.owns_receiver()
+    let other_defer = lost_link.owns_receiver()
         || lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
         || tunnel_active
         || receiver.is_media_active()
         || receiver.cleanup_pending()
         || waiting_for_bss
-        || waiting_for_hmi
-        // 0.7.2: the phone's Wi-Fi link must be settled (wifi_settle.rs; 0.7.9: 5/10/15 s).
-        || (!replies.is_empty() && link.generation().is_some_and(|g| wifi_settle::hold(g, now_ms)));
+        || waiting_for_hmi;
+    // 0.7.2: the phone's Wi-Fi link must be settled (wifi_settle.rs; 0.7.9: 5/10/15 s).
+    let settle_hold = !other_defer
+        && !replies.is_empty()
+        && link.generation().is_some_and(|g| wifi_settle::hold(g, now_ms));
+    let defer_rfcomm = other_defer || settle_hold;
+    // 0.7.19: only the Wi-Fi wait holds the start; show the phone to the HMI
+    // now so SI's discovery settle runs during the wait (US MU1476 0.7.18:
+    // every START answered SI busy for 3.5 s after the wait).
+    if settle_hold {
+        if let (Some(g), Some(peer)) = (link.generation(), current_peer.as_ref()) {
+            receiver.prepublish(g, peer.clone())?;
+        }
+    }
     let mut accepted_replies = Vec::new();
     for reply in replies {
         if let Some(g) = link.generation() {
