@@ -13,7 +13,7 @@ with our files laid on top. Only our changed and new files are kept here; all ot
 
 | Shipped binary | sha256 (first 16) | Folder here | Upstream files unchanged | Changed by us | New |
 | --- | --- | --- | --- | --- | --- |
-| `libcarplay_hook.so` (0.7.21; 0.7.15 to 0.7.19 was `fdb797df2207fa64`, 0.7.14 `39de99babf3ca037`, 0.7.13 `0e4f6114b1dcfb08`, 0.7.5 to 0.7.12 `4a97e4907e132d43`) | `8008ad64e2af4e04` | `hook/` | 3382 | 44 | 14 |
+| `libcarplay_hook.so` (0.7.22; 0.7.15 to 0.7.19 was `fdb797df2207fa64`, 0.7.14 `39de99babf3ca037`, 0.7.13 `0e4f6114b1dcfb08`, 0.7.5 to 0.7.12 `4a97e4907e132d43`) | `8008ad64e2af4e04` | `hook/` | 3382 | 44 | 14 |
 | `wireless-daemon` (0.7.19; 0.7.17 and 0.7.18 was `a8fb5e0441433083`, 0.7.10 to 0.7.16 `59b967d210645a2c`) | `a4eac0fb7ecf67d1` | `daemon/` (= upstream `wireless/daemon`) | 85 | 17 | 5 |
 | `libsi_adapter.so` (0.7.16; 0.7.14 and 0.7.15 was `702c9fd09a04e860`, 0.7.5 to 0.7.13 `0dd0daf9a803c166`) | `96fafb1fe4385004` | `si-adapter/` (= upstream `wireless/si`) | 54 | 10 | 3 |
 
