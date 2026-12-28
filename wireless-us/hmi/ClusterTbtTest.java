@@ -237,6 +237,33 @@ public final class ClusterTbtTest {
             });
     }
 
+    /** The calls hold these prefixes in this order (other calls may lie between). */
+    static boolean order(String[] prefixes) {
+        synchronized (calls) {
+            int at = 0;
+            for (int i = 0; i < calls.size() && at < prefixes.length; i++)
+                if (((String) calls.get(i)).startsWith(prefixes[at])) at++;
+            return at == prefixes.length;
+        }
+    }
+
+    /** clearRoute alone: the stock route end values in the stock order. */
+    static void clearRoute() throws Exception {
+        calls.clear();
+        TbtGate g = new TbtGate(recorder());
+        ClusterTbt.clearRoute(g, null);
+        check(order(new String[] { "updateRGStatus(0)", "updateTurnToInfo(,)", "updateDistanceToDestination(-1,0,false)",
+            "updateTimeToDestination(15,1,-1)", "updateLaneGuidance(false,[])", "updateDistanceToNextManeuver(-1,0,false,0)",
+            "updateManeuverDescriptor([])" }), "clear order " + calls);
+        check(count("updateActiveRGType") == 0 && count("updateExitView") == 0, "no stock values yet: no repeat " + calls);
+        g.updateActiveRGType(3);
+        g.updateExitView(2, 5);
+        calls.clear();
+        ClusterTbt.clearRoute(g, null);
+        check(order(new String[] { "updateRGStatus(0)", "updateActiveRGType(3)", "updateManeuverDescriptor([])",
+            "updateExitView(2,5)" }), "clear repeats stock values " + calls);
+    }
+
     static Field field(Class c, String name) throws Exception {
         for (; c != null; c = c.getSuperclass()) {
             try {
@@ -337,6 +364,11 @@ public final class ClusterTbtTest {
         g.updateRGStatus(0);
         g.updateMapScale(1, true, 2, 3, false);
         check(count("updateRGStatus(0)") == 1 && count("updateMapScale") == 1, "pass-through");
+        /* 0.7.21: the stock ActiveRGType and ExitView pass and are kept for repeats. */
+        g.updateActiveRGType(2);
+        g.updateExitView(1, 0);
+        check(count("updateActiveRGType(2)") == 1 && count("updateExitView(1,0)") == 1, "pass-through kept values");
+        calls.clear();
 
         /* Hook-side client: HELLO, a large foreign frame, then a route. */
         Socket s = connect();
@@ -346,6 +378,10 @@ public final class ClusterTbtTest {
         send(out, 0x0020, frame(ACTIVE), 3);
         waitFor("owned", new Cond() { public boolean ok() { return g.owned() && count("updateTimeToDestination") > 0; } });
         check(count("updateRGStatus(1)") == 1, "RGStatus active");
+        /* As the stock updateRGStatusAndType + setManeuverDescriptor: RGStatus, ActiveRGType, ManeuverDescriptor,
+         * DistanceToNextManeuver, ExitView, so the stock BAP function sync (17, 39, 23, 18, 49) completes. */
+        check(order(new String[] { "updateRGStatus(1)", "updateActiveRGType(2)", "updateManeuverDescriptor(",
+            "updateDistanceToNextManeuver(", "updateExitView(1,0)" }), "route start order " + calls);
         check("updateManeuverDescriptor([13/64 21/224 3/0 ])".equals(lastCall("updateManeuverDescriptor")), lastCall("updateManeuverDescriptor"));
         check("updateLaneGuidance(true,[64/2 0/1 192/0 ])".equals(lastCall("updateLaneGuidance")), lastCall("updateLaneGuidance"));
         check("updateManeuverState(2)".equals(lastCall("updateManeuverState")), "state");
@@ -369,6 +405,14 @@ public final class ClusterTbtTest {
         send(out, 0x0020, frame("@routeguidance\nroute_generation:n:7\ndist_maneuver_m:n:100\n"), 5);
         waitFor("distance update", new Cond() { public boolean ok() { return calls.size() > 0 && lastCall("update").startsWith("updateDistanceToNextManeuver"); } });
         check(calls.size() == before + 1, "only the changed distance " + calls.subList(before, calls.size()));
+        /* A maneuver change alone: ManeuverDescriptor, then DistanceToNextManeuver and ExitView even though
+         * they did not change (stock setManeuverDescriptor; function sync 23, 18, 49). */
+        calls.clear();
+        send(out, 0x0020, frame("@routeguidance\nroute_generation:n:7\nm2_full:n:1\nm2_type:n:2\nm2_ver:n:4\n"), 50);
+        waitFor("maneuver update", new Cond() { public boolean ok() { return count("updateExitView") > 0; } });
+        check(order(new String[] { "updateManeuverDescriptor([13/192 ", "updateDistanceToNextManeuver(", "updateExitView(1,0)" }),
+            "maneuver change order " + calls);
+        check(count("updateRGStatus") == 0 && count("updateActiveRGType") == 0, "no RGStatus on a maneuver change " + calls);
         /* Malformed and truncated frames do not break the stream. */
         send(out, 0x0020, frame("@routeguidance\ngarbage\nroute_state:n:\n"), 6);
         send(out, 0x0020, frame("@other\n"), 7);
@@ -378,6 +422,14 @@ public final class ClusterTbtTest {
         waitFor("released", new Cond() { public boolean ok() { return !g.owned() && count("updateRGStatus(0)") > 0; } });
         check(field(l.getClass(), "combiservice").get(l) == g, "same gate after replay");
         check(count("updateTimeToDestination") >= 1 && count("updateManeuverDescriptor") >= 1, "stock updateAll replay " + calls);
+        /* Stock route end values, whether the stock replay or clearRoute wrote them. */
+        check("updateManeuverDescriptor([])".equals(lastCall("updateManeuverDescriptor")), "maneuvers cleared " + calls);
+        check(lastCall("updateDistanceToNextManeuver").startsWith("updateDistanceToNextManeuver(-1,"), "distance cleared " + calls);
+        check("updateLaneGuidance(false,[])".equals(lastCall("updateLaneGuidance")), "lanes cleared " + calls);
+        check(lastCall("updateTimeToDestination").startsWith("updateTimeToDestination(15,"), "time cleared " + calls);
+        /* (The stock updateActiveRGType needs the OSGi framework: in this test it throws inside the stock
+         * listener, which catches it, so only ExitView is checked here; clearRoute() covers the repeat.) */
+        check(count("updateExitView") >= 1, "ExitView " + calls);
         /* A new route (phone change: new generation) owns again. */
         calls.clear();
         send(out, 0x0020, frame(ACTIVE.replaceAll("route_generation:n:7", "route_generation:n:9")), 9);
@@ -475,6 +527,7 @@ public final class ClusterTbtTest {
             parser();
             mapper();
             units();
+            clearRoute();
             ownership(dir);
             /* The log stays bounded and holds no street, destination or source text. */
             for (int i = 0; i < 2000; i++) ClusterTbt.log("x " + i);
@@ -496,7 +549,7 @@ public final class ClusterTbtTest {
         }
         System.out.println("ClusterTbtTest: ok (parser: malformed, truncated, slot records, generation, route end, bounds; "
             + "mapper: maneuvers, future types, roundabouts, lanes, state, time; stock formatter units; "
-            + "patched setCombiService gate; socket server: foreign frames, dedupe, route end replay, phone change, "
+            + "patched setCombiService gate; stock function-sync order; socket server: foreign frames, dedupe, route end replay, phone change, "
             + "disconnect, reconnect epochs, newest link wins, bad magic, switch; bounded numeric log)");
     }
 }

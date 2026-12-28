@@ -263,7 +263,7 @@ public final class ClusterTbt implements Runnable {
         }
         boolean rg = g.rgSeen();
         if (!rg) {
-            try { g.phoneRGStatus(0); } catch (Throwable ignored) { }
+            try { clearRoute(g, units()); } catch (Throwable ignored) { }
         }
         releases++;
         log("release reason=" + reason + " stock_dropped=" + dropped + " stock_replay=" + (replay ? 1 : 0)
@@ -280,18 +280,55 @@ public final class ClusterTbt implements Runnable {
         return true;
     }
 
-    /** Phone values, BAP NavSD order: RGStatus, ManeuverDescriptor, distances, lanes, state, texts, time. */
+    /**
+     * The stock route end when the stock replay wrote no RGStatus (stock
+     * CombiBAPListener.updateRGStatusAndType with rgStatus 0): RGStatus 0,
+     * ActiveRGType, then TurnToInfo "", DistanceToDestination invalid,
+     * TimeToDestination type 15, LaneGuidance off, DistanceToNextManeuver
+     * invalid, an empty ManeuverDescriptor, ExitView.
+     */
+    static void clearRoute(TbtGate g, Units u) {
+        g.phoneRGStatus(0);
+        g.repeatActiveRGType();
+        g.phoneTurnTo("");
+        int[] dest = u == null ? new int[] { -1, 0 } : u.destination(-1);
+        g.phoneDistanceToDestination(dest[0], dest[1]);
+        g.phoneTimeToDestination(15, u == null ? 1 : u.timeUnit(), -1);
+        g.phoneLanes(false, new CombiBAPNaviLaneGuidanceData[0]);
+        int[] turn = u == null ? new int[] { -1, 0 } : u.turn(-1);
+        g.phoneDistanceToNextManeuver(turn[0], turn[1]);
+        g.phoneManeuvers(new CombiBAPNaviManeuverDescriptor[0]);
+        g.repeatExitView();
+    }
+
+    private static Units units() {
+        synchronized (LOCK) { return units; }
+    }
+
+    /**
+     * Phone values, BAP NavSD order: RGStatus, ManeuverDescriptor, distances, lanes, state, texts, time.
+     * 0.7.21, as the stock CombiBAPListener: RGStatus 1 is followed by ActiveRGType, and every
+     * ManeuverDescriptor (and the route start) by DistanceToNextManeuver and ExitView, even when
+     * those values did not change, so the stock BAP function sync each change opens completes
+     * at once instead of after its 20 s timeout.
+     */
     static void write(TbtGate g, TbtOutput o, Units u) {
-        if (changed(0, "1")) g.phoneRGStatus(1);
+        boolean start = changed(0, "1");
+        if (start) {
+            g.phoneRGStatus(1);
+            g.repeatActiveRGType();
+        }
         StringBuffer k = new StringBuffer();
         CombiBAPNaviManeuverDescriptor[] d = new CombiBAPNaviManeuverDescriptor[o.main.length];
         for (int i = 0; i < d.length; i++) {
             d[i] = new CombiBAPNaviManeuverDescriptor(o.main[i], o.direction[i], 0, new byte[0]);
             k.append(o.main[i]).append('/').append(o.direction[i]).append(',');
         }
-        if (changed(1, k.toString())) g.phoneManeuvers(d);
+        boolean maneuver = changed(1, k.toString());
+        if (maneuver) g.phoneManeuvers(d);
         int[] turn = u == null ? new int[] { -1, 0 } : u.turn(o.maneuverMeters);
-        if (changed(2, turn[0] + "/" + turn[1])) g.phoneDistanceToNextManeuver(turn[0], turn[1]);
+        if (changed(2, turn[0] + "/" + turn[1]) || maneuver || start) g.phoneDistanceToNextManeuver(turn[0], turn[1]);
+        if (maneuver || start) g.repeatExitView();
         k = new StringBuffer();
         CombiBAPNaviLaneGuidanceData[] lanes = new CombiBAPNaviLaneGuidanceData[o.lanesShown ? o.laneCount : 0];
         for (int i = 0; i < lanes.length; i++) {

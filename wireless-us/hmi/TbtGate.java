@@ -23,12 +23,25 @@ import de.audi.atip.interapp.combi.bap.navi.data.EtcStatus;
  * stock values are not lost: on release ClusterTbt calls the stock
  * setCombiService again, whose updateAll() sends the stock state once more.
  * ActiveRGType (39) and every map, list and status function stay stock.
+ *
+ * 0.7.21: the last stock ActiveRGType and ExitView (49) values are kept so
+ * ClusterTbt can repeat them at a phone route start and after each maneuver
+ * change, as the stock CombiBAPListener does (updateRGStatusAndType then
+ * updateManeuverDescriptor, updateDistanceToNextManeuver, updateExitView).
+ * The stock AppConnectorNavi opens a BAP function sync on every RGStatus
+ * change (functions 17, 39, 23, 18, 49) and every ManeuverDescriptor change
+ * (23, 18, 49); a function that is never written keeps that sync open until
+ * its 20 s timeout. sendStatusIfChanged sends nothing on the bus for an
+ * unchanged value; it only marks the function synchronized.
  */
 final class TbtGate implements CombiBAPServiceNavi {
     final CombiBAPServiceNavi real;
     private volatile boolean owned;
     private volatile boolean rgSeen;
     int dropped;
+    /* Last stock values of the pass-through ActiveRGType and ExitView; -1 = none seen yet. */
+    private volatile int rgType = -1;
+    private volatile int exitVariant = -1, exitId = -1;
 
     TbtGate(CombiBAPServiceNavi real) { this.real = real; }
 
@@ -61,6 +74,20 @@ final class TbtGate implements CombiBAPServiceNavi {
     void phoneManeuvers(CombiBAPNaviManeuverDescriptor[] d) { real.updateManeuverDescriptor(d); }
     void phoneLanes(boolean on, CombiBAPNaviLaneGuidanceData[] d) { real.updateLaneGuidance(on, d); }
     void phoneManeuverState(int v) { real.updateManeuverState(v); }
+    /** Repeats the last stock ActiveRGType; false if the stock code sent none yet. */
+    boolean repeatActiveRGType() {
+        int t = rgType;
+        if (t < 0) return false;
+        real.updateActiveRGType(t);
+        return true;
+    }
+    /** Repeats the last stock ExitView; false if the stock code sent none yet. */
+    boolean repeatExitView() {
+        int v = exitVariant, id = exitId;
+        if (v < 0) return false;
+        real.updateExitView(v, id);
+        return true;
+    }
 
     /* ---- gated stock functions ---- */
 
@@ -91,7 +118,10 @@ final class TbtGate implements CombiBAPServiceNavi {
     public void showInitializingScreen() { real.showInitializingScreen(); }
     public void hideInitializingScreen() { real.hideInitializingScreen(); }
     public void updateCompassInfo(int a, int b) { real.updateCompassInfo(a, b); }
-    public void updateActiveRGType(int a) { real.updateActiveRGType(a); }
+    public void updateActiveRGType(int a) {
+        rgType = a;
+        real.updateActiveRGType(a);
+    }
     public void updateTMCInfoMessages(CombiBAPTMCInfoMessage[] a) { real.updateTMCInfoMessages(a); }
     public void updateLastDestinationsList(CombiBAPDestinationListEntry[] a) { real.updateLastDestinationsList(a); }
     public void updateFavoriteDestinationsList(CombiBAPDestinationListEntry[] a) {
@@ -114,7 +144,11 @@ final class TbtGate implements CombiBAPServiceNavi {
     public void updateDestinationInfo(CombiBAPDestinationInfo a) { real.updateDestinationInfo(a); }
     public void updateAltitude(int a, int b) { real.updateAltitude(a, b); }
     public void updateOnlineNavigationState(int a, int b, int c) { real.updateOnlineNavigationState(a, b, c); }
-    public void updateExitView(int a, int b) { real.updateExitView(a, b); }
+    public void updateExitView(int a, int b) {
+        exitId = b;
+        exitVariant = a;
+        real.updateExitView(a, b);
+    }
     public void updateSemidynamicRouteGuidance(CombiBAPSemiDynamicRouteInfo a) {
         real.updateSemidynamicRouteGuidance(a);
     }
