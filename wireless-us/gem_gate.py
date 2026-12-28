@@ -53,12 +53,16 @@ exec /bin/sh "${0%/*}/../pcm4-wireless/entry.sh" "$2"
 
 
 # Release rule (0.6.16 r3 on, docs/REGION_PORTING.md -> Versions): every card
-# carries the log request and the two WLAN coding Advanced items.
+# carries the log request, the two WLAN coding Advanced items and (0.7.23)
+# Reboot PCM.
 RELEASE_RULE_FILES = (
     "pcm4-log.txt",
     "esd/scripts/pcm4-wlan-coding-status.sh",
     "esd/scripts/pcm4-wlan-coding-enable.sh",
     "pcm4-wireless/wlan-coding.sh",
+    # 0.7.23: Reboot PCM.
+    "esd/scripts/pcm4-reboot.sh",
+    "pcm4-wireless/reboot.sh",
 )
 
 

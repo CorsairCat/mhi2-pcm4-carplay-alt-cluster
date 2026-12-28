@@ -137,6 +137,8 @@ SCRIPTS = {
     "saved-pf/pcm4-carplay-pf.conf": "pcm4ac-firewall.rules",
     # WLAN coding utility (GEM Advanced), stock persistence tools only.
     "wlan-coding.sh": "wlan-coding.sh",
+    # 0.7.23: Reboot PCM (GEM Advanced), the stock IOC restart.
+    "reboot.sh": "reboot.sh",
 }
 ALIGN = "pcm4ac-iap2-align.sh"
 WIFI_AP_FILES = ("pcm4ac-wifi-ap.sh", "pcm4ac-start-ap.sh", "pcm4ac-start-ap.stock")
@@ -205,6 +207,8 @@ GEM_ADVANCED = (
     # WLAN coding (the values of M.I.B. "wlan -a 1", stock pc tool; no M.I.B. on the card).
     ("pcm4-wlan-coding-status.sh", "wlan-status", "WLAN coding - status"),
     ("pcm4-wlan-coding-enable.sh", "wlan-enable", "Enable WLAN coding (then restart PCM)"),
+    # 0.7.23: restart without holding the power button (reboot.sh).
+    ("pcm4-reboot.sh", "reboot", "Reboot PCM (in 5 seconds)"),
 )
 REGION_CHECK = ("pcm4-region-check.sh", "check", "Check firmware profile")
 SCREEN = "PCM4_CarPlay"
@@ -1031,7 +1035,7 @@ def universal_wrapper(name, body):
     wired = re.fullmatch(r'/bin/sh /net/mmx/fs/sda0/pcm4ac-kit/wired/entry\.sh (wired-[a-z0-9-]+)', last)
     wireless = re.fullmatch(r'exec /bin/sh "/net/mmx/fs/sda0/pcm4-wireless/entry\.sh" '
                             r'(backup|test|install|status|reset|firewall-restore|collect|'
-                            r'carplay-install|carplay-alt-only|carplay-restore|carplay-status|wlan-status|wlan-enable)', last)
+                            r'carplay-install|carplay-alt-only|carplay-restore|carplay-status|wlan-status|wlan-enable|reboot)', last)
     if wired:
         lines[-1] = f'exec /bin/sh "{SD}/pcm4-select/select.sh" wired {wired[1]}'
     elif wireless:
