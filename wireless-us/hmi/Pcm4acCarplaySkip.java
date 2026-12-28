@@ -20,6 +20,10 @@ import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalModeListener
  * listener then does what the later firmware does: skip on the phone's player,
  * then confirm the skip to the cluster.
  *
+ * 0.7.21: on these HMIs the cluster audio module's service tracker did not
+ * watch for this listener, so register() alone never connected it (no skip
+ * reached the phone on a MU0815 car); PatchSkipTrack adds it via track().
+ *
  * Everything is guarded: a failure only means no skip, never a stopped HMI.
  */
 public final class Pcm4acCarplaySkip implements CombiBAPServiceTerminalModeListener {
@@ -46,6 +50,36 @@ public final class Pcm4acCarplaySkip implements CombiBAPServiceTerminalModeListe
             Pcm4acSmiProbe.carplaySkip("register-error=" + error.getClass().getName());
         }
     }
+
+    /**
+     * Cluster skip tracker (PatchSkipTrack). The CN-family ServiceManagerAudio
+     * tracks the Tuner, Media, TV and Tone listeners but not the TerminalMode
+     * one (MU1476 tracks all five), so the listener registered above never
+     * reached the cluster's TerminalMode connector and no skip arrived. The
+     * patched trackServices() passes its name list through here before it
+     * opens its tracker; the stock addingService already hands a
+     * TerminalMode listener to the connector. Any failure returns the stock list.
+     */
+    public static String[] track(String[] names) {
+        try {
+            if (names == null) return names;
+            for (int i = 0; i < names.length; i++) {
+                if (TRACKED.equals(names[i])) {
+                    Pcm4acSmiProbe.carplaySkip("tracker already n=" + names.length);
+                    return names;
+                }
+            }
+            String[] out = new String[names.length + 1];
+            System.arraycopy(names, 0, out, 0, names.length);
+            out[names.length] = TRACKED;
+            Pcm4acSmiProbe.carplaySkip("tracker n=" + names.length + "->" + out.length);
+            return out;
+        } catch (Throwable error) {
+            return names;
+        }
+    }
+
+    private static final String TRACKED = "de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalModeListener";
 
     /** Cluster skip: count > 0 next, count < 0 previous. */
     public void skip(int count) {

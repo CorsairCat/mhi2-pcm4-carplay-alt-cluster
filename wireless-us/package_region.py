@@ -62,6 +62,9 @@ NP_CLUSTER = ("de/audi/app/combi/bap/app/audio/AbstractAppConnectorAudio.class",
 # that registers the listener, and the listener. Both or neither.
 CARPLAY_SKIP = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi.class",
                 "local/pcm4/Pcm4acCarplaySkip.class")
+# 0.7.21: the cluster audio module's tracker, CN-family HMI (PatchSkipTrack): without it
+# the 0.7.17 listener never reached the cluster. Only together with CARPLAY_SKIP.
+SKIP_TRACK = "de/audi/app/combi/bap/app/audio/ServiceManagerAudio.class"
 # 0.7.19: the cluster's CarPlay source for a wireless session (PatchActivating): the stock
 # listener that sends it and the helper. Both or neither.
 CLUSTER_SOURCE = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi$ActiveDeviceStateListener.class",
@@ -575,6 +578,11 @@ def package(region, output):
             raise ValueError(f"The wired add-on has only one PatchSkip class: {sorted(skip)}")
         if skip:
             hooked.add(CARPLAY_SKIP[0])
+        # 0.7.21: the skip tracker only with the skip classes (PatchSkipTrack).
+        if SKIP_TRACK in built.namelist():
+            if not skip:
+                raise ValueError("The wired add-on has the PatchSkipTrack class without PatchSkip.")
+            hooked.add(SKIP_TRACK)
         # 0.7.19: both cluster source classes or neither (PatchActivating).
         source = set(CLUSTER_SOURCE) & set(built.namelist())
         if len(source) == 1:
