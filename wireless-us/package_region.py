@@ -89,7 +89,7 @@ REGION_KEYS = {
     "identity_mm_ipod_sha256", "identity_iap2client_sha256", "identity_libutil_sha256", "identity_lsd_jxe_sha256",
 }
 SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
-                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher")
+                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher", "apps")
                for suffix in ("", "_sha256")} | {"version"}
 # Release version of the wireless card (MAJOR.MINOR.PATCH; 0.5.0 = the former
 # A21 r6f). Written to region.conf and the card READMEs; release files are
@@ -134,7 +134,15 @@ SCRIPTS = {
     "saved-pf/pcm4-carplay-pf.conf": "pcm4ac-firewall.rules",
     # WLAN coding utility (GEM Advanced), stock persistence tools only.
     "wlan-coding.sh": "wlan-coding.sh",
+    # 0.8.0 app framework: install/status/kill switch (GEM) and the keeper's requests.
+    "pcm4ac-apps.sh": "pcm4ac-apps.sh",
 }
+# 0.8.0: the apps a card offers (GEM "Apps - install or update"), on the card
+# under pcm4-wireless/apps/ only, never in payload.sha256 (not installed with
+# CarPlay; pcm4ac-apps.sh install copies them to /mnt/persist/pcm4-apps).
+APPS = "apps/"
+APP_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
+MAX_APP_JAR = 524288
 ALIGN = "pcm4ac-iap2-align.sh"
 WIFI_AP_FILES = ("pcm4ac-wifi-ap.sh", "pcm4ac-start-ap.sh", "pcm4ac-start-ap.stock")
 START_AP_STOCK_SHA256 = "23efb658a8f734b10da67423ab72445db8555be38996527f45ece8b198e90f10"
@@ -202,6 +210,12 @@ GEM_ADVANCED = (
     # WLAN coding (the values of M.I.B. "wlan -a 1", stock pc tool; no M.I.B. on the card).
     ("pcm4-wlan-coding-status.sh", "wlan-status", "WLAN coding - status"),
     ("pcm4-wlan-coding-enable.sh", "wlan-enable", "Enable WLAN coding (then restart PCM)"),
+    # 0.8.0 app framework (pcm4ac-apps.sh).
+    ("pcm4-apps-status.sh", "apps-status", "Apps - status"),
+    ("pcm4-apps-install.sh", "apps-install", "Apps - install or update from card"),
+    ("pcm4-apps-off.sh", "apps-off", "Apps - switch all off"),
+    ("pcm4-apps-on.sh", "apps-on", "Apps - switch all on again"),
+    ("pcm4-apps-remove.sh", "apps-remove", "Apps - remove all"),
 )
 REGION_CHECK = ("pcm4-region-check.sh", "check", "Check firmware profile")
 SCREEN = "PCM4_CarPlay"
@@ -397,6 +411,36 @@ def put(files, name, data, mode):
     files[name] = (data, files[name][1] if name in files else mode)
 
 
+def put_apps(files, shared):
+    """0.8.0: the card's apps (shared.conf apps= a folder with apps.sha256; empty: none)."""
+    if not shared["apps"]:
+        if shared["apps_sha256"]:
+            raise ValueError("shared.conf: apps_sha256 without apps")
+        return ()
+    folder = ROOT / shared["apps"]
+    listing = (folder / "apps.sha256").read_bytes()
+    if digest(listing) != shared["apps_sha256"]:
+        raise ValueError(f"{shared['apps']}/apps.sha256: sha256 differs from apps_sha256.")
+    rows = [line.split("  ", 1) for line in listing.decode().splitlines()]
+    names = [name for _, name in rows]
+    ids = sorted({name.split("/", 1)[0] for name in names})
+    if (len(names) != len(set(names)) or not ids or len(ids) > 16
+            or set(names) != {f"{i}/{f}" for i in ids for f in ("app.jar", "app.properties")}
+            or not all(APP_ID.fullmatch(i) and i != "state" for i in ids)):
+        raise ValueError(f"{shared['apps']}/apps.sha256: each app needs exactly app.jar and app.properties.")
+    for sha, name in rows:
+        data = (folder / name).read_bytes()
+        if not SHA.match(sha) or digest(data) != sha:
+            raise ValueError(f"{shared['apps']}/{name}: sha256 differs from apps.sha256.")
+        if name.endswith(".jar") and (len(data) > MAX_APP_JAR or not data.startswith(b"PK")):
+            raise ValueError(f"{shared['apps']}/{name}: not a jar of at most {MAX_APP_JAR} bytes.")
+        if name.endswith(".properties") and (len(data) > 8192 or f"id={name.split('/')[0]}\n".encode() not in data):
+            raise ValueError(f"{shared['apps']}/{name}: not this app's app.properties.")
+        put(files, PREFIX + APPS + name, data, DATA)
+    put(files, PREFIX + APPS + "apps.sha256", listing, DATA)
+    return tuple(ids)
+
+
 def package(region, output):
     conf = region_config(region)
     shared = load_conf(REGIONS / "shared.conf", SHARED_KEYS)
@@ -484,6 +528,7 @@ def package(region, output):
         if name.endswith(".sh"):
             shell_gate(source, body)
         put(files, PREFIX + name, body, DATA if name.endswith((".rules", ".conf", ".awk")) else EXEC)
+    put_apps(files, shared)
     if conf["iap2_align"] == "off" and PREFIX + ALIGN in files:
         raise ValueError("The base card already carries the iAP2 overlay.")
     # The overlay is laid only over this exact stock script (same file on
@@ -1021,7 +1066,8 @@ def universal_wrapper(name, body):
     wired = re.fullmatch(r'/bin/sh /net/mmx/fs/sda0/pcm4ac-kit/wired/entry\.sh (wired-[a-z0-9-]+)', last)
     wireless = re.fullmatch(r'exec /bin/sh "/net/mmx/fs/sda0/pcm4-wireless/entry\.sh" '
                             r'(backup|test|install|status|reset|firewall-restore|collect|'
-                            r'carplay-install|carplay-alt-only|carplay-restore|carplay-status|wlan-status|wlan-enable)', last)
+                            r'carplay-install|carplay-alt-only|carplay-restore|carplay-status|wlan-status|wlan-enable|'
+                            r'apps-status|apps-install|apps-off|apps-on|apps-remove)', last)
     if wired:
         lines[-1] = f'exec /bin/sh "{SD}/pcm4-select/select.sh" wired {wired[1]}'
     elif wireless:

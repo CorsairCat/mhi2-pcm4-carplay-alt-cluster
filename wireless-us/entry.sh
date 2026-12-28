@@ -33,6 +33,7 @@ case "$action" in
         ;;
     backup|test|install|reset|firewall-restore|collect) ;;
     wlan-status|wlan-enable) ;;
+    apps-status|apps-install|apps-off|apps-on|apps-remove) ;;
     carplay-install|carplay-alt-only|carplay-restore|carplay-status) ;;
     *) exit 2 ;;
 esac
@@ -52,6 +53,8 @@ dispatch() {
         echo 'Starting wireless action on MMX.'
         if [ "$action" = collect ]; then
             /bin/sh "$card/collect-evidence.sh"
+        elif [ "${action#apps-}" != "$action" ]; then
+            /bin/sh "$card/pcm4ac-apps.sh" "${action#apps-}"
         elif [ "${action#wlan-}" != "$action" ]; then
             /bin/sh "$card/wlan-coding.sh" "${action#wlan-}"
         elif [ "${action#carplay-}" != "$action" ]; then

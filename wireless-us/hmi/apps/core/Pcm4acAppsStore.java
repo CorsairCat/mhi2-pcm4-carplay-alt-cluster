@@ -17,7 +17,7 @@ import java.util.Vector;
  *
  *   enabled ID 0|1        fails ID N           open ID STAMP
  *   settled ID STAMP      closed ID            set ID KEY VALUE
- *   put ID NAME           del ID NAME          end
+ *   put ID NAME SEQ       del ID NAME          end
  *
  * Every line is idempotent; the file is rewritten whole with every line of
  * this boot not yet seen applied, and ends with "end" (a file without it is
@@ -56,6 +56,8 @@ final class Pcm4acAppsStore {
     private final Hashtable lines = new Hashtable();
     /** This boot's view: "enabled id", "fails id", "set id key", "data id name" -> value ("" = deleted). */
     private final Hashtable mine = new Hashtable();
+    /** Sequence on put lines: a rewritten file changes the request, so the keeper copies it again. */
+    private int puts;
 
     /* ---------------- reading ---------------- */
 
@@ -232,7 +234,7 @@ final class Pcm4acAppsStore {
         }
         mine.put("data " + id + " " + name, "1");
         remove("del " + id + " " + name);
-        return queue("put " + id + " " + name, "put " + id + " " + name);
+        return queue("put " + id + " " + name, "put " + id + " " + name + " " + (++puts));
     }
 
     synchronized boolean deleteData(String id, String name) {

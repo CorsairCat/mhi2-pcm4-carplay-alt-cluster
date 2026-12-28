@@ -28,6 +28,7 @@ case "$kind" in
         case "$action" in
             backup|test|install|status|reset|firewall-restore|collect) ;;
             wlan-status|wlan-enable) ;;
+            apps-status|apps-install|apps-off|apps-on|apps-remove) ;;
             carplay-install|carplay-alt-only|carplay-restore|carplay-status) ;;
             *) exit 2 ;;
         esac

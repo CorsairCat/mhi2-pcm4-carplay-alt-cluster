@@ -355,6 +355,13 @@ restore() {
     fi
     watcher_remove || fail 'The boot-time SD card check could not be removed. See the lines above.'
     remove_note || fail "Could not remove $(note_path "$note")."
+    # 0.8.0 app framework: installed apps, their settings and data.
+    apps_left=
+    for dir in "$prefix/mnt/persist/pcm4-apps" "$prefix/mnt/persist/pcm4-apps-data"; do
+        [ ! -e "$dir" ] && [ ! -L "$dir" ] && continue
+        rm -rf "$dir" && echo "removed $(note_path "$dir")/" || apps_left=1
+    done
+    [ -z "$apps_left" ] || fail 'The installed apps could not be removed. See the lines above.'
     rm -rf "$records"
     sync
     echo 'DONE: CarPlay files are back to stock. Restart PCM once.'

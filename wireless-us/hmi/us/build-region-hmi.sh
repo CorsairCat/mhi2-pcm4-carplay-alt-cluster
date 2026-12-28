@@ -65,12 +65,20 @@ if [ "$REGION" = us ]; then
   (cd "$W/src" && patch -s --no-backup-if-mismatch Pcm4acVehicleData.java < "$SRC/us/us-vehicle-model.patch" \
      && patch -s --no-backup-if-mismatch Pcm4acPage.java < "$SRC/us/us-page.patch")
 fi
+# 0.8.0 app framework (../apps): Host API, core (family substituted), comfort adapter tool.
+mkdir -p "$W/src/apps"
+cp -R "$SRC/apps/api/local" "$W/src/apps/"
+mkdir -p "$W/src/apps/local/pcm4" && cp "$SRC"/apps/core/*.java "$W/src/apps/local/pcm4/"
+sed -i "s/@FAMILY@/$REGION/" "$W/src/apps/local/pcm4/Pcm4acAppsFamily.java"
+grep -q "\"$REGION\"" "$W/src/apps/local/pcm4/Pcm4acAppsFamily.java"
+cp "$SRC/apps/tools/AdapterGen.java" "$W/src/"
 cp "$TREE"/asm-*.jar "$W/"
 cp "$IN"/stock.jar "$W/stock.jar"; mkdir -p "$W/in"; python3 "$SRC/../wired_names.py" jar "$IN/stage7.jar" "$W/in/addon.jar"
 cd "$W"
 U="-u $(id -u):$(id -g)"; R="sudo -n docker run --rm --network none $U -v $PWD:/w -w /w"
 CP=asm-9.7.jar:asm-tree-9.7.jar:asm-analysis-9.7.jar:asm-util-9.7.jar
-TOOLS="src/PatchBluetooth.java src/PatchSmi.java src/PatchVehicle.java src/PatchClusterZoom.java src/PatchClusterTbt.java"
+TOOLS="src/PatchBluetooth.java src/PatchSmi.java src/PatchVehicle.java src/PatchClusterZoom.java src/PatchClusterTbt.java src/AdapterGen.java"
+APPS=$(cd "$W" && find src/apps -name '*.java' | sort | tr '\n' ' ')
 [ "$REGION" = us ] && TOOLS="$TOOLS src/PatchUsSmi.java src/MethodCmp.java"
 [ "$BOOTAUDIO" = 1 ] && TOOLS="$TOOLS src/PatchBootAudio.java"
 HELPERS14="src/Pcm4acSmiProbe.java src/Pcm4acWirelessFix.java src/Pcm4acBluetoothProbe.java src/Pcm4acPairWindow.java src/Pcm4acVehicleMotion.java src/Pcm4acVehicleData.java src/ClusterZoom.java src/TbtRoute.java src/TbtOutput.java src/TbtMapper.java src/TbtGate.java src/ClusterTbt.java"
@@ -87,7 +95,10 @@ $R eclipse-temurin:8-jdk-jammy sh -c "javac -nowarn -encoding UTF-8 -source 1.4 
 test -s s6classes/local/pcm4/Pcm4acSettings.class
 touch -d "$S7_TIME" s6classes/local/pcm4/Pcm4acSettings*.class
 echo "== Java 1.4 Pcm4acPage"
-$R eclipse-temurin:8-jdk-jammy sh -c "javac -nowarn -encoding UTF-8 -source 1.4 -target 1.4 -cp s6classes:classes:in/addon.jar:stock.jar -d s7classes src/Pcm4acPage.java src/Pcm4acPageArt.java" 2>&1 | grep -v "warning\|^Note" || true
+$R eclipse-temurin:17-jdk sh -c "java -cp tools:$CP AdapterGen stock.jar s7classes local/pcm4/Pcm4acAppsComfortAdapter org/dsi/ifc/carcomfort/DSICarComfortListener"
+$R eclipse-temurin:8-jdk-jammy sh -c "javac -nowarn -encoding UTF-8 -source 1.4 -target 1.4 -cp s7classes:s6classes:classes:in/addon.jar:stock.jar -d s7classes src/Pcm4acPage.java src/Pcm4acPageArt.java $APPS" 2>&1 | grep -v "warning\|^Note" || true
+test -s s7classes/local/pcm4/Pcm4acApps.class && test -s s7classes/local/pcm4/Pcm4acAppsComfortAdapter.class && test -s s7classes/local/pcm4/api/Host.class
+touch -d "$S7_TIME" s7classes/local/pcm4/Pcm4acApps*.class s7classes/local/pcm4/api/*.class
 for c in Pcm4acSmiProbe Pcm4acWirelessFix Pcm4acBluetoothProbe Pcm4acPairWindow Pcm4acVehicleMotion Pcm4acVehicleData ClusterZoom ProjectionBridge \
          ClusterTbt 'ClusterTbt$Reader' 'ClusterTbt$StockUnits' TbtGate TbtRoute TbtMapper TbtOutput; do
   test -s "classes/local/pcm4/$c.class"; done
@@ -105,7 +116,7 @@ $R eclipse-temurin:17-jdk sh -c "set -e; for s in addon; do
   java -cp tools:$CP PatchVehicle patch stock.jar mid/\$s-boot.jar classes mid/\$s-vehicle.jar
   java -cp tools:$CP:asm-util-9.7.jar PatchClusterZoom patch $REGION stock.jar mid/\$s-vehicle.jar classes mid/\$s-zoom.jar
   java -cp tools:$CP:asm-util-9.7.jar PatchClusterTbt patch $REGION stock.jar mid/\$s-zoom.jar classes out/\$s-callback.jar
-done; cd s7classes && jar uf ../out/addon-callback.jar local/pcm4/Pcm4acPage*.class
+done; cd s7classes && jar uf ../out/addon-callback.jar local/pcm4/Pcm4acPage*.class local/pcm4/Pcm4acApps*.class local/pcm4/api/*.class
 cd ../s6classes && for s in addon; do jar uf ../out/\$s-callback.jar local/pcm4/Pcm4acSettings*.class; done"
 python3 - <<'PY'
 import glob, zipfile
@@ -147,7 +158,8 @@ import zipfile
 z = zipfile.ZipFile('out/addon-callback.jar'); names = z.namelist()
 assert len(names) == len(set(names)), 'duplicate entries'
 import glob
-for f in sorted(glob.glob('s7classes/local/pcm4/Pcm4acPage*.class')):
+for f in sorted(glob.glob('s7classes/local/pcm4/Pcm4acPage*.class') + glob.glob('s7classes/local/pcm4/Pcm4acApps*.class')
+                + glob.glob('s7classes/local/pcm4/api/*.class')):
     n = f[len('s7classes/'):]
     assert z.read(n) == open(f, 'rb').read(), n
 for s in ('addon',):
@@ -188,7 +200,7 @@ TESTS="src/Pcm4acVehicleDataTest.java src/Pcm4acSmiProbeTest.java src/Pcm4acBlue
 [ "$BOOTAUDIO" = 1 ] && TESTS="$TESTS src/Pcm4acBootAudioTest.java"
 $R eclipse-temurin:17-jdk sh -c "set -e
 javac -nowarn -encoding UTF-8 -d tests -cp classes:stock.jar:$CP $TESTS 2>&1 | grep -v ^Note || true
-javac -nowarn -encoding UTF-8 -d s7test -cp s6classes:classes:in/addon.jar:stock.jar @stubs-list src/Pcm4acPage.java src/Pcm4acPageArt.java src/Pcm4acPageTest.java src/Pcm4acSettingsClusterTest.java 2>&1 | grep -v ^Note || true
+javac -nowarn -encoding UTF-8 -d s7test -cp s7classes:s6classes:classes:in/addon.jar:stock.jar @stubs-list src/Pcm4acPage.java src/Pcm4acPageArt.java src/Pcm4acPageTest.java src/Pcm4acSettingsClusterTest.java $APPS 2>&1 | grep -v ^Note || true
 for s in addon; do echo \"-- \$s\"
   java -cp tests:classes:stock.jar:$CP local.pcm4.Pcm4acVehicleDataTest out/\$s-callback.jar pvm1-samples
   java -cp tests:classes:stock.jar:$CP local.pcm4.Pcm4acSmiProbeTest out/\$s-callback.jar stock.jar
@@ -198,7 +210,7 @@ for s in addon; do echo \"-- \$s\"
   java -cp tests:out/\$s-callback.jar:stock.jar local.pcm4.ClusterTbtTest
   if [ $BOOTAUDIO = 1 ]; then java -cp tests:out/\$s-callback.jar:stock.jar:$CP local.pcm4.Pcm4acBootAudioTest out/\$s-callback.jar stock.jar; fi
 done
-echo '-- settings page switches'; java -Xverify:all -cp s7test:s6classes:classes:in/addon.jar:stock.jar local.pcm4.Pcm4acPageTest
+echo '-- settings page switches'; java -Xverify:all -cp s7test:s7classes:s6classes:classes:in/addon.jar:stock.jar local.pcm4.Pcm4acPageTest
 echo '-- Pcm4acSettings cluster key'; java -Xverify:all -cp s7test:s6classes:in/addon.jar:stock.jar local.pcm4.Pcm4acSettingsClusterTest"
 # 0.6.16: Pcm4acPairWindowTest creates the on-car switch files (/mnt/app/root/..., /ramdisk/...):
 # its own root container, removed afterwards, with the build folder read-only.

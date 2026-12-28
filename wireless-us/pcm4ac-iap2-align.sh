@@ -553,7 +553,22 @@ flag_state() {
     echo "navwait=$(nav_wait)"
 }
 
+# 0.8.0 app framework (pcm4ac-apps.sh): the HMI's app requests and the SD kill
+# switch (pcm4-apps-off.txt in an SD card root). Only file tests unless the HMI
+# has asked for something this boot.
+apps_sh=$root/pcm4ac-apps.sh
+apps_off=$prefix/tmp/pcm4ac-apps-off
+apps_tick() {
+    [ -f "$apps_sh" ] || return 0
+    for d in "$prefix/fs/sda0" "$prefix/fs/sdb0"; do
+        [ ! -f "$d/pcm4-apps-off.txt" ] || [ -f "$apps_off" ] ||
+            { : > "$apps_off" && say "apps: switched off by the SD card"; } 2>/dev/null
+    done
+    [ ! -f "$prefix/tmp/pcm4ac-apps-request" ] || /bin/sh "$apps_sh" keep
+}
+
 keep_once() {
+    apps_tick
     if [ -f "$flags_request" ] && [ ! -L "$flags_request" ] && small_text "$flags_request"; then
         apply_flag vehicle vehicle-wireless.disabled 0
         apply_flag eap iap2-eap-wireless.enabled 1
@@ -586,6 +601,7 @@ keeper() {
         { cat "$cal_state" > "$cal_saved.new" && mv -f "$cal_saved.new" "$cal_saved"; } 2>/dev/null
         say "motion calibration restored for the HMI"
     fi
+    [ ! -f "$apps_sh" ] || [ ! -d "$prefix/mnt/persist/pcm4-apps" ] || /bin/sh "$apps_sh" boot
     say "keeper started: $(flag_state | awk '{ s = s (NR > 1 ? " " : "") $0 } END { print s }')"
     while :; do
         keep_once

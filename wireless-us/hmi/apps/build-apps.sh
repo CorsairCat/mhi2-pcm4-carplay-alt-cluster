@@ -177,6 +177,10 @@ open(out + '/app.properties', 'wb').write(open(src + '/app.properties', 'rb').re
 jar = open(out + '/app.jar', 'rb').read()
 assert len(jar) <= 524288
 print('carapp app.jar %d bytes sha256 %s' % (len(jar), hashlib.sha256(jar).hexdigest()))
+props = open(out + '/app.properties', 'rb').read()
+rows = ''.join('%s  carapp/%s\n' % (hashlib.sha256(d).hexdigest(), n) for n, d in (('app.jar', jar), ('app.properties', props)))
+open(os.path.dirname(out) + '/apps.sha256', 'w').write(rows)
+print('apps.sha256 %s' % hashlib.sha256(rows.encode()).hexdigest())
 PY
   cd "$OUT"
 }
