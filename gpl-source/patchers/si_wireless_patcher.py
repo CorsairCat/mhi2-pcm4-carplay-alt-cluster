@@ -160,6 +160,13 @@ PCM4_MU1101_SI_SIGNATURES['handler_event'] = (0x126cf8, PCM4_MU1394_SI_SIGNATURE
 PCM4_MU1101_SI_SIGNATURES['record_ctor'] = (0x16ae98, '70402de9170bdfed0040a0e1020bc0ed0050a0e3200080e2b051c4e10560a0e1b251c4e11450c4e51550c4e51650c4e5185084e51c5084e5bdadfeeb480084e2bbadfeeb700084e2b9adfeeb0030e0e39c5084e50400a0e1a050c4e5983084e57080bde8')
 PCM4_MU1101_SI_SITES = {us: us + 8 for us in PCM4_MU0815_SI_SITES}
 
+# MU1022 (seen on a CN-market car; dev/main, 5.51.6 SR1) smartphone_integrator 06a118d9:
+# the MU1101 file with one function rebuilt in place (0x365bc), branch
+# displacements and build strings; same size, and every MU1101 signature, call
+# site, cave and controller address resolves identically. Patched in MU1101
+# mode; the image is MU1101's patched image with the MU1022 stock bytes.
+PCM4_MU1022_SI_SHA256 = '06a118d9e128ae159c4fe4f5613d50b1c888aa06f39c4cd3524710a4e723edda'
+
 # MU0818 (seen on train P0818, CN-market car; rel/CLU8_ASIA, 5.49.12 SR3) smartphone_integrator
 # 9d4f4be3: the MU0815 code with functions reordered in the low text. Every
 # MU0815 signature and call site sits at its MU0815 address, except
@@ -403,7 +410,7 @@ def resolve_si(raw):
     is_pcm4_mu0815 = stock_sha256 == PCM4_MU0815_SI_SHA256
     is_pcm4_mu1394 = stock_sha256 == PCM4_MU1394_SI_SHA256
     is_pcm4_mu0816 = stock_sha256 == PCM4_MU0816_SI_SHA256
-    is_pcm4_mu1101 = stock_sha256 == PCM4_MU1101_SI_SHA256
+    is_pcm4_mu1101 = stock_sha256 in (PCM4_MU1101_SI_SHA256, PCM4_MU1022_SI_SHA256)
     is_pcm4_mu0818 = stock_sha256 == PCM4_MU0818_SI_SHA256
     if is_pcm4_mu0818:
         rearm_pre, rearm_new, rearm_post = (
