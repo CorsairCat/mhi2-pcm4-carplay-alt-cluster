@@ -75,8 +75,8 @@ public final class Pcm4acPage {
      * start wait. ORDER is the list order: connect | cluster map, cluster view,
      * cluster display, turn-by-turn | speed limit, ETA, map zoom | vehicle data,
      * app channel, motion, start wait, navigation wait | version. */
-    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,WAIT=12,NAV_WAIT=13,ROWS=14;
-    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,WAIT,NAV_WAIT,VERSION};
+    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,PAIR=10,VERSION=11,WAIT=12,NAV_WAIT=13,APPS=14,ROWS=15;
+    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,WAIT,NAV_WAIT,APPS,VERSION};
     static final String INSTALL_RECORD="/mnt/persist/pcm4-carplay/installed";
     /** The install record's version and package, or null when absent or unreadable. */
     static String[] installed(String path) {
@@ -235,7 +235,7 @@ public final class Pcm4acPage {
             int code=event.getKeyCode();if(code!=15 && code!=41)return false;
             Widget found=find(root,MARKER);
             if(!(found instanceof Panel) || !((Panel)found).open)return false;
-            Panel panel=(Panel)found;
+            Panel panel=(Panel)found;if(panel.apps!=null && Pcm4acApps.back(panel.apps,release)){event.consume();return true;}
             // Back closes an open choice popup first, then the page.
             if(release){Popup shown=panel.shownPopup();if(shown!=null)shown.close(true);else panel.close(true);}
             event.consume();return true;
@@ -290,7 +290,7 @@ public final class Pcm4acPage {
             {"Cayenne 958 · after reconnect","Cayenne 958 · neu verbinden","Cayenne 958 · reconnexion","Cayenne 958 · ricollega","Cayenne 958 · reconectar","Cayenne 958 · 重连后生效","Cayenne 958 · 重連後生效","Cayenne 958 · 再接続後","Cayenne 958 · после переподкл."},
             {"Saved - reconnect CarPlay to apply","Gespeichert. CarPlay neu verbinden.","Enregistré. Reconnectez CarPlay.","Salvato. Ricollega CarPlay.","Guardado. Reconecta CarPlay.","已保存，请重新连接 CarPlay","已儲存，請重新連接 CarPlay","保存済み。CarPlay を再接続","Сохранено. Переподключите CarPlay."},
             {"Cluster map and options","Kombi-Karte und Optionen","Carte au combiné et options","Mappa nel quadro e opzioni","Mapa del cuadro y opciones","仪表盘地图和选项","儀錶板地圖和選項","メーター地図とオプション","Карта на панели и опции"},
-            {"Version","Version","Version","Versione","Versión","版本","版本","バージョン","Версия"},
+            {"Version","Version","Version","Versione","Versión","版本","版本","バージョン","Версия"},{"Apps","Apps","Applis","App","Apps","应用","應用程式","アプリ","Приложения"},{"Installed apps","Installierte Apps","Applis installées","App installate","Apps instaladas","已安装的应用","已安裝的應用程式","インストール済みアプリ","Установленные приложения"},
             {"Wireless start wait","WLAN-Startwartezeit","Attente démarrage sans fil","Attesa avvio wireless","Espera de inicio inalámbrico","无线启动等待","無線啟動等待","ワイヤレス開始待ち","Ожид. беспроводного вкл."},
             {"Navigation start wait","Navi-Startwartezeit","Attente démarrage navigation","Attesa avvio navigazione","Espera de inicio de navegación","导航启动等待","導航啟動等待","ナビ起動待ち","Ожид. запуска навигации"},
             {"%s s · next start","%s s · nächster Start","%s s · prochain démarrage","%s s · prossimo avvio","%s s · próximo arranque","%s 秒 · 下次启动生效","%s 秒 · 下次啟動生效","%s 秒 · 次回起動時","%s с · при след. запуске"},
@@ -341,7 +341,7 @@ public final class Pcm4acPage {
                 case FLAG_ROW+2: return t("Motion data");
                 case FLAG_ROW+3: return t("Map zoom");
                 case FLAG_ROW+4: return t("Turn guidance");
-                case VERSION: return t("Version");
+                case VERSION: return t("Version");case APPS: return t("Apps");
                 case WAIT: return t("Wireless start wait");
                 case NAV_WAIT: return t("Navigation start wait");
                 default: return t("Connect Wireless CarPlay");
@@ -500,7 +500,7 @@ public final class Pcm4acPage {
         /** The cockpit picture of this screen; null keeps the stock car picture (0.6.1 look). */
         Cockpit cockpit;
         /** The CAR-list entry that opens this page (set by Entry). */
-        Entry entry;
+        Entry entry;Object apps;String appsLine=labels.t("Installed apps");
         String stockTitle;boolean open,stockVisible,flagFailed,uiRefused;
         private boolean refreshQueued,recheckScheduled,shownSaving;private long queuedAt;
         /** 0.6.7: while a save is shown, the page re-checks at most this often. */
@@ -605,7 +605,7 @@ public final class Pcm4acPage {
             rows[WAIT].setEnabled(!wired);
             // 0.7.18: the navigation start wait; lsd.sh reads it only in the wireless package.
             rows[NAV_WAIT].describe(wired?labels.t("Wireless CarPlay not installed"):labels.navWaitName(flags.currentChoice(1,System.currentTimeMillis())));
-            rows[NAV_WAIT].setEnabled(!wired);
+            rows[NAV_WAIT].setEnabled(!wired);rows[APPS].describe(appsLine);
             // Unknown profile: only the first item stays live, to load the settings.
             rows[CLUSTER].setEnabled(!busy);
             for(int i=MODE;i<=ETA;i++)rows[i].setEnabled(known && !busy);
@@ -657,7 +657,7 @@ public final class Pcm4acPage {
         String[] record;
         void show() {
             if(open)return;
-            flagFailed=false;uiRefused=false;record=installed(INSTALL_RECORD);
+            flagFailed=false;uiRefused=false;record=installed(INSTALL_RECORD);try{appsLine=Pcm4acApps.summary(this);}catch(Throwable failure){appsLine=labels.t("Installed apps");health("ERROR apps "+where(failure));}
             refresh();stockTitle=title==null?null:title.getText();stockVisible=stock.isVisible();
             // The OEM scroll reset moves only the first item. Lay out the
             // entire list before showing it or handing focus back to it.
@@ -693,7 +693,7 @@ public final class Pcm4acPage {
         }
         void close(boolean focus) {
             if(!open)return;
-            popup.close(false);profiles.close(false);waits.close(false);navWaits.close(false);
+            popup.close(false);profiles.close(false);waits.close(false);navWaits.close(false);if(apps!=null)try{Pcm4acApps.close(apps);}catch(Throwable failure){health("ERROR apps "+where(failure));}
             open=false;Pcm4acSettings.unobserve(this);
             try {Pcm4acPairWindow.listen(null);}catch(Throwable missing){}
             setVisible(false);status.setVisible(false);stock.setVisible(stockVisible);
@@ -708,7 +708,7 @@ public final class Pcm4acPage {
         void cockpit(int p) {
             if(cockpit==null)return;
             // 0.6.8: the preview (a URI image) drew over the open view popup.
-            if(shownPopup()!=null)p=-1;
+            if(shownPopup()!=null || apps!=null && Pcm4acApps.covers(apps))p=-1;
             try {cockpit.preview(p);}catch(Throwable failure){dropCockpit(failure);}
         }
         /** A cockpit failure: back to the stock car picture for this screen. */
@@ -720,16 +720,16 @@ public final class Pcm4acPage {
         // While the cluster view popup is open the page ignores touch, without consuming
         // it: the screen dispatches to its children in order and the page was added
         // before the popup, so rows under the popup took the taps (0.6.5).
-        public void touchScreenPressed(GestureEvent e,int x,int y){if(shownPopup()==null)super.touchScreenPressed(e,x,y);}
-        public void touchScreenReleased(GestureEvent e,int x,int y){if(shownPopup()==null)super.touchScreenReleased(e,x,y);}
-        public void touchScreenMoved(GestureEvent e,int x,int y){if(shownPopup()==null)super.touchScreenMoved(e,x,y);}
-        public void touchScreenFlicked(GestureEvent e,int x,int y){if(shownPopup()==null)super.touchScreenFlicked(e,x,y);}
+        public void touchScreenPressed(GestureEvent e,int x,int y){if(shownPopup()==null && (apps==null || !Pcm4acApps.covers(apps)))super.touchScreenPressed(e,x,y);}
+        public void touchScreenReleased(GestureEvent e,int x,int y){if(shownPopup()==null && (apps==null || !Pcm4acApps.covers(apps)))super.touchScreenReleased(e,x,y);}
+        public void touchScreenMoved(GestureEvent e,int x,int y){if(shownPopup()==null && (apps==null || !Pcm4acApps.covers(apps)))super.touchScreenMoved(e,x,y);}
+        public void touchScreenFlicked(GestureEvent e,int x,int y){if(shownPopup()==null && (apps==null || !Pcm4acApps.covers(apps)))super.touchScreenFlicked(e,x,y);}
         /** The open choice popup, or null. */
         Popup shownPopup(){return popup.open?popup:profiles.open?profiles:waits.open?waits:navWaits.open?navWaits:null;}
         /** Hands the knob back to the page after the popup closes. */
         void refocus(){requestDDSFocus(this,getDDSFocusPriority());}
         void selected(int id) {
-            if(id==VERSION)return;
+            if(id==VERSION)return;if(id==APPS){Pcm4acApps.open(this);return;}
             if(id==WAIT){waits.show(Pcm4acSettings.currentProfile());return;}
             if(id==NAV_WAIT){navWaits.show(Pcm4acSettings.currentProfile());return;}
             if(id==PAIR) {

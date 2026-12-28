@@ -3,12 +3,14 @@ from pathlib import Path
 import sys
 out=Path(sys.argv[1])
 sources={
-'de/audi/atip/base/IFrameworkAccess.java': 'public interface IFrameworkAccess {de.audi.atip.i18n.ILanguageManager getLanguageMgr();de.audi.atip.start.ILastmodeHandler getLastmodeHandler();}',
+'de/audi/atip/base/IFrameworkAccess.java': 'public interface IFrameworkAccess {de.audi.atip.i18n.ILanguageManager getLanguageMgr();de.audi.atip.start.ILastmodeHandler getLastmodeHandler();org.osgi.framework.BundleContext getBundleCxt();}',
 'de/audi/atip/start/ILastmodeHandler.java': 'public interface ILastmodeHandler {int getLastmode(int t);int getLastmodeAudio(int t);void setLastmode(int t,int app,boolean persist);boolean isValidLastmode(int app);boolean isValidAudioLastmode(int app);}',
 'de/audi/atip/i18n/ILanguageManager.java': 'public interface ILanguageManager {Language getCurrentLanguage(String component);}',
 'de/audi/atip/i18n/Language.java': 'public class Language {private final java.util.Locale locale; public Language(java.util.Locale locale){this.locale=locale;} public java.util.Locale getLocale(){return locale;}}',
 'de/audi/atip/hmi/view/Screen.java': 'public interface Screen {}',
 'com/elektrobit/hmi/widgets/manager/FontWrapper.java': 'public class FontWrapper {}',
+'com/elektrobit/hmi/widgets/manager/InitContext.java': 'public class InitContext {private final TerminalPorsche terminal;public InitContext(TerminalPorsche t){terminal=t;}public TerminalPorsche getTerminal(){return terminal;}}',
+'de/audi/atip/hmi/event/WheelButtonEvent.java': 'public class WheelButtonEvent extends KeyEvent {public static final int RIGHTTURN=0,LEFTTURN=1;int direction,clicks;public WheelButtonEvent(int k,int d,int n){super(k);direction=d;clicks=n;}public int getDirection(){return direction;}public int getClickCount(){return clicks;}}',
 'com/elektrobit/hmi/widgets/manager/TerminalPorsche.java': 'public class TerminalPorsche {public final StubFocus focus=new StubFocus();public de.audi.atip.hmi.IRootWindow window;public de.audi.tghu.hmi.porsche.IFocusManagerPorsche getFocusManager(){return focus;}public de.audi.atip.hmi.IRootWindow getRootWindow(){return window;}}',
 'com/elektrobit/hmi/widgets/manager/StubFocus.java': 'public class StubFocus implements de.audi.tghu.hmi.porsche.IFocusManagerPorsche {public int redraws,delayed;public void redraw(boolean b){redraws++;}public void delayedRedraw(){delayed++;}}',
 'de/audi/tghu/hmi/porsche/IFocusManagerPorsche.java': 'public interface IFocusManagerPorsche {void redraw(boolean b);void delayedRedraw();}',
@@ -29,6 +31,11 @@ public class Widget {
  public void remove(Widget c){children.remove(c);c.parent=null;}
  public Widget getParent(){return parent;}public ArrayList getChildren(){return children;}
  public void setWidgetName(String s){name=s;}public String getWidgetName(){return name;}
+ protected com.elektrobit.hmi.widgets.manager.InitContext initContext;
+ /** Stub of the stock init: context, terminal, children (0.8.0 app framework: widgets added after the screen init). */
+ public void init(com.elektrobit.hmi.widgets.manager.InitContext c){if(c==null)throw new NullPointerException("init without context");initContext=c;terminal=c.getTerminal();inited=true;for(int i=0;i<children.size();i++)((Widget)children.get(i)).init(c);}
+ /** Stub only: the stock screen connection (ScreenWidget.connected: new InitContext, initChildren). */
+ public void connectScreen(){connectTree();initContext=new com.elektrobit.hmi.widgets.manager.InitContext(terminal);for(int i=0;i<children.size();i++)((Widget)children.get(i)).init(initContext);}
  public boolean isInited(){return inited;}public void setInited(boolean v){inited=v;}
  public void setVisible(boolean b){visible=b;}public boolean isVisible(){return visible;}
  public void setRenderer(WidgetRenderer r){renderer=r;}public WidgetRenderer getRenderer(){return renderer;}public boolean enabled=true;public void setEnabled(boolean b){enabled=b;}public boolean isEnabled(){return enabled;}public void setInvalid(boolean b){}

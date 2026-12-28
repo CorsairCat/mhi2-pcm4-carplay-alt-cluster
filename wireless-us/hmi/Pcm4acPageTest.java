@@ -91,6 +91,7 @@ public final class Pcm4acPageTest {
     static void locale(final java.util.Locale locale) {
         Widget.framework = locale == null ? null : new de.audi.atip.base.IFrameworkAccess() {
             public de.audi.atip.start.ILastmodeHandler getLastmodeHandler() { return lastmode; }
+            public org.osgi.framework.BundleContext getBundleCxt() { return null; }
             public de.audi.atip.i18n.ILanguageManager getLanguageMgr() {
                 return new de.audi.atip.i18n.ILanguageManager() {
                     public de.audi.atip.i18n.Language getCurrentLanguage(String component) {
@@ -758,7 +759,7 @@ public final class Pcm4acPageTest {
                 waiting.managePaint(); waiting.managePaint();
                 check(waiting.line1.getText().equals("Arrival time") && waiting.line2.getText().equals("Unavailable")
                     && !waiting.descriptionFailed, "both labels after connect and paints");
-                check(bare.subtitles().equals("14/14"), "subtitles count " + bare.subtitles());
+                check(bare.subtitles().equals("15/15"), "subtitles count " + bare.subtitles());
                 String w = Pcm4acPage.where(new NullPointerException());
                 check(w.startsWith("java.lang.NullPointerException at local.pcm4.Pcm4acPageTest.main:"), "health frame " + w);
                 /* 0.6.6 last-mode guard: CAR (7) is never left as the last mode by our page. */
@@ -831,8 +832,8 @@ public final class Pcm4acPageTest {
             check(panel.getX() == 319 && panel.getWidth() == 481 && panel.getChildren().size() == Pcm4acPage.ORDER.length, "list place");
             for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                 check(panel.getChildren().get(i) == panel.rows[Pcm4acPage.ORDER[i]], "order " + i);
-            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 14
-                && Pcm4acPage.ROWS == 14, "Connect Wireless CarPlay first, no Back item");
+            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 15
+                && Pcm4acPage.ROWS == 15, "Connect Wireless CarPlay first, no Back item");
             check(panel.status.getParent() == Pcm4acPage.find(root, "titleBar") && panel.popup.getParent() == root, "status, popup attached");
             check(!panel.status.isVisible() && !panel.popup.isVisible(), "hidden until opened");
             de.audi.atip.base.IFrameworkAccess savedFramework = Widget.framework;
@@ -842,7 +843,7 @@ public final class Pcm4acPageTest {
             entry.fireEvent();
             entry.fireEvent();   // already open: no second guard call
             check(opened.lastmode == 40 && opened.sets == 1, "page open hands CAR to Home once");
-            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=14/14; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
+            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=15/15; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
             lastmode = null; Widget.framework = savedFramework;
             check(panel.open && Widget.focus == panel && !list.isVisible() && car.isVisible() && panel.status.isVisible(), "open, car stays");
             savingRecheck(panel);
@@ -866,7 +867,7 @@ public final class Pcm4acPageTest {
                 && panel.rows[8].subtitle().indexOf('\n') < 0, "descriptions");
             check(panel.rows[5].tick.isChecked() && !panel.rows[6].tick.isChecked() && panel.rows[7].tick.isChecked()
                 && panel.rows[8].tick.isChecked() && panel.rows[9].tick.isChecked(), "defaults shown");
-            check(panel.rows.length == 14, "no status or hint items");
+            check(panel.rows.length == 15, "no status or hint items");
             // 0.7.7: the Version row, last, from the install record.
             check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION
                 && panel.rows[Pcm4acPage.VERSION].tick == null, "version row last, no switch");
@@ -896,7 +897,7 @@ public final class Pcm4acPageTest {
             /* 0.7.9: Wireless start wait, before Version, no switch; a popup with 15 / 10 / 5 / 1 s. */
             {
                 Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 3] == Pcm4acPage.WAIT && wait.tick == null
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 4] == Pcm4acPage.WAIT && wait.tick == null
                     && wait.text.getText().equals("Wireless start wait"), "wait row place");
                 request.delete(); state.delete();
                 panel.record = null; panel.refresh();
@@ -951,7 +952,8 @@ public final class Pcm4acPageTest {
             /* 0.7.18: Navigation start wait, after the start wait, before Version; a popup with 20 / 10 / 5 / 3 s. */
             {
                 Pcm4acPage.Row nav = panel.rows[Pcm4acPage.NAV_WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 2] == Pcm4acPage.NAV_WAIT
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 3] == Pcm4acPage.NAV_WAIT
+                    && Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 2] == Pcm4acPage.APPS
                     && Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION && nav.tick == null
                     && nav.text.getText().equals("Navigation start wait"), "nav wait row place");
                 request.delete(); state.delete();
