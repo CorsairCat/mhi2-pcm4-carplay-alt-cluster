@@ -62,6 +62,8 @@ hmi_copy() {
     echo '== first read'
     hmi_copy pcm4-hmi-health.txt 40
     hmi_copy pcm4ac-page-health 10
+    hmi_copy pcm4ac-apps-health 20
+    hmi_copy pcm4ac-apps.log 60
     hmi_copy pcm4-flags-state 20
     hmi_copy pcm4-db-health 20
     hmi_copy pcm4-hmi.log 120
