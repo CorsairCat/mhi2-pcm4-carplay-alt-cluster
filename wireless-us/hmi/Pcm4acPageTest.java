@@ -194,6 +194,15 @@ public final class Pcm4acPageTest {
             && fade.getHeight() == 360 && fr.scaleMode == 1 && fr.scaleY == 360f && fr.ids.length == 1 && fr.ids[0] == 1100203
             && fr.getBitmapWidths()[0] == 800 && fr.getBitmapHeights()[0] == 1 && root.getChildren().size() == 10 + L
             && root.getChildren().indexOf(fade) == 1 + L, "own fade " + root.getChildren().indexOf(fade));
+        /* 0.7.23: explicit depths keep the cockpit behind the page rows whatever the
+         * attach order (default 10 in front; stock backgrounds 500 behind). */
+        boolean previewsBehind = true;
+        for (int i = 0; i < layers.size(); i++) {
+            Widget w = (Widget)layers.get(i);
+            if (w != c.picture && w != fade) previewsBehind &= w.getRenderer().getDepth() == Pcm4acPage.Cockpit.PREVIEW_DEPTH;
+        }
+        check(fr.getDepth() == 11 && r.getDepth() == 13 && Pcm4acPage.Cockpit.PREVIEW_DEPTH == 12 && previewsBehind
+            && fr.getDepth() > 10 && r.getDepth() < 500, "cockpit depths fade 11, previews 12, picture 13");
         Widget carFade = Pcm4acPage.find(root, "gradientOverlay");
         check(c.carFade == carFade && carFade.isVisible() && !fade.isVisible(), "CAR fade untouched until shown");
         check(hidden(c) && car.isVisible(), "hidden until opened");
