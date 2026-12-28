@@ -259,6 +259,43 @@ static void restarted_route(void) {
     puts("RGI restart: maneuvers before a set-up, mid-route or reroute zero survive it; a real end still clears them PASS");
 }
 
+static void upd(int state, const char* source, int count, int nlist, const uint16_t* list) {
+    uint8_t raw[256] = {0x40, 0x40, 0, 0, 0x52, 0x01};
+    size_t off = 6;
+    if (state >= 0) { write_be16(raw + off, 5); write_be16(raw + off + 2, RGD_TLV_ROUTE_GUIDANCE_STATE); raw[off + 4] = (uint8_t)state; off += 5; }
+    if (source) { size_t len = strlen(source); write_be16(raw + off, (uint16_t)(4 + len)); write_be16(raw + off + 2, RGD_TLV_SOURCE_NAME); memcpy(raw + off + 4, source, len); off += 4 + len; }
+    if (count >= 0) { write_be16(raw + off, 6); write_be16(raw + off + 2, RGD_TLV_MANEUVER_COUNT); write_be16(raw + off + 4, (uint16_t)count); off += 6; }
+    if (nlist >= 0) { write_be16(raw + off, (uint16_t)(4 + 2 * nlist)); write_be16(raw + off + 2, RGD_TLV_MANEUVER_LIST);
+        for (int i = 0; i < nlist; i++) write_be16(raw + off + 4 + 2 * i, list[i]); off += 4 + 2 * nlist; }
+    write_be16(raw + 2, (uint16_t)off);
+    iap2_frame_t frame;
+    memset(&frame, 0, sizeof(frame)); frame.msgid = 0x5201; frame.frame_len = (uint16_t)off;
+    ctx.direction = MSG_DIR_INCOMING; ctx.raw_buf = raw; ctx.raw_len = off;
+    rgd_message_handler(&ctx, &frame);
+}
+static void replay(const char* tag, const char* s3, const char* s6, int empty_list) {
+    rgd_clear_state("replay");
+    uint16_t l01[2] = {0, 1};
+    upd(0, NULL, -1, -1, NULL);
+    upd(3, s3, -1, -1, NULL);
+    maneuver_type(0, 11, "Start Rd"); maneuver_type(3, 2, "C"); maneuver_type(2, 49, "B");
+    maneuver_type(5, 1, "E"); maneuver_type(1, 49, "A"); maneuver_type(4, 2, "D");
+    upd(3, s3, 37, -1, NULL);
+    upd(6, s6, 37, empty_list ? 0 : -1, NULL);
+    upd(6, s6, 37, 2, l01);
+    int s0 = rgd_find_slot_for_iap_index_no_touch(0);
+    char want[64]; snprintf(want, sizeof(want), "m%d_type:n:11\n", s0);
+    if (!strstr(last_frame, want)) { printf("%s: maneuver 0 lost\n", tag); assert(0); }
+}
+
+static void source_rename(void) {
+    replay("same source, empty list", "Apple Maps", "Apple Maps", 1);
+    replay("source renamed at PROCEED_TO_ROUTE, empty list", "Apple Maps!", "Apple Maps", 1);
+    replay("source renamed at PROCEED_TO_ROUTE", "Apple Maps!", "Apple Maps", 0);
+    rgd_clear_state("rename test");
+    puts("RGI rename: a source renamed between LOADING and PROCEED_TO_ROUTE keeps the maneuvers sent before it PASS");
+}
+
 int main(void) {
     route_state(1); route_state(0); expire_pending();
     race_next_zero = true;
@@ -332,5 +369,6 @@ int main(void) {
     puts("RGI timeout: concurrent activation wins final publication, cancellation, genuine end and reroute hold PASS");
     source_lifecycle();
     restarted_route();
+    source_rename();
     return 0;
 }

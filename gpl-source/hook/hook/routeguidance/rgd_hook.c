@@ -1223,6 +1223,27 @@ static bool rgd_message_handler(hook_context_t* ctx, const iap2_frame_t* frame) 
             && (g_rgd.update_cache.present & RGD_UPD_SOURCE_NAME)
             && g_rgd.update_cache.source_name[0] != '\0'
             && strcmp(upd.source_name, g_rgd.update_cache.source_name) != 0;
+        /* pcm4 0.7.21: iOS renames the source inside one route start. MU1101
+         * log, every route: 0x5201 LOADING with an 11-byte name, the six
+         * 0x5202, LOADING again with that name, then PROCEED_TO_ROUTE with a
+         * 10-byte name and the list [0,1]. Treating that as a provider switch
+         * dropped the six maneuvers, which iOS never sends again, so the
+         * cluster had no arrow until a later maneuver became current. A name
+         * change while a route is loading or active, with no zero pending and
+         * active evidence in the same frame, keeps the route: only the name is
+         * replaced. A switch through a zero, an empty name or lost support
+         * still clears as before. */
+        if (source_changed && upd.source_name[0] != '\0'
+                && !((upd.present & RGD_UPD_ROUTE_STATE) && upd.route_state == RGD_STATE_NOT_ACTIVE)
+                && !((upd.present & RGD_UPD_SOURCE_SUPPORTS_RG) && upd.source_supports_route_guidance == 0)
+                && g_rgd.last_route_state != RGD_STATE_NOT_ACTIVE
+                && g_rgd.state_zero_started_ms == 0
+                && rgd_update_has_active_evidence(&upd)) {
+            LOG_WARN(LOG_MODULE, "rgd source renamed len=%u->%u state=%u kept",
+                     (unsigned)strlen(g_rgd.update_cache.source_name), (unsigned)strlen(upd.source_name),
+                     (unsigned)g_rgd.last_route_state);
+            source_changed = false;
+        }
         if (source_changed) {
             bool explicit_zero = ((upd.present & RGD_UPD_ROUTE_STATE) && upd.route_state == RGD_STATE_NOT_ACTIVE)
                 || ((upd.present & RGD_UPD_SOURCE_SUPPORTS_RG) && upd.source_supports_route_guidance == 0)
