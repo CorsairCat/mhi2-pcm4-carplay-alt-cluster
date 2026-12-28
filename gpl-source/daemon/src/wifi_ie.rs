@@ -254,6 +254,75 @@ pub fn ap_station_count() -> Option<usize> {
     }
 }
 
+/// 0.7.23: hotspot check before a Bluetooth dial. The car turns its hotspot off at
+/// ignition off while the PCM stays on; a dial then starts a CarPlay session with no
+/// Wi-Fi (US MU1476 0.7.22, refuel stop). The dialler asks before each dial; the Wi-Fi
+/// monitor thread answers with one `sys_cfg_bss_status`, in turn with its own uaputl
+/// commands (they share one pending marker, so a second thread must never run uaputl).
+/// No periodic poll while CarPlay streams (`CP_BSS_MONITOR` stays off).
+pub(crate) struct HotspotCheck {
+    enabled: std::sync::atomic::AtomicBool,
+    requested: std::sync::atomic::AtomicBool,
+    answer: std::sync::atomic::AtomicU8,
+}
+
+pub(crate) const HOTSPOT_NO_ANSWER: u8 = 0;
+pub(crate) const HOTSPOT_UP: u8 = 1;
+pub(crate) const HOTSPOT_DOWN: u8 = 2;
+
+impl HotspotCheck {
+    pub(crate) const fn new() -> Self {
+        Self {
+            enabled: std::sync::atomic::AtomicBool::new(false),
+            requested: std::sync::atomic::AtomicBool::new(false),
+            answer: std::sync::atomic::AtomicU8::new(HOTSPOT_NO_ANSWER),
+        }
+    }
+
+    /// Set by the monitor thread while it runs and can answer.
+    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+    pub(crate) fn set_enabled(&self, on: bool) {
+        use std::sync::atomic::Ordering;
+        self.enabled.store(on, Ordering::Release);
+        if !on {
+            self.requested.store(false, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Dialler: ask for a fresh answer (an older one is dropped).
+    pub(crate) fn request(&self) {
+        use std::sync::atomic::Ordering;
+        self.answer.store(HOTSPOT_NO_ANSWER, Ordering::Release);
+        self.requested.store(true, Ordering::Release);
+    }
+
+    /// Dialler: take the answer, if any.
+    pub(crate) fn take_answer(&self) -> u8 {
+        self.answer.swap(HOTSPOT_NO_ANSWER, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// Monitor: true once per request.
+    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+    pub(crate) fn take_request(&self) -> bool {
+        self.requested.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// Monitor: `up` false only for a confirmed stop; errors answer up (never block).
+    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+    pub(crate) fn answer(&self, up: bool) {
+        self.answer.store(
+            if up { HOTSPOT_UP } else { HOTSPOT_DOWN },
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+}
+
+pub(crate) static HOTSPOT_CHECK: HotspotCheck = HotspotCheck::new();
+
 static LIVE_WIFI_INTERNET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Tracks whether the active `uap0` Device IE currently advertises `0x8032`.
 static APPLIED_INTERNET_IE: std::sync::atomic::AtomicBool =
@@ -683,34 +752,6 @@ pub(crate) fn bss_stop_monitor_enabled(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some("1" | "true" | "on"))
 }
 
-/// 0.7.23: hotspot state written by the hotspot log script (pcm4ac-wifi-ap.sh), which
-/// already reads `sys_cfg_bss_status` every 5 s. Reading this RAM file adds no driver
-/// ioctl, so a hotspot stop (ignition off with the PCM still on) is seen while
-/// `CP_BSS_MONITOR` stays off. `CP_HOTSPOT_STATE_FILE=` (empty) turns it off.
-pub(crate) const HOTSPOT_STATE_FILE: &str = "/ramdisk/var/run/pcm4-wireless/wifi-ap/bss";
-
-#[cfg_attr(not(target_os = "nto"), allow(dead_code))]
-pub(crate) fn hotspot_state_file() -> Option<std::path::PathBuf> {
-    match std::env::var("CP_HOTSPOT_STATE_FILE") {
-        Ok(value) if value.trim().is_empty() => None,
-        Ok(value) => Some(std::path::PathBuf::from(value.trim())),
-        Err(_) => Some(std::path::PathBuf::from(HOTSPOT_STATE_FILE)),
-    }
-}
-
-/// True when the file changed to `stopped` since the last read while ready. `seen` is
-/// None right after the BSS became ready: the first read only records the value, so a
-/// stale `stopped` left from before a restart never pauses a hotspot that is up.
-pub(crate) fn hotspot_file_stopped(seen: &mut Option<Option<String>>, now: Option<String>) -> bool {
-    let now = now.map(|text| text.trim().to_string());
-    let stopped = match seen {
-        None => false,
-        Some(previous) => *previous != now && now.as_deref() == Some("stopped"),
-    };
-    *seen = Some(now);
-    stopped
-}
-
 #[cfg(target_os = "nto")]
 fn query_bss_started_on_qnx(binary: &str) -> Result<BssStatus, String> {
     classify_bss_query(run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_bss_status"]))
@@ -1016,14 +1057,24 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     let mut last_error = String::new();
     let mut transient_bss_errors: u8 = 0;
     let mut post_bss_ie_errors: u8 = 0;
-    let hotspot_file = hotspot_state_file();
-    let mut hotspot_seen: Option<Option<String>> = None;
     let mut internet_retry_failures: u8 = 0;
     let mut internet_next_retry_tick: u64 = 0;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
     // r6: sample the station list every 4 s once the BSS is up (CP_STA_MONITOR=0 turns it off).
     let sta_monitor = std::env::var("CP_STA_MONITOR").ok().as_deref().map(str::trim) != Some("0");
     let mut last_sta: Option<StaSample> = None;
+    struct CheckEnabled(bool);
+    impl Drop for CheckEnabled {
+        fn drop(&mut self) {
+            if self.0 {
+                HOTSPOT_CHECK.set_enabled(false);
+            }
+        }
+    }
+    let _check_enabled = CheckEnabled(bss_ready.is_some());
+    if bss_ready.is_some() {
+        HOTSPOT_CHECK.set_enabled(true);
+    }
     let mut ticks: u64 = 0;
     while active.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1148,18 +1199,35 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             continue;
         }
         if let Some(ready_flag) = bss_ready
-            && !poll_bss_stop
-            && ticks % 2 == 0
-            && let Some(path) = hotspot_file.as_ref()
-            && hotspot_file_stopped(&mut hotspot_seen, std::fs::read_to_string(path).ok())
+            && HOTSPOT_CHECK.take_request()
         {
-            ready_flag.store(false, Ordering::Release);
-            hotspot_seen = None;
-            transient_bss_errors = 0;
-            post_bss_ie_errors = 0;
-            eprintln!("[wifi-ie] uap0 BSS stopped (hotspot log); pausing wireless reconnect until restart");
-            last_error.clear();
-            continue;
+            match query_bss_started_on_qnx(&cfg.binary) {
+                Ok(BssStatus::Stopped) => {
+                    ready_flag.store(false, Ordering::Release);
+                    HOTSPOT_CHECK.answer(false);
+                    transient_bss_errors = 0;
+                    post_bss_ie_errors = 0;
+                    eprintln!("[wifi-ie] uap0 BSS stopped (checked before a dial); pausing wireless reconnect until restart");
+                    last_error.clear();
+                    continue;
+                }
+                Ok(BssStatus::Started | BssStatus::Unsupported) => HOTSPOT_CHECK.answer(true),
+                Ok(BssStatus::TransientError(error)) => {
+                    HOTSPOT_CHECK.answer(true);
+                    if error != last_error {
+                        eprintln!("[wifi-ie] BSS dial check transient error (dialling anyway): {error}");
+                        last_error = error;
+                    }
+                }
+                Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+                Err(error) => {
+                    HOTSPOT_CHECK.answer(true);
+                    if error != last_error {
+                        eprintln!("[wifi-ie] {error}");
+                        last_error = error;
+                    }
+                }
+            }
         }
         if let Some(ready_flag) = bss_ready
             && poll_bss_stop
@@ -1255,24 +1323,6 @@ pub fn monitor_on_qnx_with_bss_and_internet(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn hotspot_file_pauses_only_on_a_change_to_stopped() {
-        use super::hotspot_file_stopped;
-        let s = |text: &str| Some(text.to_string());
-        // First read after ready only records, even a stale "stopped".
-        let mut seen = None;
-        assert!(!hotspot_file_stopped(&mut seen, s("stopped\n")));
-        assert!(!hotspot_file_stopped(&mut seen, s("stopped")));
-        assert!(!hotspot_file_stopped(&mut seen, s("started")));
-        assert!(hotspot_file_stopped(&mut seen, s("stopped\n")));
-        // Missing or unreadable file never pauses.
-        let mut seen = None;
-        assert!(!hotspot_file_stopped(&mut seen, None));
-        assert!(!hotspot_file_stopped(&mut seen, s("started")));
-        assert!(!hotspot_file_stopped(&mut seen, None));
-        assert!(hotspot_file_stopped(&mut seen, s("stopped")));
-    }
-
     use super::*;
 
     #[test]

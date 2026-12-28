@@ -140,28 +140,6 @@ grep -q "signal dBm: -55$" "$t/out" && { cat "$t/out"; fail "signal-only change 
 grep -q "phones on the hotspot: 1, signal dBm: -40" "$t/out" || { cat "$t/out"; fail "first station line"; }
 grep -q "phones on the hotspot: 2, signal dBm: -55,-60" "$t/out" || { cat "$t/out"; fail "count change not logged"; }
 
-# 7c. 0.7.23: the hotspot state file follows each start and stop (the daemon
-# reads it to stop dialling while the hotspot is off).
-rm -f "$t/sta"
-echo "BSS status = started" > "$t/bss"
-PCM4_UAPUTL="$t/uaputl" PCM4_WIFI_AP_POLL=1 PCM4_WIFI_AP_JOIN_DELAY=0 PCM4_WIFI_AP_START_WAIT=0 \
-    PCM4_WIRELESS_ROOT_PREFIX="$t/r" PCM4_WIFI_AP_LINK="ln -sf" \
-    sh "$t/r/mnt/app/root/pcm4-wireless/pcm4ac-wifi-ap.sh" start > "$t/out" 2>&1 &
-pid=$!
-state="$t/r/ramdisk/var/run/pcm4-wireless/wifi-ap/bss"
-sleep 2
-[ "$(cat "$state" 2>/dev/null)" = started ] || { cat "$t/out"; fail "state file not started"; }
-echo "BSS status = stopped" > "$t/bss"
-sleep 3
-[ "$(cat "$state" 2>/dev/null)" = stopped ] || { cat "$t/out"; fail "state file not stopped"; }
-echo "BSS status = started" > "$t/bss"
-sleep 3
-kill "$pid" 2>/dev/null || :
-wait "$pid" 2>/dev/null || :
-[ "$(cat "$state" 2>/dev/null)" = started ] || { cat "$t/out"; fail "state file not started again"; }
-grep -q "hotspot stopped" "$t/out" || fail "stop not logged"
-[ -e "$state.tmp" ] && fail "state temp file left"
-
 # 8. Shell tools the unit lacks.
 for f in pcm4ac-wifi-ap.sh pcm4ac-start-ap.sh; do
     grep -v '^[[:space:]]*#' "$here/$f" | grep -nwE 'cmp|printf|tr|date|rmdir' && fail "$f uses a missing tool"

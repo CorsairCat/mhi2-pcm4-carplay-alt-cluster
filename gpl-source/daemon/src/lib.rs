@@ -489,6 +489,57 @@ struct BssGate {
     standby_wait: bool,
 }
 
+/// 0.7.23: holds a due Bluetooth dial until the Wi-Fi monitor thread confirms the
+/// car's hotspot is up (one `sys_cfg_bss_status`, see `wifi_ie::HotspotCheck`). A stop
+/// clears the BSS ready flag, so the BSS gate pauses and resumes as at boot. No
+/// answer within 3 s (monitor busy or gone) dials anyway: the check never blocks.
+#[derive(Default)]
+struct DialGate {
+    asked_ms: Option<u64>,
+    up_until_ms: u64,
+}
+
+const DIAL_GATE_FRESH_MS: u64 = 1_500;
+const DIAL_GATE_NO_ANSWER_MS: u64 = 3_000;
+
+impl DialGate {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn allow(&mut self, check: &wifi_ie::HotspotCheck, now_ms: u64) -> bool {
+        if !check.is_enabled() || now_ms < self.up_until_ms {
+            return true;
+        }
+        match check.take_answer() {
+            wifi_ie::HOTSPOT_UP => {
+                self.asked_ms = None;
+                self.up_until_ms = now_ms.saturating_add(DIAL_GATE_FRESH_MS);
+                return true;
+            }
+            wifi_ie::HOTSPOT_DOWN => {
+                self.asked_ms = None;
+                return false;
+            }
+            _ => {}
+        }
+        match self.asked_ms {
+            None => {
+                check.request();
+                self.asked_ms = Some(now_ms);
+                false
+            }
+            Some(asked) if now_ms.saturating_sub(asked) >= DIAL_GATE_NO_ANSWER_MS => {
+                eprintln!("[wireless-bt] hotspot check: no answer in 3 s; dialling anyway");
+                self.asked_ms = None;
+                self.up_until_ms = now_ms.saturating_add(DIAL_GATE_FRESH_MS);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
 impl BssGate {
     const MAX_REARMS: u8 = 4;
 
@@ -1797,6 +1848,7 @@ fn serve_stream_inner<
         UPLINK_WAIT_FALLBACK_MS,
     );
     let mut bss_gate = BssGate::new(bss_ready, receiver.is_standby());
+    let mut dial_gate = DialGate::default();
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
@@ -2150,6 +2202,7 @@ fn serve_stream_inner<
             BssEdge::Ready => false,
             BssEdge::StillWaiting => true,
             BssEdge::Stopped => {
+                dial_gate.reset();
                 eprintln!(
                     "[wireless-bt] {}; pausing wireless reconnect",
                     if standby_now { "MMI power standby" } else { "uap0 BSS stopped" }
@@ -2165,6 +2218,7 @@ fn serve_stream_inner<
                 true
             }
             BssEdge::BecameReady => {
+                dial_gate.reset();
                 eprintln!(
                     "[wireless-bt] {}; proceeding with wireless reconnect",
                     if bss_gate.woke_from_standby() { "MMI left power standby" } else { "uap0 BSS ready" }
@@ -2944,6 +2998,9 @@ fn serve_stream_inner<
         bt_reconnect.audit_ready(now_ms, !waiting_for_hmi && !waiting_for_bss, &policy_path);
         if !waiting_for_hmi
             && !waiting_for_bss
+            && (occupied
+                || !bt_reconnect.dial_due(now_ms)
+                || dial_gate.allow(&wifi_ie::HOTSPOT_CHECK, now_ms))
             && let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path)
         {
             if frame.kind == TYPE_CONNECT_REQUEST {
@@ -4280,6 +4337,42 @@ mod tests {
         let _ = std::fs::remove_file(&policy_path);
         assert!(sent_cancels.load(Ordering::Acquire) >= 1, "must cancel in-flight BT connect when uap0 BSS stops");
         assert!(sent_connects.load(Ordering::Acquire) >= 2, "must re-arm BT connect when uap0 BSS restarts");
+    }
+
+    #[test]
+    fn dial_gate_asks_the_monitor_once_and_never_blocks_for_long() {
+        let check = wifi_ie::HotspotCheck::new();
+        let mut gate = DialGate::default();
+        // No monitor thread (wired-only or monitor gone): dial at once.
+        assert!(gate.allow(&check, 0));
+        check.set_enabled(true);
+        // First due dial asks and waits; the request is taken once.
+        assert!(!gate.allow(&check, 1_000));
+        assert!(check.take_request());
+        assert!(!check.take_request());
+        assert!(!gate.allow(&check, 1_400), "no answer yet: hold");
+        // Hotspot up: dial, and further dials within 1.5 s need no new question.
+        check.answer(true);
+        assert!(gate.allow(&check, 1_500));
+        assert!(gate.allow(&check, 2_999));
+        assert!(!check.take_request());
+        // Stale after 1.5 s: ask again; hotspot down holds the dial.
+        assert!(!gate.allow(&check, 3_000));
+        assert!(check.take_request());
+        check.answer(false);
+        assert!(!gate.allow(&check, 3_400));
+        // Asked again later and the monitor never answers: dial after 3 s.
+        assert!(!gate.allow(&check, 10_000));
+        assert!(!gate.allow(&check, 12_999));
+        assert!(gate.allow(&check, 13_000));
+        // A late answer to an old request is dropped by the next request.
+        check.answer(false);
+        gate.reset();
+        assert!(!gate.allow(&check, 20_000));
+        assert_eq!(check.take_answer(), wifi_ie::HOTSPOT_NO_ANSWER);
+        check.set_enabled(false);
+        assert!(!check.take_request(), "disabling drops a pending request");
+        assert!(gate.allow(&check, 20_100));
     }
 
     #[test]

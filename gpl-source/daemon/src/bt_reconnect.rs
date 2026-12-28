@@ -542,6 +542,18 @@ impl BtReconnect {
         }
     }
 
+    /// 0.7.23: true when `tick` may send a connect request now (no state change), so the
+    /// caller can confirm the hotspot first. May be true when `tick` then sends nothing.
+    pub fn dial_due(&self, now: u64) -> bool {
+        match self.phase {
+            Phase::Idle => false,
+            Phase::QueuedKnown { due, .. } | Phase::QueuedProbe { due, .. } => now >= due,
+            Phase::ActiveKnown { next_due, .. } | Phase::ActiveProbe { next_due, .. } => {
+                next_due.is_some_and(|d| now >= d)
+            }
+        }
+    }
+
     pub fn tick(&mut self, now: u64, suppressed: bool, policy: &Path) -> Option<BridgeFrame> {
         self.expire_if_finished(now);
         if suppressed {
@@ -709,6 +721,27 @@ pub(crate) fn sdk_address(key: &str) -> Option<[u8; 6]> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn dial_due_matches_the_next_connect_request() {
+        let p = std::env::temp_dir().join(format!("mhi2q-bt-reconnect-due-{}", std::process::id()));
+        std::fs::write(&p, "known=bt:01:02:03:04:05:06\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+        let mut retry = BtReconnect::default();
+        assert!(!retry.dial_due(0), "idle never dials");
+        retry.arm(0);
+        retry.ready(0);
+        let mut now = 0;
+        for delay in BACKOFF_MS {
+            now += delay;
+            if delay > 0 {
+                assert!(!retry.dial_due(now - 1));
+                assert_eq!(retry.tick(now - 1, false, &p), None);
+            }
+            assert!(retry.dial_due(now));
+            assert_eq!(retry.tick(now, false, &p).unwrap().kind, TYPE_CONNECT_REQUEST);
+        }
+        std::fs::remove_file(p).unwrap();
+    }
 
     #[test]
     fn boots_only_after_ready_and_sends_sdk_byte_order_with_bounded_retries() {

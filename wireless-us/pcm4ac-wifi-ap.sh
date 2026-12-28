@@ -18,9 +18,6 @@
 #      Ack parameters, deep sleep and coexistence settings; it logs each change
 #      in the number of phones and their signal strength. Never addresses,
 #      names or passphrases; output is cut short and MAC-shaped text replaced.
-#   3. 0.7.23: it writes "started" or "stopped" to $ram/wifi-ap/bss on each
-#      hotspot change. The wireless daemon reads that file and stops dialling
-#      the phone while the hotspot is off.
 # Log: /ramdisk/var/run/pcm4-wireless/wifi-ap.log (bootcard wifi-ap.txt and
 # collect-evidence). Times are seconds since this script started (boot.sh runs
 # it when the first stock service is handed over, about 6 s after power-on).
@@ -57,14 +54,6 @@ same_file() {
 
 bss_started() {
     [ "$("$U" sys_cfg_bss_status 2>/dev/null)" = "BSS status = started" ]
-}
-
-# 0.7.23: the daemon reads this file (no Wi-Fi query of its own) and stops dialling
-# the phone while the car has the hotspot off (ignition off, PCM still on).
-bss_file=$dir/bss
-mark_bss() {
-    mkdir -p "$dir" 2>/dev/null
-    echo "$1" > "$bss_file.tmp" 2>/dev/null && mv -f "$bss_file.tmp" "$bss_file" 2>/dev/null
 }
 
 lay_overlay() {
@@ -145,7 +134,6 @@ watch_hotspot() {
     bss_started && snapshot "hotspot started"
     was_up=1
     bss_started || was_up=0
-    if [ "$was_up" = 1 ]; then mark_bss started; else mark_bss stopped; fi
     last=""
     said_at=0
     while :; do
@@ -153,10 +141,8 @@ watch_hotspot() {
         bss_started || up=0
         if [ "$up" != "$was_up" ]; then
             if [ "$up" = 1 ]; then
-                mark_bss started
                 snapshot "hotspot restarted"
             else
-                mark_bss stopped
                 say "hotspot stopped"
             fi
             was_up=$up
