@@ -661,6 +661,12 @@ fi
         echo "absent (HMI without cluster turn-by-turn, or no navigation service yet)"
     fi
     echo "== hook route guidance and bus traces =="
+    # 0.7.21: the hook's numbers-only route lines (state, maneuver count, list,
+    # maneuver index and type, zero hold) are in carplay_hook.log.
+    if [ -f "$prefix/tmp/carplay_hook.log" ] && [ ! -L "$prefix/tmp/carplay_hook.log" ]; then
+        grep -E '\[RGD\] rgd (upd|man|zero|route end)' "$prefix/tmp/carplay_hook.log" |
+            grep -E '^[]A-Za-z0-9 ._=:,()/>[-]*$' | tail -n 400 | cut -c 1-200
+    fi
     if [ -f "$prefix/tmp/pcm4-hook.log" ] && [ ! -L "$prefix/tmp/pcm4-hook.log" ]; then
         grep -E '[Rr]oute|rgd|RGD|0x52|5200|bus|Java server|HELLO|sync snapshot' "$prefix/tmp/pcm4-hook.log" |
             grep -E '^[A-Za-z0-9 ._=:,()/<>\[\]#+-]*$' | tail -n 200 | cut -c 1-200
