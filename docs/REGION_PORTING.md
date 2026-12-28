@@ -647,6 +647,7 @@ From 0.7.0 the marker files, scripts and the feature note are `pcm4ac-*`
 6. Write `regions/<region>.conf`, including the `identity_*` values from the region's app and mifs extracts, and run the gates listed in PROJECT_TRANSFER.md.
 7. Check the `libairplay.so` row in `native/pcm4_airplay_hook.c` with `tools/validate_pcm4_hooks.py`, and the alt-bridge fingerprint slots of the region's `airplay210.profile`.
 8. Add the region to `UNIVERSAL` in `package_region.py` and extend `test_universal_card.py`.
+9. App framework (0.8.0, [APP_FRAMEWORK.md](APP_FRAMEWORK.md)): build the region's add-on with `wireless-us/hmi/apps/build-apps.sh` on its last shipped jar (one family per HMI build: `cn`, `us`, or a new entry like `mu1022`). The build compiles the core against the region's stock jar as the only boot class path and regenerates the comfort adapter (`DSICarComfortListener` has 107 methods on MU0815/0816/0818, 111 on MU1101/1394/1476/1502/1022). Point `hmi_addon_jar` at the result and add the old jar's sha256 to `hmi_known_addon_sha256`. The car app needs no region build.
 
 ## US car test plan
 

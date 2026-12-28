@@ -434,7 +434,7 @@ def put_apps(files, shared):
             raise ValueError(f"{shared['apps']}/{name}: sha256 differs from apps.sha256.")
         if name.endswith(".jar") and (len(data) > MAX_APP_JAR or not data.startswith(b"PK")):
             raise ValueError(f"{shared['apps']}/{name}: not a jar of at most {MAX_APP_JAR} bytes.")
-        if name.endswith(".properties") and (len(data) > 8192 or f"id={name.split('/')[0]}\n".encode() not in data):
+        if name.endswith(".properties") and (len(data) > 4096 or f"id={name.split('/')[0]}\n".encode() not in data):
             raise ValueError(f"{shared['apps']}/{name}: not this app's app.properties.")
         put(files, PREFIX + APPS + name, data, DATA)
     put(files, PREFIX + APPS + "apps.sha256", listing, DATA)

@@ -43,7 +43,7 @@ last=$ram/apps-request.last
 card=${0%/*}
 max_apps=16
 max_jar=524288
-max_props=8192
+max_props=4096
 
 apps_say() { echo "apps: $*"; }
 
