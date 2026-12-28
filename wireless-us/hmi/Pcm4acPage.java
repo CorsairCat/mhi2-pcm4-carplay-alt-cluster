@@ -976,6 +976,17 @@ public final class Pcm4acPage {
          * 0.6.7: on the car the cockpit's console (y 410..440) showed through the
          * bar's left side; the picture is now cropped at the bar. */
         static final int BAR_TOP=410,SHOWN_H=BAR_TOP-Y;
+        /* 0.7.23: renderer depths. A screen's root composite stacks its
+         * children's drawables by depth (lower in front: stock backgrounds
+         * 500, list cursor bars 15, lists, labels and the title bar the
+         * default 10, list edge shadows 9, scroll bars 6); equal depths stack
+         * in attach order. A widget's drawable is attached when it is first
+         * painted visible and dropped when the screen is cleaned up, so with
+         * the default 10 our fade could land in front of the page's rows
+         * (MU0815: open the page, back, open again). Behind every depth-10
+         * widget, in front of the backgrounds: fade, then previews, then
+         * the cockpit picture. */
+        static final int FADE_DEPTH=11,PREVIEW_DEPTH=12,PICTURE_DEPTH=13;
         /* Cockpit bitmap per car type: stock $103 (US 21 types; CN K0816 has the
          * first 16, ER the first 17, P1502 all 22: type 21 shows 1100365). */
         static final int[] COCKPIT={1100157,1100158,1100159,1100159,1100160,1100161,1100162,1100163,1100164,1100262,1100263,
@@ -1007,13 +1018,13 @@ public final class Pcm4acPage {
             picture.setDependsOnCarModelAndType(true);r.setScaleMode(0);
             int[] ids=new int[types],widths=new int[types],heights=new int[types];
             for(int i=0;i<types;i++){ids[i]=COCKPIT[i];widths[i]=W;heights[i]=H;}
-            r.setBitmapIds(ids);r.setBitmapWidths(widths);r.setBitmapHeights(heights);picture.setRenderer(r);
+            r.setBitmapIds(ids);r.setBitmapWidths(widths);r.setBitmapHeights(heights);r.setDepth(PICTURE_DEPTH);picture.setRenderer(r);
             // 0.6.8: our own fade, exactly SettingsScreenFactory$60: Image
             // 0,50 800x360, scale mode 1, scaleY 360 of an 800x1 strip.
             Image shade=new Image(0,50,800,360);shade.setWidgetName("pcm4ac-page-fade");
             ImageRenderer g=new ImageRenderer(shade);g.setScaleMode(1);g.setScaleY(360f);
             g.setBitmapIds(new int[]{gradient});g.setBitmapWidths(new int[]{800});g.setBitmapHeights(new int[]{1});
-            shade.setRenderer(g);
+            g.setDepth(FADE_DEPTH);shade.setRenderer(g);
             fade=new Image[]{shade};
         }
         static boolean present(int bitmap) {
@@ -1062,7 +1073,7 @@ public final class Pcm4acPage {
                 }
                 int[] box=Pcm4acPageArt.BOX[s];
                 Image i=new Image(X+box[0],Y+box[1],box[2],box[3]);i.setWidgetName("pcm4ac-page-dial-"+s+"-"+m);
-                i.setRenderer(new ImageRenderer(i));i.setResourceLocatorToURI(path);
+                ImageRenderer ir=new ImageRenderer(i);ir.setDepth(PREVIEW_DEPTH);i.setRenderer(ir);i.setResourceLocatorToURI(path);
                 images[s][m]=i;
             }
             return images;
