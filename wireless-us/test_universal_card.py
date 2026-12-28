@@ -234,12 +234,14 @@ def main():
         # files on a parent unit (or the reverse) must match neither profile.
         # 0.7.14: mu0818 (the MU0815 code rebuilt) shares libutil with MU0815
         # and differs in NvSS; from MU0816 it differs in libutil, not NvSS.
+        # 0.7.20: mu1022 is the MU1101 code relinked (own libutil too).
         relinked = ("/mnt/app/eso/bin/apps/btstack", "/mnt/app/eso/bin/apps/smartphone_integrator",
                     "/mnt/app/eso/bin/apps/dio_manager", "/ifs/lsd.jxe")
         for child, parent, own in (("mu0816", cn, ("/eso/lib/libutil.so",)),
                                    ("mu1101", er, ("/eso/lib/libutil.so",)),
                                    ("mu0818", cn, ("/mnt/app/armle/lib/libnvss_video.so",)),
-                                   ("mu0818", "mu0816", ("/eso/lib/libutil.so",))):
+                                   ("mu0818", "mu0816", ("/eso/lib/libutil.so",)),
+                                   ("mu1022", "mu1101", ("/eso/lib/libutil.so",))):
             if child in UNIVERSAL and parent in UNIVERSAL:
                 for base, donor in ((parent, child), (child, parent)):
                     for path in relinked + own:

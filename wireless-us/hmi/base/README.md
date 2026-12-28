@@ -12,6 +12,7 @@ this folder holds their sources under those names.
 | `de/audi/tghu/storage/Pcm4acFlush.java` | settings flush helper | as in the base jar |
 | `PatchSettings.java` | adds the `StorageAccess` constructor hook to the bridge add-on | build tool (ASM) |
 | `PatchPage.java` | adds the `CarScreenFactory`/`ScreenWidget` hooks for the settings page | build tool (ASM) |
+| `PatchFactoryFor.java` | 0.7.20: a profile's add-on from the shipped US add-on, with `CarScreenFactory` rebuilt by `PatchPage` from that firmware's own stock class (MU1022: trip page differs) | build tool (ASM) |
 | `Pcm4acSettingsTest.java` | host test of the settings worker | test |
 
 The bridge classes the base jar starts from are in `../../../hmi/`. Until 0.7.19

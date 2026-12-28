@@ -30,6 +30,10 @@ FIX = "local/pcm4/Pcm4acWirelessFix.class"
 BTPROBE = "local/pcm4/Pcm4acBluetoothProbe.class"
 MOTION_HELPER = "local/pcm4/Pcm4acVehicleMotion.class"
 PAGE_PREFIX = "local/pcm4/Pcm4acPage"
+# 0.7.20: the settings page seam (PatchPage) in the stock CarScreenFactory. A
+# firmware whose stock class differs from MU1476's (MU1022: trip page) ships
+# its own build; it may differ from the base card's only as another page build.
+PAGE_FACTORY = "de/audi/tghu/car/hmi/porschehigh/CarScreenFactory.class"
 VEHICLE = {
     "local/pcm4/Pcm4acVehicleData.class",
     "local/pcm4/Pcm4acVehicleData$Kombi.class",
@@ -106,13 +110,17 @@ def replace_callback(files, jar, extra_hooked=frozenset(), extra_helpers=frozens
     hooked = HOOKED | set(extra_hooked)
     with ZipFile(BytesIO(jar_names(old))) as source, ZipFile(BytesIO(new)) as built:
         names = source.namelist()
-        ours = hooked | {PROBE, FIX} | set(extra_helpers)
+        ours = hooked | {PROBE, FIX, PAGE_FACTORY} | set(extra_helpers)
         if set(built.namelist()) != set(names) | ours or not ours <= set(built.namelist()):
             raise ValueError("The wired add-on entries differ from the base add-on plus our classes.")
         changed = {name for name in built.namelist()
                    if name not in names or source.read(name) != built.read(name)}
         if not changed or not changed <= ours:
             raise ValueError(f"The wired add-on changes more than the SMI hooks: {sorted(changed - ours)}")
+        if PAGE_FACTORY in changed:
+            data = built.read(PAGE_FACTORY)
+            if data[7] != 48 or b"PCM4AC_PAGE_PATCH" not in data or b"local/pcm4/Pcm4acPage" not in data:
+                raise ValueError(f"{PAGE_FACTORY} differs from the base add-on and is not a page build.")
         for name in hooked:
             data = built.read(name)
             if data[7] != 48 or not any(helper in data for helper in HELPERS):

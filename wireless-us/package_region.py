@@ -1009,7 +1009,9 @@ def identity_manifest(files, conf):
 # 0.7.14: mu0818 is the MU0815 code rebuilt; it differs from MU0815 in factory
 # btstack and SI, stock dio_manager, lsd.jxe and NvSS, and from MU0816 also in
 # libutil.
-UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101", "mu0818")
+# 0.7.20: mu1022 is the MU1101 code relinked; it differs from MU1101 in
+# factory btstack and SI, stock dio_manager, libutil and lsd.jxe.
+UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101", "mu0818", "mu1022")
 SELECT = "pcm4-select/"
 SELECT_SCRIPTS = {"select.sh": "region-select.sh", "identity-check.sh": "identity-check.sh"}
 
@@ -1187,9 +1189,9 @@ wired CarPlay files) and removes the add-ons. Restart PCM once.
 - Restore factory firewall: the firewall only, then restart
 - Verify SD1 writes
 """
-UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394, MU0816, MU1101, MU0818)
+UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (MU0815, MU0816, MU0818, MU1022, MU1101, MU1394, MU1476, MU1502)
 
-One SD card for six firmware profiles. Every PCM4 menu action first runs
+One SD card for eight firmware profiles. Every PCM4 menu action first runs
 pcm4-select/select.sh on MMX. It hashes every file listed in each profile's
 pcm4-select/profiles/<profile>/identity.manifest (the firmware libraries,
 binaries, HMI image, iAP2 config and PF profiles the CarPlay stack patches,
