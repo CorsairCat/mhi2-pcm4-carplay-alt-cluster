@@ -141,6 +141,7 @@ SCRIPTS = {
 # under pcm4-wireless/apps/ only, never in payload.sha256 (not installed with
 # CarPlay; pcm4ac-apps.sh install copies them to /mnt/persist/pcm4-apps).
 APPS = "apps/"
+APPS_FILES = ("pcm4ac-apps.sh",)
 APP_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
 MAX_APP_JAR = 524288
 ALIGN = "pcm4ac-iap2-align.sh"
@@ -567,7 +568,11 @@ def package(region, output):
             shell_gate(name, body)
     update_payload_manifest(files, tuple(n[len(PREFIX):] for n in binaries) + (BOOTCARD,)
                             + ((ALIGN,) if conf["iap2_align"] == "on" else ())
-                            + WIFI_AP_FILES + tuple(markers) + ("region.conf", conf["feature"]))
+                            + WIFI_AP_FILES + APPS_FILES + tuple(markers) + ("region.conf", conf["feature"]))
+    # 0.8.0: the keeper runs the installed pcm4ac-apps.sh; the apps themselves are never installed with CarPlay.
+    payload = {line.split("  ", 1)[1] for line in files[PREFIX + "payload.sha256"][0].decode().splitlines()}
+    if not set(APPS_FILES) <= payload or any(name.startswith(APPS) for name in payload):
+        raise ValueError("payload.sha256 must list pcm4ac-apps.sh and no app files.")
     if carried - {name[len(PREFIX):] for name in files}:
         raise ValueError(f"Renamed files missing from this build: {sorted(carried - {n[len(PREFIX):] for n in files})}")
     update_payload_manifest(files, tuple(sorted(carried)))
