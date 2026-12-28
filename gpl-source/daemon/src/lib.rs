@@ -493,22 +493,49 @@ struct BssGate {
 /// car's hotspot is up (one `sys_cfg_bss_status`, see `wifi_ie::HotspotCheck`). A stop
 /// clears the BSS ready flag, so the BSS gate pauses and resumes as at boot. No
 /// answer within 3 s (monitor busy or gone) dials anyway: the check never blocks.
-#[derive(Default)]
+/// The first dial after the hotspot was confirmed up (daemon start, or the BSS gate
+/// becoming ready again) goes without a question: the boot loop has just seen it up.
 struct DialGate {
     asked_ms: Option<u64>,
     up_until_ms: u64,
+    skip_next: bool,
+}
+
+impl Default for DialGate {
+    fn default() -> Self {
+        Self {
+            asked_ms: None,
+            up_until_ms: 0,
+            skip_next: true,
+        }
+    }
 }
 
 const DIAL_GATE_FRESH_MS: u64 = 1_500;
 const DIAL_GATE_NO_ANSWER_MS: u64 = 3_000;
 
 impl DialGate {
-    fn reset(&mut self) {
+    /// Hotspot just confirmed up: the next dial needs no question.
+    fn confirmed_up(&mut self) {
         *self = Self::default();
+    }
+
+    /// Hotspot stopped: forget any answer; the next dial after the gate reopens is
+    /// covered by `confirmed_up`.
+    fn reset(&mut self) {
+        *self = Self {
+            skip_next: false,
+            ..Self::default()
+        };
     }
 
     fn allow(&mut self, check: &wifi_ie::HotspotCheck, now_ms: u64) -> bool {
         if !check.is_enabled() || now_ms < self.up_until_ms {
+            return true;
+        }
+        if self.skip_next {
+            self.skip_next = false;
+            self.up_until_ms = now_ms.saturating_add(DIAL_GATE_FRESH_MS);
             return true;
         }
         match check.take_answer() {
@@ -2218,7 +2245,7 @@ fn serve_stream_inner<
                 true
             }
             BssEdge::BecameReady => {
-                dial_gate.reset();
+                dial_gate.confirmed_up();
                 eprintln!(
                     "[wireless-bt] {}; proceeding with wireless reconnect",
                     if bss_gate.woke_from_standby() { "MMI left power standby" } else { "uap0 BSS ready" }
@@ -4346,6 +4373,11 @@ mod tests {
         // No monitor thread (wired-only or monitor gone): dial at once.
         assert!(gate.allow(&check, 0));
         check.set_enabled(true);
+        // First dial after start-up (hotspot just confirmed up): no question.
+        assert!(gate.allow(&check, 100));
+        assert!(!check.take_request());
+        // Later dials are checked.
+        gate.reset();
         // First due dial asks and waits; the request is taken once.
         assert!(!gate.allow(&check, 1_000));
         assert!(check.take_request());
@@ -4363,8 +4395,14 @@ mod tests {
         assert!(!gate.allow(&check, 3_400));
         // Asked again later and the monitor never answers: dial after 3 s.
         assert!(!gate.allow(&check, 10_000));
+        assert!(check.take_request(), "taken, never answered");
         assert!(!gate.allow(&check, 12_999));
         assert!(gate.allow(&check, 13_000));
+        // Hotspot back (BSS gate ready again): the first dial goes at once.
+        gate.reset();
+        gate.confirmed_up();
+        assert!(gate.allow(&check, 15_000));
+        assert!(!check.take_request());
         // A late answer to an old request is dropped by the next request.
         check.answer(false);
         gate.reset();
