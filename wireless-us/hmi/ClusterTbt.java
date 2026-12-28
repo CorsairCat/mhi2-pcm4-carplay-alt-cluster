@@ -40,9 +40,9 @@ import de.audi.tghu.navi.app.cluster.CombiBAPListener;
  * (route_state 0: arrival, cancel, phone disconnect, new identification,
  * hook shutdown), socket close or the switch going off releases them: the
  * stock setCombiService is called again with the same gate, so the stock
- * updateAll() repaints the stock state, and RGStatus 0 is written when the
- * stock navigation has none. Each connection is an epoch; a state of an
- * older epoch is never applied.
+ * updateAll() repaints the stock state; when it writes no RGStatus,
+ * clearRoute writes the stock route-end set. Each connection is an epoch; a
+ * state of an older epoch is never applied.
  *
  * Distances: the stock BAPDistanceFormatter of this listener, with the stock
  * metric test (Distance.getSystemUnit() == 1), exactly as the stock
