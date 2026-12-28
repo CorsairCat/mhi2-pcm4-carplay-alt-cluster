@@ -77,6 +77,7 @@ All of these are covered by the one v0.7.12 card: wired CarPlay with the cluster
 | JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes |
 | US | `MHI2_US_POG11_K5186_1` / MU1476 | Yes |
 
+- **US and EU cars: update to the latest firmware first.** MU1476 (US) and MU1394 (EU) are the latest PCM4 firmware for these regions and include Porsche's own fixes for stock bugs. If your US or EU car runs an older MU, we suggest upgrading it to MU1476 or MU1394 before installing CarPlay.
 - **Not sure which firmware you have?** Every card checks the PCM's firmware before it changes anything, so a card for the wrong firmware just refuses.
 - **Other regions with the same MU** may work with the matching card, but untested and **at your own risk**. On any mismatch the card refuses and changes nothing.
 - **Firmware not in the table?** Follow the [export guide](#firmware-not-listed) to send it for porting.
