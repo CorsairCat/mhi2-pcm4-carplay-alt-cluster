@@ -216,10 +216,12 @@ public final class Pcm4acWirelessFix {
                 || state.is(TMDevice.UserAcceptState.TM_SELECTED));
             if (!open) {
                 asking.remove(address);
+                popupMarker();
                 return false;
             }
             if (System.currentTimeMillis() - since.longValue() > ASK_HOLD_MS) {
                 asking.remove(address);
+                popupMarker();
                 note("popup unanswered for " + (ASK_HOLD_MS / 1000) + " s; session no longer held");
                 return false;
             }
@@ -232,6 +234,7 @@ public final class Pcm4acWirelessFix {
     static void answered(TMDeviceControl control, String how) {
         try {
             if (asking.remove(control.getTmDevice().getUniqueID().address) != null) {
+                popupMarker();
                 note("popup answered (" + how + ", " + control.getTmDevice().userAcceptState() + ")");
             }
         } catch (Throwable ignored) {
@@ -327,11 +330,12 @@ public final class Pcm4acWirelessFix {
             String address = device.getUniqueID().address;
             int known = knownPhone(address, readPolicy());
             if (known == KNOWN) {
-                asking.remove(address);
+                if (asking.remove(address) != null) popupMarker();
                 note("new-device popup skipped: phone already connected wirelessly before");
                 return true;
             }
             asking.put(address, new Long(System.currentTimeMillis()));
+            popupMarker();
             note("new-device popup left to stock for wireless CarPlay (" + KNOWN_TEXT[known] + "), state "
                 + device.userAcceptState());
         } catch (Throwable ignored) {
@@ -420,20 +424,53 @@ public final class Pcm4acWirelessFix {
         return "perm=" + (store ? "1" : "0") + "\naddress=" + (address == null ? "" : address) + "\n";
     }
 
+    /** 0.8.0-rc2: read by the daemon (coordinator.rs PopupMarker). Present,
+     * with the phone's address, while the stock popup or disclaimer for a
+     * wireless phone is open; deleted when it is answered or let go. */
+    static final String POPUP = "/tmp/pcm4-wireless-popup";
+
+    static void popupMarker() {
+        try {
+            File target = new File(POPUP);
+            if (asking.isEmpty()) {
+                if (target.exists() && !target.delete()) note("popup marker not removed");
+                return;
+            }
+            String address = (String) asking.keys().nextElement();
+            write(target, "address=" + (address == null ? "" : address) + "\n");
+        } catch (Throwable error) {
+            note("popup marker not written " + error.getClass().getName());
+        }
+    }
+
+    /** Write .tmp, then rename. File.renameTo fails on the unit's j9 (A18/A20),
+     * so fall back to one in-place write; before 0.8.0-rc2 the refusal was
+     * dropped there and never reached SI. */
+    static void write(File target, String text) throws java.io.IOException {
+        byte[] bytes = text.getBytes("US-ASCII");
+        File temporary = new File(target.getPath() + ".tmp");
+        FileOutputStream out = new FileOutputStream(temporary);
+        try {
+            out.write(bytes);
+        } finally {
+            out.close();
+        }
+        target.delete();
+        if (temporary.renameTo(target)) return;
+        temporary.delete();
+        out = new FileOutputStream(target);
+        try {
+            out.write(bytes);
+        } finally {
+            out.close();
+        }
+    }
+
     static void refuse(TMDevice device) {
         try {
             boolean store = device.isStoreUserAcceptState();
             String address = device.getUniqueID() == null ? null : device.getUniqueID().address;
-            File temporary = new File(REFUSAL + ".tmp");
-            FileOutputStream out = new FileOutputStream(temporary);
-            try {
-                out.write(refusalText(address, store).getBytes("US-ASCII"));
-            } finally {
-                out.close();
-            }
-            File target = new File(REFUSAL);
-            target.delete();
-            if (!temporary.renameTo(target)) temporary.delete();
+            write(new File(REFUSAL), refusalText(address, store));
             note("popup refusal handed to SI (" + (store ? "saved" : "this trip") + ")");
         } catch (Throwable error) {
             note("popup refusal not handed to SI " + error.getClass().getName());

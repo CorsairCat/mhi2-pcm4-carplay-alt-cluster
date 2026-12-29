@@ -882,6 +882,11 @@ pub fn is_wireless_enabled(path: &Path) -> bool {
     read_policy(path).is_none_or(|policy| policy.wireless)
 }
 
+/// 0.8.0-rc2: wireless and automatic connection both on (a missing file is on).
+pub fn is_auto_connect_on(path: &Path) -> bool {
+    read_policy(path).is_none_or(|policy| policy.wireless && policy.auto_connect)
+}
+
 /// True iff Wireless CarPlay is enabled in `wireless_policy.conf` (default: enabled
 /// when the file does not exist yet on a fresh unit) and `sdk_addr` is a valid non-denied
 /// peer key. Used by `BtReconnect::trigger_new_peer_probe` so a brand-new phone paired
@@ -1104,9 +1109,11 @@ enum Stage {
     Connecting,
     Streaming,
     Draining,
-    /// Temporarily preempted by another SI owner (e.g. wired USB CarPlay).
-    Blocked,
-    /// Explicitly refused by SI policy (SI_DENIED); never auto-resumes.
+    /// Held: preempted by another SI owner (wired USB CarPlay) or the car
+    /// paused (hotspot down, standby). 0.8.0-rc2 name, was Blocked.
+    Held,
+    /// Refused by SI (policy off, or the phone rejected on the PCM:
+    /// results 7, 9, 10); never auto-resumes.
     Denied,
     AwaitPeer,
 }
@@ -1134,6 +1141,9 @@ pub struct Recovery {
     cleanup_since: Option<u64>,
     /// Elapsed cleanup time at which the next StillWaiting report is due.
     cleanup_next_warn: u64,
+    /// 0.8.0-rc2: the last SI refusal of a START (peer key, reason), for the
+    /// bridge loop to put that phone in Rejected.
+    si_refusal: Option<(Option<String>, crate::coordinator::RejectReason)>,
 }
 impl Default for Recovery {
     fn default() -> Self {
@@ -1150,6 +1160,7 @@ impl Default for Recovery {
             last_start_failed: false,
             awaiting_media_since: 0,
             cleanup_since: None,
+            si_refusal: None,
             cleanup_next_warn: 0,
         }
     }
@@ -1191,7 +1202,7 @@ impl Recovery {
     }
     /// Record an RFCOMM CarPlay StartSession template without preempting an
     /// already-active synthetic session (First-Connected-Wins) or starting
-    /// while the AP BSS is stopped. Moves Dormant to Blocked and marks the
+    /// while the AP BSS is stopped. Moves Dormant to Held and marks the
     /// offer deferred so it resumes automatically once the blocker clears (or
     /// immediately on a manual tap).
     pub fn defer_offer(&mut self, generation: u32, reply: Vec<u8>) {
@@ -1200,10 +1211,10 @@ impl Recovery {
         }
         self.template = Some(reply);
         if self.stage == Stage::Dormant {
-            self.stage = Stage::Blocked;
+            self.stage = Stage::Held;
             self.probing = false;
             self.deferred = true;
-        } else if matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
+        } else if matches!(self.stage, Stage::Held | Stage::AwaitPeer) {
             self.probing = false;
             self.deferred = true;
         }
@@ -1214,7 +1225,7 @@ impl Recovery {
         if self.generation != Some(generation) {
             return CleanupWait::None;
         }
-        if !self.deferred || !draining || !matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
+        if !self.deferred || !draining || !matches!(self.stage, Stage::Held | Stage::AwaitPeer) {
             self.cleanup_next_warn = 0;
             return match self.cleanup_since.take() {
                 Some(since) if self.deferred && !draining => CleanupWait::Cleared(now.saturating_sub(since)),
@@ -1250,12 +1261,12 @@ impl Recovery {
     /// Mark an eligible RFCOMM offer as deferred (e.g. when a wired release
     /// occurs while uap0 BSS is stopped) without mutating `stage` to `Starting`.
     /// Also accepts `Streaming`/`Draining` in case a wired release is dequeued
-    /// before the matching `Ended`/`Blocked` phase on the next loop iteration.
+    /// before the matching `Ended`/`WiredPreempted` phase on the next loop iteration.
     pub fn mark_deferred(&mut self, generation: u32, available: bool) -> bool {
         if self.generation != Some(generation)
             || !matches!(
                 self.stage,
-                Stage::Blocked | Stage::AwaitPeer | Stage::Streaming | Stage::Draining
+                Stage::Held | Stage::AwaitPeer | Stage::Streaming | Stage::Draining
             )
             || !available
             || self.template.is_none()
@@ -1270,7 +1281,7 @@ impl Recovery {
     pub fn has_deferred(&self, generation: u32) -> bool {
         self.generation == Some(generation)
             && self.deferred
-            && matches!(self.stage, Stage::Blocked | Stage::AwaitPeer)
+            && matches!(self.stage, Stage::Held | Stage::AwaitPeer)
     }
     /// Auto-resume an RFCOMM offer that was deferred while a synthetic session
     /// owned the receiver or uap0 BSS was stopped. Never bypasses an explicit
@@ -1278,7 +1289,7 @@ impl Recovery {
     pub fn resume_deferred(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
         if self.generation != Some(generation)
             || !self.deferred
-            || !matches!(self.stage, Stage::Blocked | Stage::AwaitPeer)
+            || !matches!(self.stage, Stage::Held | Stage::AwaitPeer)
             || !available
         {
             return None;
@@ -1404,10 +1415,10 @@ impl Recovery {
                 Stage::Streaming
             }
             ReceiverPhase::Draining => Stage::Draining,
-            ReceiverPhase::Blocked => {
+            ReceiverPhase::WiredPreempted => {
                 self.bound_reply = None;
                 self.last_start_failed = false;
-                Stage::Blocked
+                Stage::Held
             }
             ReceiverPhase::Ended | ReceiverPhase::Restarted => {
                 self.bound_reply = None;
@@ -1489,11 +1500,11 @@ impl Recovery {
     }
     /// SI released the wired session while this authenticated RFCOMM link was
     /// waiting (either its START was refused as busy -> AwaitPeer, or its live
-    /// wireless session was preempted by USB -> Blocked). Hand back the gated
+    /// wireless session was preempted by USB -> Held). Hand back the gated
     /// start reply and admit it again now; explicit policy Denied stays refused.
     pub fn wired_released(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
         if self.generation != Some(generation)
-            || !matches!(self.stage, Stage::AwaitPeer | Stage::Blocked)
+            || !matches!(self.stage, Stage::AwaitPeer | Stage::Held)
             || !available
         {
             return None;
@@ -1511,7 +1522,7 @@ impl Recovery {
     /// blocked, or previously policy-denied live RFCOMM link immediately.
     pub fn manual_connect(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
         if self.generation != Some(generation)
-            || !matches!(self.stage, Stage::AwaitPeer | Stage::Blocked | Stage::Denied)
+            || !matches!(self.stage, Stage::AwaitPeer | Stage::Held | Stage::Denied)
             || !available
         {
             return None;
@@ -1525,6 +1536,13 @@ impl Recovery {
         self.bound_reply = None;
         Some(reply)
     }
+    /// 0.8.0-rc2: SI refused a START for `key` (results 7, 9, 10).
+    pub fn note_si_refusal(&mut self, key: Option<String>, reason: crate::coordinator::RejectReason) {
+        self.si_refusal = Some((key, reason));
+    }
+    pub fn take_si_refusal(&mut self) -> Option<(Option<String>, crate::coordinator::RejectReason)> {
+        self.si_refusal.take()
+    }
     pub fn denied(&mut self, generation: u32) {
         if self.generation != Some(generation) {
             return;
@@ -1532,6 +1550,13 @@ impl Recovery {
         self.stage = Stage::Denied;
         self.deferred = false;
         self.probing = false;
+    }
+    /// 0.8.0-rc2: while the PCM popup waits for the user the connect clock
+    /// does not run; it restarts in full when the popup closes.
+    pub fn hold_clocks(&mut self, generation: u32, now: u64) {
+        if self.generation == Some(generation) && self.stage == Stage::AwaitingMedia {
+            self.awaiting_media_since = now;
+        }
     }
     pub fn probe_cancelled(&mut self) {
         if self.stage == Stage::AwaitPeer {
@@ -1547,7 +1572,7 @@ impl Recovery {
         if !matches!(self.stage, Stage::AwaitPeer | Stage::AwaitingMedia) || self.template.is_none() {
             return false;
         }
-        self.stage = Stage::Blocked;
+        self.stage = Stage::Held;
         self.deferred = true;
         self.probing = false;
         self.bound_reply = None;
@@ -1654,7 +1679,7 @@ mod tests {
         r.started(1, false, 0);
         r.observe(1, ReceiverPhase::Draining, 1);
         assert_eq!(r.probe_due(999999, true), None);
-        r.observe(1, ReceiverPhase::Blocked, 2);
+        r.observe(1, ReceiverPhase::WiredPreempted, 2);
         assert!(!r.offer(1, vec![2]));
         assert_eq!(r.probe_due(999999, true), None);
         r.observe(1, ReceiverPhase::Ended, 1000);
@@ -1778,9 +1803,9 @@ mod tests {
         r.started(4, true, 3_000);
         r.observe(4, ReceiverPhase::Streaming, 3_100);
         assert_eq!(r.wired_released(4, true), None); // Never restarts live media.
-        // USB preempted live wireless session while RFCOMM remained open -> Stage::Blocked.
-        assert!(r.observe(4, ReceiverPhase::Blocked, 4_000));
-        // Once USB unplugs, wired_released must re-admit from Stage::Blocked!
+        // USB preempted live wireless session while RFCOMM remained open -> Stage::Held.
+        assert!(r.observe(4, ReceiverPhase::WiredPreempted, 4_000));
+        // Once USB unplugs, wired_released must re-admit from Stage::Held!
         assert_eq!(r.wired_released(4, true), Some(vec![9]));
         assert_eq!(r.wired_released(4, true), None);
         r.reset(Some(6));
@@ -1971,25 +1996,25 @@ mod tests {
         r.reset(Some(1));
         assert!(r.offer(1, vec![0x43, 0x01]));
         r.started(1, true, 1_000);
-        assert!(r.observe(1, ReceiverPhase::Blocked, 2_000));
-        // USB unplugs -> wired_released moves Blocked -> Starting.
+        assert!(r.observe(1, ReceiverPhase::WiredPreempted, 2_000));
+        // USB unplugs -> wired_released moves Held -> Starting.
         assert_eq!(r.wired_released(1, true), Some(vec![0x43, 0x01]));
         assert!(r.is_starting(1));
-        // Stale pre-start Ended/Draining/Blocked queued ahead of StartResult in the
+        // Stale pre-start Ended/Draining/WiredPreempted queued ahead of StartResult in the
         // worker FIFO MUST NOT clobber Stage::Starting!
         assert!(!r.observe(1, ReceiverPhase::Ended, 2_010));
         assert!(!r.observe(1, ReceiverPhase::Draining, 2_020));
-        assert!(!r.observe(1, ReceiverPhase::Blocked, 2_030));
+        assert!(!r.observe(1, ReceiverPhase::WiredPreempted, 2_030));
         assert!(r.is_starting(1));
         // StartResult arrives cleanly and transitions Starting -> AwaitingMedia.
         r.started(1, true, 2_050);
         assert!(r.is_awaiting_media(1));
         assert!(r.observe(1, ReceiverPhase::Streaming, 2_500));
-        // Policy denial (Stage::Denied) MUST NOT be clobbered by late Ended/Restarted/Blocked.
+        // Policy denial (Stage::Denied) MUST NOT be clobbered by late Ended/Restarted/WiredPreempted.
         r.denied(1);
         assert!(!r.observe(1, ReceiverPhase::Ended, 3_000));
         assert!(!r.observe(1, ReceiverPhase::Restarted, 3_010));
-        assert!(!r.observe(1, ReceiverPhase::Blocked, 3_020));
+        assert!(!r.observe(1, ReceiverPhase::WiredPreempted, 3_020));
         assert_eq!(r.probe_due(100_000, true), None);
     }
 

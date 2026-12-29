@@ -644,6 +644,24 @@ fn publish_peer_name<A: control::AuthProvider>(
     Ok(())
 }
 
+/// 0.8.0-rc2: the Rejected reason for an SI refusal of a START.
+fn si_reject_reason(error: &io::Error) -> Option<coordinator::RejectReason> {
+    #[cfg(unix)]
+    {
+        use si_control::SiRefusal;
+        Some(match si_control::refusal_of(error)? {
+            SiRefusal::PolicyOff => coordinator::RejectReason::PolicyOff,
+            SiRefusal::RejectedThisDrive => coordinator::RejectReason::PopupThisDrive,
+            SiRefusal::RejectedSaved => coordinator::RejectReason::PopupSaved,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        None
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StartAction {
     rfcomm_started: bool,
@@ -744,6 +762,9 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 }
                 Err(error) => {
                     let denied = error.kind() == io::ErrorKind::PermissionDenied;
+                    if let Some(reason) = si_reject_reason(&error) {
+                        recovery.note_si_refusal(lost_link.active_peer().map(|p| p.key.clone()), reason);
+                    }
                     lost_link.probe_failed_at(generation, denied, now_ms);
                     eprintln!("[wireless-recovery] synthetic START generation {generation}: {error}");
                 }
@@ -763,6 +784,9 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 if error.kind() == io::ErrorKind::PermissionDenied {
                     recovery.denied(generation);
                     lost_link.clear();
+                    if let Some(reason) = si_reject_reason(&error) {
+                        recovery.note_si_refusal(current_peer.map(|p| p.key.clone()), reason);
+                    }
                 } else {
                     recovery.started(generation, false, now_ms);
                 }
@@ -1778,9 +1802,15 @@ fn serve_stream_inner<
     let mut handover = handover::Handover::with_steady_ms(0);
     // 0.6.17: phones tagged "pair" by the HMI (new bond or pairing window) this drive.
     let mut pair_tagged: Vec<([u8; 6], u64)> = Vec::new();
-    // 0.6.17: phones that said Unavailable or declined (0x4300 available=false)
-    // this drive: the car never calls them again on its own (they still may).
-    let mut declined_this_drive: Vec<[u8; 6]> = Vec::new();
+    // 0.8.0-rc2: rejected phones (coordinator::Rejects): said Unavailable
+    // (0x4300 available=false; a later offer from the phone lifts it), declined
+    // on the PCM popup, or refused by SI policy. Exits: a PCM tap on the phone,
+    // delete and re-pair, the next drive (daemon restart).
+    let mut rejects = coordinator::Rejects::default();
+    let mut policy_check_at: u64 = 0;
+    // 0.8.0-rc2: the HMI's popup marker (Awaiting user).
+    let mut popup = coordinator::PopupMarker::new(coordinator::POPUP_MARKER);
+    let mut awaiting_user = false;
     // 0.6.12: phones deleted from the PCM list this trip. SI blocks them until
     // reboot; one that is paired again is a new phone and gets that lifted.
     let mut deleted_this_trip: Vec<[u8; 6]> = Vec::new();
@@ -1884,7 +1914,7 @@ fn serve_stream_inner<
                             let tagged = new_peer.is_some_and(|a| pair_tagged.iter().any(|(p, _)| *p == a));
                             let known = new_peer.is_some_and(|a| recovery::is_known_peer(&policy_path, a));
                             let eligible = new_peer.is_some_and(|a| {
-                                !declined_this_drive.contains(&a)
+                                !rejects.contains(a)
                                     && recovery::is_wireless_enabled_and_not_denied(&policy_path, a)
                                     && (known || tagged || recovery::pair_window_disabled(&policy_path))
                             });
@@ -2000,7 +2030,7 @@ fn serve_stream_inner<
                 stall.forget_peer(addr);
                 handover.forget_peer(addr);
                 pair_tagged.retain(|(p, _)| *p != addr);
-                declined_this_drive.retain(|p| *p != addr);
+                rejects.clear(addr, &key, "deleted from the PCM device list");
                 if !deleted_this_trip.contains(&addr) && deleted_this_trip.len() < 32 {
                     deleted_this_trip.push(addr);
                 }
@@ -2011,7 +2041,35 @@ fn serve_stream_inner<
         }
         link.advance(now_ms);
         let waiting_for_bss_now = car.hotspot_held() || BssGate::is_waiting(bss_ready, receiver.is_standby());
-        let offers_held = !car.is_available() || BssGate::is_waiting(bss_ready, receiver.is_standby());
+        // 0.8.0-rc2: rejects and the popup marker, once per pass.
+        popup.poll(now_ms);
+        if let Some((key, reason)) = recovery.take_si_refusal()
+            && let Some(key) = key
+            && let Some(addr) = bt_reconnect::sdk_address(&key)
+        {
+            rejects.reject(addr, reason, &key);
+            pair_tagged.retain(|(p, _)| *p != addr);
+        }
+        if rejects.has_policy_off() && now_ms >= policy_check_at {
+            policy_check_at = now_ms.saturating_add(2_000);
+            if recovery::is_auto_connect_on(&policy_path) {
+                rejects.clear_policy_off();
+            }
+        }
+        let phone_addr = current_peer
+            .as_ref()
+            .or(lost_link.active_peer())
+            .and_then(|p| bt_reconnect::sdk_address(&p.key));
+        let phone_reject = phone_addr.and_then(|a| rejects.reason(a));
+        let was_awaiting_user = awaiting_user;
+        awaiting_user = phone_reject.is_none() && popup.open_for(phone_addr);
+        if was_awaiting_user && !awaiting_user {
+            eprintln!("[wireless-recovery] popup answered or closed; attempt clocks restart");
+        }
+        bt_reconnect.set_rejected(rejects.addresses());
+        let offers_held = !car.is_available()
+            || phone_reject.is_some()
+            || BssGate::is_waiting(bss_ready, receiver.is_standby());
         let mut got_wake = false;
         while receiver.try_wake() {
             got_wake = true;
@@ -2209,19 +2267,30 @@ fn serve_stream_inner<
         };
         if stall_view.status == stall_watch::Status::Unavailable
             && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
-            && !declined_this_drive.contains(&addr)
+            && !rejects.contains(addr)
         {
-            eprintln!(
-                "[wireless-stall] {}: unavailable or declined; the car will not call it again this drive",
-                receiver_control::PeerIdentity::from_sdk_address(addr).key
+            rejects.reject(
+                addr,
+                coordinator::RejectReason::Unavailable,
+                &receiver_control::PeerIdentity::from_sdk_address(addr).key,
             );
-            if declined_this_drive.len() < 32 {
-                declined_this_drive.push(addr);
-            }
             pair_tagged.retain(|(p, _)| *p != addr);
         }
+        // 0.8.0-rc2: the phone offers CarPlay again on its own: Unavailable lifts
+        // (a PCM decline does not).
+        if stall_view.offered
+            && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
+            && rejects.reason(addr) == Some(coordinator::RejectReason::Unavailable)
+        {
+            rejects.clear(
+                addr,
+                &receiver_control::PeerIdentity::from_sdk_address(addr).key,
+                "the phone offered CarPlay again",
+            );
+        }
         // 0.8.0: no stall clocks while the car is paused.
-        let stall_action = if matches!(car.state(), coordinator::Car::Paused(_)) {
+        // 0.8.0-rc2: nor while the PCM popup waits for the user.
+        let stall_action = if matches!(car.state(), coordinator::Car::Paused(_)) || awaiting_user {
             stall.hold_clocks(now_ms, stall_view.stations);
             stall_watch::Action::None
         } else {
@@ -2246,7 +2315,7 @@ fn serve_stream_inner<
             }
         }
         if let stall_watch::Action::Close { generation, peer, why } = stall_action
-            && gate.allow(car.state(), coordinator::Act::CloseForRedial)
+            && gate.allow_phone(car.state(), rejects.reason(peer), coordinator::Act::CloseForRedial)
             && rfcomm_disconnect_due(rfcomm_disconnect_sent, generation, now_ms)
         {
             eprintln!(
@@ -2299,7 +2368,10 @@ fn serve_stream_inner<
         // Dispatch any suspended or deferred Connect whenever BSS is ready (not
         // solely on a one-shot rising edge) so a transient BSS flap cannot strand it.
         // 0.8.0: Available, or the attempt that is In-Use (wireless).
-        if coordinator::Gate::permits(car.state(), coordinator::Act::WifiConnect) && !wired_active {
+        if coordinator::Gate::permits(car.state(), coordinator::Act::WifiConnect)
+            && coordinator::Gate::permits_phone(phone_reject, coordinator::Act::WifiConnect)
+            && !wired_active
+        {
             if let Some(syn) = pending_connects.synthetic.as_mut() {
                 if lost_link.active_generation() != Some(syn.generation) {
                     pending_connects.clear_synthetic();
@@ -2395,7 +2467,7 @@ fn serve_stream_inner<
                         | receiver_control::ReceiverPhase::Draining
                         | receiver_control::ReceiverPhase::Ended
                         | receiver_control::ReceiverPhase::Restarted
-                        | receiver_control::ReceiverPhase::Blocked
+                        | receiver_control::ReceiverPhase::WiredPreempted
                 ) {
                     pending_connects.clear_synthetic_if(generation);
                 }
@@ -2403,12 +2475,12 @@ fn serve_stream_inner<
                     phase,
                     receiver_control::ReceiverPhase::Ended
                         | receiver_control::ReceiverPhase::Restarted
-                        | receiver_control::ReceiverPhase::Blocked
+                        | receiver_control::ReceiverPhase::WiredPreempted
                 ) && lost_link.active_generation() == Some(generation)
                 {
                     lost_link.clear_active();
                     #[cfg(any(test, target_os = "nto"))]
-                    if phase == receiver_control::ReceiverPhase::Blocked {
+                    if phase == receiver_control::ReceiverPhase::WiredPreempted {
                         connector.reset_if_generation(generation);
                     }
                 }
@@ -2446,7 +2518,7 @@ fn serve_stream_inner<
                         | receiver_control::ReceiverPhase::Draining
                         | receiver_control::ReceiverPhase::Ended
                         | receiver_control::ReceiverPhase::Restarted
-                        | receiver_control::ReceiverPhase::Blocked
+                        | receiver_control::ReceiverPhase::WiredPreempted
                 ) {
                     pending_connects.clear_rfcomm_if(generation);
                 }
@@ -2557,7 +2629,7 @@ fn serve_stream_inner<
                 && !(recovery.has_deferred(gen_id) && wifi_settle::hold(gen_id, now_ms))
             {
                 if recovery.has_deferred(gen_id)
-                    && !gate.allow(car.state(), coordinator::Act::Start)
+                    && (!gate.allow_phone(car.state(), phone_reject, coordinator::Act::Start) || awaiting_user)
                 {
                 } else if let Some(reply) = recovery.resume_deferred(gen_id, available) {
                     eprintln!(
@@ -2582,8 +2654,15 @@ fn serve_stream_inner<
             // 0.8.0: steps of the current attempt (SI busy retry, 25 s connect
             // retry, receiver reset) only while the car is Available or In-Use
             // (wireless); a pause holds the attempt (recovery.hold).
+            // 0.8.0-rc2: not for a rejected phone, and not while the PCM popup
+            // waits for the user (its clocks restart when it closes).
+            if awaiting_user {
+                recovery.hold_clocks(gen_id, now_ms);
+            }
             if !wired_active
                 && coordinator::Gate::permits(car.state(), coordinator::Act::Retry)
+                && coordinator::Gate::permits_phone(phone_reject, coordinator::Act::Retry)
+                && !awaiting_user
                 && !lost_link.owns_receiver()
             {
                 if !waiting_for_hmi
@@ -2755,6 +2834,18 @@ fn serve_stream_inner<
                 uplink_gate.mark_ready("manual HMI tap");
             }
             waiting_for_hmi = false;
+            // 0.8.0-rc2: a PCM tap lifts the reject of the tapped phone (SI
+            // lifts its own refusal on the manual flag).
+            {
+                let tapped = recovery::read_manual_connect_peer(&recovery::manual_peer_path(), seq)
+                    .or_else(|| current_peer.as_ref().map(|p| p.key.clone()));
+                if let Some(key) = tapped
+                    && let Some(addr) = bt_reconnect::sdk_address(&key)
+                {
+                    rejects.clear(addr, &key, "PCM tap");
+                    bt_reconnect.set_rejected(rejects.addresses());
+                }
+            }
             if receiver.is_wired_active()
                 || lost_link.owns_receiver()
                 || receiver.is_media_active()
@@ -2918,8 +3009,15 @@ fn serve_stream_inner<
                     if pair {
                         pair_tagged.retain(|(p, _)| *p != peer);
                         pair_tagged.push((peer, now_ms));
-                        // The user asked for this phone (window or menu): try again.
-                        declined_this_drive.retain(|p| *p != peer);
+                        // 0.8.0-rc2: the pairing window lifts a reject only for a
+                        // newly paired phone. A known phone that reconnects in the
+                        // window keeps its decline (a PCM tap lifts it).
+                        let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
+                        if !recovery::is_known_peer(&policy_path, peer) {
+                            rejects.clear(peer, &key, "newly paired in the pairing window");
+                        } else if rejects.contains(peer) {
+                            eprintln!("[wireless-bt] pairing window: {key} is a known phone and stays rejected (tap it on the PCM)");
+                        }
                         eprintln!(
                             "[wireless-bt] pairing-window probe for {}",
                             receiver_control::PeerIdentity::from_sdk_address(peer).key
@@ -2939,6 +3037,7 @@ fn serve_stream_inner<
                         peer_id.key
                     );
                     receiver.policy_sender().clear_refusal(peer_id.key.clone());
+                    rejects.clear(peer, &peer_id.key, "paired again after deletion");
                 }
                 eprintln!(
                     "[wireless-bt] new-peer BT probe received for {} (occupied={occupied} bss_wait={waiting_for_bss} elapsed_ms={now_ms})",
@@ -2980,10 +3079,11 @@ fn serve_stream_inner<
             }
         }
         if bt_reconnect.is_supported()
-            && let Some(peer) = stall.due_redial(now_ms, waiting_for_hmi || !car.is_available(), occupied)
+            && let Some(peer) =
+                stall.due_redial(now_ms, waiting_for_hmi || awaiting_user || !car.is_available(), occupied)
         {
             let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
-            if !declined_this_drive.contains(&peer)
+            if gate.allow_phone(car.state(), rejects.reason(peer), coordinator::Act::Dial)
                 && recovery::is_wireless_enabled_and_not_denied(&policy_path, peer)
             {
                 eprintln!("[wireless-bt] car dialling {key} after closing its stalled RFCOMM");
@@ -3098,7 +3198,8 @@ fn serve_stream_inner<
                     || lost_link.peer().is_some()
                     || recovering.is_some(),
                 bt_linked: link.generation().is_some(),
-                declined: recovery.is_denied() || peer_addr.is_some_and(|a| declined_this_drive.contains(&a)),
+                rejected: peer_addr.and_then(|a| rejects.reason(a)),
+                awaiting_user,
                 offered: machine.as_ref().is_some_and(|m| m.carplay_offered()),
                 starting: !pending_starts.is_empty()
                     || lost_link.is_busy() && lost_link.owns_receiver()
@@ -3847,10 +3948,10 @@ mod tests {
         assert!(recovery.offer(11, vec![0x43, 0x01]));
         recovery.started(11, true, 1_000);
         assert!(recovery.observe(11, receiver_control::ReceiverPhase::Streaming, 1_500));
-        // USB plugged in -> SI preempts wireless -> ReceiverPhase::Blocked.
-        assert!(recovery.observe(11, receiver_control::ReceiverPhase::Blocked, 5_000));
+        // USB plugged in -> SI preempts wireless -> ReceiverPhase::WiredPreempted.
+        assert!(recovery.observe(11, receiver_control::ReceiverPhase::WiredPreempted, 5_000));
         assert_eq!(recovery.probe_due(20_000, true), None);
-        // USB unplugged -> wired_release immediately re-admits live RFCOMM from Blocked!
+        // USB unplugged -> wired_release immediately re-admits live RFCOMM from Held!
         assert_eq!(
             apply_wired_release(1, Some(11), true, &mut recovery, &mut lost_link, &path, 30_000),
             RecoveryAction::RfcommStart(11, vec![0x43, 0x01])
@@ -4731,7 +4832,7 @@ mod tests {
         assert!(lost_link.owns_receiver());
         assert_eq!(lost_link.active_generation(), Some(syn_gen));
 
-        // Competing RFCOMM phone B sends 0x4300 while A owns receiver -> deferred (Blocked), not Starting.
+        // Competing RFCOMM phone B sends 0x4300 while A owns receiver -> deferred (Held), not Starting.
         recovery.reset(Some(3));
         recovery.defer_offer(3, vec![0x43, 0x01]);
         assert!(!recovery.is_session_active());
@@ -5175,14 +5276,14 @@ mod tests {
     fn wired_release_during_bss_stop_marks_deferred_without_stranding_starting() {
         let mut recovery = recovery::Recovery::default();
         recovery.reset(Some(9));
-        // RFCOMM offer starts, then USB CarPlay preempts it -> Stage::Blocked.
+        // RFCOMM offer starts, then USB CarPlay preempts it -> Stage::Held.
         assert!(recovery.offer(9, vec![0x43, 0x01]));
         recovery.started(9, true, 100);
-        assert!(recovery.observe(9, receiver_control::ReceiverPhase::Blocked, 200));
+        assert!(recovery.observe(9, receiver_control::ReceiverPhase::WiredPreempted, 200));
         assert!(!recovery.is_session_active());
 
         // Wired release occurs while uap0 BSS is stopped: mark_deferred keeps stage
-        // in Blocked (never Starting) and marks deferred=true so BSS restart resumes it.
+        // in Held (never Starting) and marks deferred=true so BSS restart resumes it.
         assert!(recovery.mark_deferred(9, true));
         assert!(!recovery.is_session_active());
         // Manual tap would still work too, and auto-resume returns the saved reply exactly once.

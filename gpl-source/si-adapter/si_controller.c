@@ -560,7 +560,8 @@ void si_control_execute(unsigned slot, void *ctx) {
         if (!p->present || p->removing || control.wired_pending || control.wired_draining) result=SI_UNAVAILABLE;
         else if (!control.policy.wireless_enabled) result=SI_DENIED;
         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
-        else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;
+        else if (!manual && si_policy_refusal_kind(&control.policy, p->key))
+            result=si_policy_refusal_kind(&control.policy, p->key)==2 ? SI_REJECTED_SAVED : SI_REJECTED;
         else if (!manual && control.policy.hfp_call_active) result=SI_BUSY;
         else if (!(control.active==id && p->session) && p->published_ms &&
                  activate_now>=p->published_ms && activate_now-p->published_ms<hmi_settle_ms) {

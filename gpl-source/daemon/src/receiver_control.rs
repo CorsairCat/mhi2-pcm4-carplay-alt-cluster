@@ -40,7 +40,8 @@ pub enum ReceiverPhase {
     Ended,
     /// SI replaced its child within the same authenticated admission.
     Restarted,
-    Blocked,
+    /// USB CarPlay took the receiver (SI phase 6); 0.8.0-rc2 name, was Blocked.
+    WiredPreempted,
 }
 
 struct BridgeReply {
@@ -1269,7 +1270,7 @@ impl ReceiverWorker {
                                 phase,
                                 ReceiverPhase::Ended
                                     | ReceiverPhase::Restarted
-                                    | ReceiverPhase::Blocked
+                                    | ReceiverPhase::WiredPreempted
                             ) {
                                 lease.active = None;
                                 lease.draining = false;
@@ -1671,7 +1672,7 @@ mod tests {
         worker.begin_stream_session().unwrap();
         ev_tx.send((1,ReceiverEvent::StartResult(1,Ok("late-old-pi".into())))).unwrap();
         ev_tx.send((2,ReceiverEvent::StartResult(1,Ok("fresh-pi".into())))).unwrap();
-        ev_tx.send((1,ReceiverEvent::Phase(1,ReceiverPhase::Blocked))).unwrap();
+        ev_tx.send((1,ReceiverEvent::Phase(1,ReceiverPhase::WiredPreempted))).unwrap();
         ev_tx.send((2,ReceiverEvent::Phase(1,ReceiverPhase::Streaming))).unwrap();
         /* Strict FIFO ordering: try_phase() must NOT overtake an unconsumed StartResult! */
         assert_eq!(worker.try_phase(), None);

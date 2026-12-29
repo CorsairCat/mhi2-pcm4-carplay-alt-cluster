@@ -393,7 +393,7 @@ static void hmi_refusal_blocks_auto_activate(void) {
     FILE *f=fopen(path,"w"); assert(f);
     fputs("perm=0\naddress=bt:01:02:03:04:05:06\n",f); fclose(f);
     struct si_request activate=request(SI_ACTIVATE);
-    assert(execute(&m,&activate).result==SI_DENIED && m.starts==0);
+    assert(execute(&m,&activate).result==SI_REJECTED && m.starts==0);
     assert(access(path,F_OK)!=0); /* consumed */
     /* Unknown address while nothing is connecting: ignored, nothing refused. */
     init(&m); setenv("CARPLAY_SI_HMI_REFUSAL_PATH",path,1);
@@ -567,7 +567,7 @@ int main(void) {
      * 3. Last-Used cold-start preference: phone B (last_used) wins over A within 6s grace window;
      *    after grace expires, A connects automatically.
      * 4. USB Priority Rule: USB enabled -> preempts Wireless; USB disabled (charging cable) -> keeps Wireless!
-     * 5. Refusal & Auto-Connect OFF: temp/perm refusal blocks auto-connect (SI_DENIED), manual clears it;
+     * 5. Refusal & Auto-Connect OFF: temp/perm refusal blocks auto-connect (SI_REJECTED / SI_REJECTED_SAVED; auto off is SI_DENIED), manual clears it;
      *    permanent refusal & last_used persist atomically across SI restart! */
     {
         struct mock pm;
@@ -667,7 +667,7 @@ int main(void) {
         assert(execute(&pm, &refA).result == SI_OK);
         actA = request(SI_ACTIVATE); actA.si_epoch = 0x2233445566778899ULL; actA.daemon_epoch = 8;
         strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
-        assert(execute(&pm, &actA).result == SI_DENIED);
+        assert(execute(&pm, &actA).result == SI_REJECTED_SAVED);
         /* Manual connect overrides refusal cleanly */
         actA = request(SI_ACTIVATE); actA.si_epoch = 0x2233445566778899ULL; actA.daemon_epoch = 8; actA.flags = SI_FLAG_MANUAL;
         strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
@@ -834,7 +834,7 @@ int main(void) {
             actF = request(SI_ACTIVATE);
             actF.si_epoch = 0x33445566778899AAULL; actF.daemon_epoch = 9; actF.link_generation = 2;
             strcpy(actF.phone_key, "bt:ff:ee:dd:cc:bb:09"); strcpy(actF.name, "ForgetPhone");
-            assert(execute(&pm, &actF).result == SI_DENIED);
+            assert(execute(&pm, &actF).result == SI_REJECTED);
             /* Persisted policy has neither known=, last_used=, nor denied= for ForgetPhone */
             struct si_policy polF;
             si_policy_init(&polF);

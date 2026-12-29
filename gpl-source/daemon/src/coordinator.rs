@@ -25,6 +25,17 @@
 //! successful bss_start/bss_stop and the Wi-Fi monitor thread clears its ready
 //! flag on a new write (wifi_ie.rs). The driver is asked about the hotspot only
 //! while paused, to confirm it is back (the boot path).
+//!
+//! 0.8.0-rc2, phone side:
+//!   any --phone unavailable, popup declined, SI refused--> Rejected(reason)
+//!   Rejected --PCM tap on that phone, delete and re-pair, PCM restart--> (normal)
+//!   Starting/Offered --stock popup or disclaimer open--> Awaiting user
+//!   Awaiting user --Accept--> Starting/Waiting for video
+//!   Awaiting user --Decline--> Rejected (popup)
+//!   Awaiting user --no answer in 300 s (the HMI lets go)--> normal flow
+//! The gate refuses dial, SI START, start retry, Wi-Fi connect and close for
+//! redial for a rejected phone. In Awaiting user nothing times out, redials or
+//! resets (the loop holds the stall and connect clocks).
 
 /// Why wireless is paused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,11 +266,12 @@ impl Act {
 /// Bluetooth close of a streaming session, cancels) is not gated.
 pub(crate) struct Gate {
     denied_logged: Option<(Car, Act)>,
+    phone_denied_logged: Option<Act>,
 }
 
 impl Default for Gate {
     fn default() -> Self {
-        Self { denied_logged: None }
+        Self { denied_logged: None, phone_denied_logged: None }
     }
 }
 
@@ -276,6 +288,31 @@ impl Gate {
         }
     }
 
+    /// 0.8.0-rc2: the phone rule. A rejected phone gets nothing: no dial,
+    /// START, retry, Wi-Fi connect or close for redial.
+    pub(crate) fn permits_phone(rejected: Option<RejectReason>, _act: Act) -> bool {
+        rejected.is_none()
+    }
+
+    /// The car rule and the phone rule together; logs the first denial.
+    pub(crate) fn allow_phone(&mut self, car: Car, rejected: Option<RejectReason>, act: Act) -> bool {
+        if !self.allow(car, act) {
+            return false;
+        }
+        if Self::permits_phone(rejected, act) {
+            return true;
+        }
+        if self.phone_denied_logged != Some(act) {
+            self.phone_denied_logged = Some(act);
+            eprintln!(
+                "[gate] {} held: phone rejected ({})",
+                act.name(),
+                rejected.map(RejectReason::name).unwrap_or("")
+            );
+        }
+        false
+    }
+
     /// Ask, and log the first denial of each kind in each car state.
     pub(crate) fn allow(&mut self, car: Car, act: Act) -> bool {
         if Self::permits(car, act) {
@@ -290,7 +327,7 @@ impl Gate {
 }
 
 /// One phone's place in its lifecycle, for the log and for the Held,
-/// Absent and Blocked rules.
+/// Absent, Awaiting user and Rejected rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phone {
     Absent,
@@ -305,8 +342,104 @@ pub(crate) enum Phone {
     Watching,
     /// The car left Available: identity kept, no timers.
     Held,
-    /// The phone said unavailable or declined.
-    Blocked,
+    /// 0.8.0-rc2: the stock popup or disclaimer for this phone is open.
+    AwaitingUser,
+    /// 0.8.0-rc2: rejected; the gate refuses every action for this phone.
+    Rejected(RejectReason),
+}
+
+/// Why a phone is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RejectReason {
+    /// The phone said CarPlay is unavailable or declined it (stall watch).
+    Unavailable,
+    /// Declined on the PCM popup, or disconnected by hand, this drive (SI 9).
+    PopupThisDrive,
+    /// Declined on the PCM popup with "remember" (SI 10).
+    PopupSaved,
+    /// Wireless CarPlay or automatic connection is off (SI 7).
+    PolicyOff,
+}
+
+impl RejectReason {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            RejectReason::Unavailable => "phone unavailable",
+            RejectReason::PopupThisDrive => "declined on the PCM this drive",
+            RejectReason::PopupSaved => "declined on the PCM, saved",
+            RejectReason::PolicyOff => "wireless or automatic connection off",
+        }
+    }
+}
+
+/// 0.8.0-rc2: the rejected phones, by Bluetooth address. Lives for the
+/// daemon's life (one PCM run, like SI's own this-drive refusals).
+#[derive(Default)]
+pub(crate) struct Rejects {
+    list: Vec<([u8; 6], RejectReason)>,
+}
+
+impl Rejects {
+    const MAX: usize = 32;
+
+    /// Reject `addr`; true when it was not rejected for this reason before.
+    pub(crate) fn reject(&mut self, addr: [u8; 6], reason: RejectReason, key: &str) -> bool {
+        if let Some(entry) = self.list.iter_mut().find(|(a, _)| *a == addr) {
+            if entry.1 == reason {
+                return false;
+            }
+            entry.1 = reason;
+        } else {
+            if self.list.len() >= Self::MAX {
+                self.list.remove(0);
+            }
+            self.list.push((addr, reason));
+        }
+        eprintln!(
+            "[phone] {key} rejected ({}): no dial, START or redial until a PCM tap on it, delete and re-pair, or the next drive",
+            reason.name()
+        );
+        true
+    }
+
+    pub(crate) fn reason(&self, addr: [u8; 6]) -> Option<RejectReason> {
+        self.list.iter().find(|(a, _)| *a == addr).map(|(_, r)| *r)
+    }
+
+    pub(crate) fn contains(&self, addr: [u8; 6]) -> bool {
+        self.reason(addr).is_some()
+    }
+
+    /// Lift the reject; `why` names the exit rule.
+    pub(crate) fn clear(&mut self, addr: [u8; 6], key: &str, why: &str) -> bool {
+        let before = self.list.len();
+        self.list.retain(|(a, _)| *a != addr);
+        if self.list.len() == before {
+            return false;
+        }
+        eprintln!("[phone] {key} no longer rejected ({why})");
+        true
+    }
+
+    /// Lift every PolicyOff reject once the policy allows automatic
+    /// connection again (the settings page changed it).
+    pub(crate) fn clear_policy_off(&mut self) -> bool {
+        let before = self.list.len();
+        self.list.retain(|(_, r)| *r != RejectReason::PolicyOff);
+        if self.list.len() == before {
+            return false;
+        }
+        eprintln!("[phone] wireless and automatic connection on again; policy rejects lifted");
+        true
+    }
+
+    pub(crate) fn addresses(&self) -> Vec<[u8; 6]> {
+        self.list.iter().map(|(a, _)| *a).collect()
+    }
+
+    pub(crate) fn has_policy_off(&self) -> bool {
+        self.list.iter().any(|(_, r)| *r == RejectReason::PolicyOff)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,8 +472,120 @@ impl Phone {
             Phone::Recovering(Recover::Search) => "Recovering (Wi-Fi search)",
             Phone::Watching => "Watching",
             Phone::Held => "Held",
-            Phone::Blocked => "Blocked",
+            Phone::AwaitingUser => "Awaiting user",
+            Phone::Rejected(RejectReason::Unavailable) => "Rejected (phone unavailable)",
+            Phone::Rejected(RejectReason::PopupThisDrive) => "Rejected (declined this drive)",
+            Phone::Rejected(RejectReason::PopupSaved) => "Rejected (declined, saved)",
+            Phone::Rejected(RejectReason::PolicyOff) => "Rejected (policy off)",
         }
+    }
+}
+
+/// 0.8.0-rc2: the HMI's "popup open" marker (Pcm4acWirelessFix writes it
+/// when the stock popup or disclaimer is left on screen for a wireless phone
+/// and deletes it when the popup is answered or after 300 s).
+pub(crate) const POPUP_MARKER: &str = "/tmp/pcm4-wireless-popup";
+/// The HMI lets go of an unanswered popup after this; an older marker is stale.
+pub(crate) const POPUP_HOLD_MS: u64 = 300_000;
+
+pub(crate) struct PopupMarker {
+    path: std::path::PathBuf,
+    next_check: u64,
+    /// Some(address digits, "" when the HMI gave none) while the marker is open.
+    open: Option<String>,
+    opened_at: u64,
+    mtime: Option<std::time::SystemTime>,
+    /// The marker (by modification time) that outlived the hold; ignored
+    /// until it is deleted or written again.
+    stale: Option<Option<std::time::SystemTime>>,
+}
+
+impl PopupMarker {
+    pub(crate) fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into(), next_check: 0, open: None, opened_at: 0, mtime: None, stale: None }
+    }
+
+    /// "bt:aa:bb..", "AA-BB.." -> "AABBCCDDEEFF"; None unless 12 hex digits.
+    pub(crate) fn digits(value: &str) -> Option<String> {
+        let v = value.trim();
+        let v = v.strip_prefix("bt:").or_else(|| v.strip_prefix("BT:")).unwrap_or(v);
+        let mut out = String::with_capacity(12);
+        for c in v.chars() {
+            if c.is_ascii_hexdigit() {
+                out.push(c.to_ascii_uppercase());
+            } else if c != ':' && c != '-' {
+                return None;
+            }
+        }
+        (out.len() == 12).then_some(out)
+    }
+
+    /// Re-read the marker at most every 250 ms. Logs open and close.
+    pub(crate) fn poll(&mut self, now: u64) {
+        if now < self.next_check {
+            return;
+        }
+        self.next_check = now.saturating_add(250);
+        let text = std::fs::read_to_string(&self.path).ok();
+        self.mtime = text
+            .as_ref()
+            .and_then(|_| std::fs::metadata(&self.path).and_then(|m| m.modified()).ok());
+        if text.is_none() {
+            self.stale = None;
+        }
+        let fresh = text.is_some()
+            && self.stale != Some(self.mtime)
+            && self
+                .mtime
+                .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+                .is_none_or(|age| age.as_millis() < POPUP_HOLD_MS as u128);
+        let next = text.filter(|_| fresh).map(|t| {
+            t.lines()
+                .find_map(|l| l.trim().strip_prefix("address="))
+                .and_then(Self::digits)
+                .unwrap_or_default()
+        });
+        self.apply(next, now);
+    }
+
+    fn apply(&mut self, next: Option<String>, now: u64) {
+        if next == self.open {
+            if self.open.is_some() && now.saturating_sub(self.opened_at) > POPUP_HOLD_MS {
+                // The HMI let go but its delete did not happen: stop waiting.
+                eprintln!("[phone] popup marker older than {} s; ignored", POPUP_HOLD_MS / 1000);
+                self.open = None;
+                self.stale = Some(self.mtime);
+            }
+            return;
+        }
+        match &next {
+            Some(a) => eprintln!("[phone] PCM popup or disclaimer open for {}", if a.is_empty() { "the connecting phone" } else { a }),
+            None => eprintln!("[phone] PCM popup or disclaimer closed"),
+        }
+        self.open = next;
+        self.opened_at = now;
+    }
+
+    /// True while the popup is open for this phone (or for the connecting
+    /// phone, when the HMI gave no address). Either byte order matches.
+    pub(crate) fn open_for(&self, addr: Option<[u8; 6]>) -> bool {
+        let Some(open) = self.open.as_deref() else {
+            return false;
+        };
+        if open.is_empty() {
+            return addr.is_some();
+        }
+        let Some(a) = addr else {
+            return false;
+        };
+        let fwd: String = a.iter().map(|b| format!("{b:02X}")).collect();
+        let rev: String = a.iter().rev().map(|b| format!("{b:02X}")).collect();
+        open == fwd || open == rev
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 }
 
@@ -350,7 +595,10 @@ pub(crate) struct PhoneView {
     /// A phone identity is known (RFCOMM peer, synthetic peer or a remembered one).
     pub known: bool,
     pub bt_linked: bool,
-    pub declined: bool,
+    /// 0.8.0-rc2: why this phone is rejected, if it is.
+    pub rejected: Option<RejectReason>,
+    /// 0.8.0-rc2: the HMI's popup marker names this phone.
+    pub awaiting_user: bool,
     pub offered: bool,
     pub starting: bool,
     pub waiting_for_video: bool,
@@ -369,8 +617,11 @@ impl PhoneView {
         if car == Car::InUse(Mode::Wired) {
             return Phone::Absent;
         }
-        if self.declined {
-            return Phone::Blocked;
+        if let Some(reason) = self.rejected {
+            return Phone::Rejected(reason);
+        }
+        if self.awaiting_user {
+            return Phone::AwaitingUser;
         }
         if self.steady {
             return Phone::Steady;
@@ -539,17 +790,82 @@ mod tests {
     }
 
     #[test]
-    fn phone_held_absent_blocked() {
+    fn phone_held_absent_rejected() {
         let v = PhoneView { known: true, bt_linked: true, ..Default::default() };
         assert_eq!(v.classify(Car::Available), Phone::BtLinked);
         assert_eq!(v.classify(Car::Paused(PauseReason::Hotspot)), Phone::Held);
         assert_eq!(v.classify(Car::InUse(Mode::Wired)), Phone::Absent);
-        let d = PhoneView { declined: true, ..v };
-        assert_eq!(d.classify(Car::Available), Phone::Blocked);
+        let d = PhoneView { rejected: Some(RejectReason::PopupThisDrive), ..v };
+        assert_eq!(d.classify(Car::Available), Phone::Rejected(RejectReason::PopupThisDrive));
+        // Rejected wins over a popup marker; the marker wins over Starting.
+        let a = PhoneView { awaiting_user: true, starting: true, ..v };
+        assert_eq!(a.classify(Car::Available), Phone::AwaitingUser);
+        assert_eq!(PhoneView { awaiting_user: true, ..d }.classify(Car::Available), Phone::Rejected(RejectReason::PopupThisDrive));
         // A session left alone through a pause still shows what it does.
         let s = PhoneView { streaming: true, ..v };
         assert_eq!(s.classify(Car::Paused(PauseReason::Hotspot)), Phone::Streaming);
         assert_eq!(PhoneView::default().classify(Car::Available), Phone::Absent);
+    }
+
+    #[test]
+    fn popup_marker_matches_and_expires() {
+        let dir = std::env::temp_dir().join(format!("popup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("m");
+        let _ = std::fs::remove_file(&path);
+        let mut m = PopupMarker::new(&path);
+        m.poll(0);
+        assert!(!m.is_open());
+        std::fs::write(&path, "address=bt:aa:bb:cc:dd:ee:ff\n").unwrap();
+        m.poll(100); // inside 250 ms: not read yet
+        assert!(!m.is_open());
+        m.poll(300);
+        assert!(m.open_for(Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff])));
+        assert!(m.open_for(Some([0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa])));
+        assert!(!m.open_for(Some([1, 2, 3, 4, 5, 6])));
+        assert!(!m.open_for(None));
+        // Still there after the hold: ignored, and stays ignored.
+        m.poll(300 + POPUP_HOLD_MS + 1);
+        assert!(!m.is_open());
+        m.poll(300 + POPUP_HOLD_MS + 400);
+        assert!(!m.is_open());
+        std::fs::remove_file(&path).unwrap();
+        let mut m = PopupMarker::new(&path);
+        std::fs::write(&path, "address=\n").unwrap();
+        m.poll(0);
+        assert!(m.open_for(Some([1, 2, 3, 4, 5, 6])));
+        std::fs::remove_file(&path).unwrap();
+        m.poll(500);
+        assert!(!m.is_open());
+        assert_eq!(PopupMarker::digits("AA-BB-CC-DD-EE-0F").as_deref(), Some("AABBCCDDEE0F"));
+        assert_eq!(PopupMarker::digits("xyz"), None);
+    }
+
+    #[test]
+    fn rejects_gate_and_exits() {
+        let mut r = Rejects::default();
+        let a = [1, 2, 3, 4, 5, 6];
+        let b = [6, 5, 4, 3, 2, 1];
+        assert!(r.reject(a, RejectReason::PopupThisDrive, "a"));
+        assert!(!r.reject(a, RejectReason::PopupThisDrive, "a"));
+        assert!(r.reject(a, RejectReason::PopupSaved, "a"));
+        assert_eq!(r.reason(a), Some(RejectReason::PopupSaved));
+        assert!(!r.contains(b));
+        let mut gate = Gate::default();
+        for act in [Act::Dial, Act::Start, Act::Retry, Act::WifiConnect, Act::CloseForRedial] {
+            assert!(!gate.allow_phone(Car::Available, r.reason(a), act));
+            assert!(gate.allow_phone(Car::Available, r.reason(b), act));
+        }
+        assert!(r.reject(b, RejectReason::PolicyOff, "b"));
+        assert!(r.has_policy_off());
+        assert!(r.clear_policy_off());
+        assert!(!r.contains(b) && r.contains(a));
+        assert!(r.clear(a, "a", "PCM tap"));
+        assert!(!r.clear(a, "a", "PCM tap"));
+        for i in 0..40u8 {
+            r.reject([i, 0, 0, 0, 0, 0], RejectReason::Unavailable, "x");
+        }
+        assert_eq!(r.list.len(), Rejects::MAX);
     }
 
     // Scenarios (car inputs over time; the loop-level versions are in lib.rs).

@@ -255,7 +255,7 @@ pub fn ap_station_count() -> Option<usize> {
 }
 
 /// 0.8.0: the hotspot marker. The patched uaputl (gpl-source/patchers/
-/// uaputl_hotspot_patcher.py, linked in RAM by pcm4ac-wifi-ap.sh) writes
+/// uaputl_hotspot_patcher.py; the installer replaces the stock binary) writes
 /// "started" or "stopped" here after every successful bss_start / bss_stop:
 /// connectionmanager's Clamp S switch (ignition), its set-up and start-ap.sh.
 /// The monitor thread reads it every 0.5 s (a RAM file; the driver is not

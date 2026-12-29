@@ -70,6 +70,10 @@ pub(crate) struct BtReconnect {
     /// First time the cold-boot gates were open, for the connect-ready audit.
     gates_open_since: Option<u64>,
     ready_audit_logged: bool,
+    /// 0.8.0-rc2: phones in Rejected (coordinator::Rejects), set by the loop
+    /// each pass. Automatic dials and probes skip them; a manual tap clears
+    /// the reject before it dials.
+    rejected: Vec<[u8; 6]>,
 }
 
 fn cancel_frame() -> BridgeFrame {
@@ -304,6 +308,15 @@ impl BtReconnect {
         }
     }
 
+    /// 0.8.0-rc2: the loop's reject list, each pass.
+    pub fn set_rejected(&mut self, rejected: Vec<[u8; 6]>) {
+        self.rejected = rejected;
+    }
+
+    fn is_rejected(&self, address: [u8; 6]) -> bool {
+        self.rejected.contains(&address)
+    }
+
     pub fn trigger(
         &mut self,
         now: u64,
@@ -314,7 +327,7 @@ impl BtReconnect {
             return None;
         }
         self.expire_if_finished(now);
-        let preferred = preferred.filter(|address| {
+        let preferred = preferred.filter(|address| !self.is_rejected(*address)).filter(|address| {
             crate::recovery::read_eligible_peers(policy)
                 .iter()
                 .filter_map(|p| sdk_address(&p.key))
@@ -360,7 +373,10 @@ impl BtReconnect {
         address: [u8; 6],
         policy: &Path,
     ) -> Option<BridgeFrame> {
-        if !self.supported || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+        if !self.supported
+            || self.is_rejected(address)
+            || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address)
+        {
             return None;
         }
         self.expire_if_finished(now);
@@ -492,7 +508,11 @@ impl BtReconnect {
             }
         } else {
             let peers = crate::recovery::read_eligible_peers(policy);
-            let addresses = peers.iter().filter_map(|peer| sdk_address(&peer.key));
+            let rejected = self.rejected.clone();
+            let addresses = peers
+                .iter()
+                .filter_map(|peer| sdk_address(&peer.key))
+                .filter(move |addr| !rejected.contains(addr));
             preferred
                 .filter(|addr| addresses.clone().any(|peer| &peer == addr))
                 .or_else(|| addresses.into_iter().next())
@@ -575,7 +595,9 @@ impl BtReconnect {
                 if now < due {
                     return None;
                 }
-                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+                if self.is_rejected(address)
+                    || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address)
+                {
                     return match deferred_known {
                         Some(def) => self.dispatch_known(now, 0, def.preferred, def.manual, policy),
                         None => {
@@ -609,7 +631,9 @@ impl BtReconnect {
                 if !due && now < policy_due {
                     return None;
                 }
-                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+                if self.is_rejected(address)
+                    || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address)
+                {
                     self.phase = match deferred_known {
                         Some(def) => Phase::QueuedKnown {
                             due: now,
@@ -672,10 +696,11 @@ impl BtReconnect {
                 let still_eligible = if manual {
                     crate::recovery::is_wireless_enabled(policy)
                 } else {
-                    crate::recovery::read_eligible_peers(policy)
-                        .iter()
-                        .filter_map(|p| sdk_address(&p.key))
-                        .any(|addr| addr == peer)
+                    !self.is_rejected(peer)
+                        && crate::recovery::read_eligible_peers(policy)
+                            .iter()
+                            .filter_map(|p| sdk_address(&p.key))
+                            .any(|addr| addr == peer)
                 };
                 if !still_eligible {
                     self.phase = Phase::Idle;

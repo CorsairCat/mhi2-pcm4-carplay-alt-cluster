@@ -95,7 +95,7 @@ static int upsert(void *ctx, uint32_t *id, const char *key, const char *name) {
     void *dp=data(ctx);
     void *record=*id?find(dp,*id):NULL;
     if (record) {
-        if (get(record,layout()->transport)!=2) return SI_DENIED;
+        if (get(record,layout()->transport)!=2) return SI_NOT_TAKEN;
         string_set((char *)record+layout()->name,name); publish(ctx); return SI_OK;
     }
     union { uint64_t alignment; unsigned char bytes[RECORD_SIZE]; } temporary;
@@ -158,7 +158,7 @@ static int activate(void *ctx, uint32_t id, uint32_t app) {
     if ((int32_t)get(dp,layout()->active_app)!=-1 && get(dp,layout()->active_device)!=id) return SI_BUSY;
     if (!receiver_available()) return SI_BUSY;
     ((void (*)(void *,uint32_t,uint32_t))(uintptr_t)h->connect_fn)(ptr(c->controller),id,app);
-    return get(dp,layout()->active_device)==id && get(dp,layout()->active_app)==app ? SI_OK:SI_DENIED;
+    return get(dp,layout()->active_device)==id && get(dp,layout()->active_app)==app ? SI_OK:SI_NOT_TAKEN;
 }
 static int cancel(void *ctx, uint32_t id) {
     const struct si_cave_header *h=hdr();

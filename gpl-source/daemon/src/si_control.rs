@@ -46,6 +46,57 @@ fn word(bytes: &[u8], offset: usize) -> u32 {
 fn put(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
+/// 0.8.0-rc2: why SI refused a START. Carried as the payload of a
+/// PermissionDenied error so the bridge loop can put the phone in
+/// Rejected with the reason (refusal_of).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiRefusal {
+    /// Result 7: wireless CarPlay or automatic connection is off.
+    PolicyOff,
+    /// Result 9: declined on the PCM popup (or disconnected by hand) this drive.
+    RejectedThisDrive,
+    /// Result 10: declined on the PCM popup with "remember".
+    RejectedSaved,
+}
+
+impl std::fmt::Display for SiRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SiRefusal::PolicyOff => "SI policy denied (wireless or automatic connection off)",
+            SiRefusal::RejectedThisDrive => "SI: phone rejected on the PCM this drive",
+            SiRefusal::RejectedSaved => "SI: phone rejected on the PCM (saved)",
+        })
+    }
+}
+
+impl std::error::Error for SiRefusal {}
+
+impl From<SiRefusal> for io::Error {
+    fn from(refusal: SiRefusal) -> Self {
+        io::Error::new(io::ErrorKind::PermissionDenied, refusal)
+    }
+}
+
+/// The error for a non-zero SI result.
+fn result_error(operation: u8, result: u32) -> io::Error {
+    match result {
+        3 | 6 => io::Error::new(io::ErrorKind::WouldBlock, "SI busy"),
+        2 => invalid("stale SI session/link/daemon epoch"),
+        // 0.8.0-rc2: the stock SI did not make the phone active after the
+        // connect call. A failed attempt, retried like SI busy.
+        8 => io::Error::new(io::ErrorKind::WouldBlock, "SI did not take the connect"),
+        7 => SiRefusal::PolicyOff.into(),
+        9 => SiRefusal::RejectedThisDrive.into(),
+        10 => SiRefusal::RejectedSaved.into(),
+        _ => io::Error::other(format!("SI operation {operation} rejected: {result}")),
+    }
+}
+
+/// The refusal inside a START error, if SI refused it.
+pub fn refusal_of(error: &io::Error) -> Option<SiRefusal> {
+    error.get_ref()?.downcast_ref::<SiRefusal>().copied()
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -307,20 +358,7 @@ impl Client {
                     return Ok(reply);
                 }
                 6 if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                3 | 6 => return Err(io::Error::new(io::ErrorKind::WouldBlock, "SI busy")),
-                2 => return Err(invalid("stale SI session/link/daemon epoch")),
-                7 => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "SI policy denied",
-                    ));
-                }
-                _ => {
-                    return Err(io::Error::other(format!(
-                        "SI operation {operation} rejected: {}",
-                        reply.result
-                    )));
-                }
+                result => return Err(result_error(operation, result)),
             }
         }
     }
@@ -1209,7 +1247,7 @@ impl SiReceiverControl {
                 }
                 // Fresh SI may already own wired media. Never cancel it with
                 // an old process's context, or infer readiness from RPC loss.
-                return Ok(ReceiverPhase::Blocked);
+                return Ok(ReceiverPhase::WiredPreempted);
             }
             Err(error) => {
                 // An old phone record can disappear before its daemon observes
@@ -1272,7 +1310,7 @@ impl SiReceiverControl {
             return Ok(ReceiverPhase::Draining);
         } // Old child still alive.
         if state.app != 0 || state.active_device != binding.device {
-            return Ok(ReceiverPhase::Blocked);
+            return Ok(ReceiverPhase::WiredPreempted);
         }
         if binding.draining {
             let replacement = state.child != 0 && state.child != binding.child;
@@ -1532,6 +1570,28 @@ impl ReceiverControl for ConfiguredReceiverControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn result_codes_split_not_taken_from_rejected() {
+        let e = result_error(ACTIVATE, 8);
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(refusal_of(&e), None);
+        assert_eq!(result_error(ACTIVATE, 3).kind(), io::ErrorKind::WouldBlock);
+        for (code, refusal) in [
+            (7, SiRefusal::PolicyOff),
+            (9, SiRefusal::RejectedThisDrive),
+            (10, SiRefusal::RejectedSaved),
+        ] {
+            let e = result_error(ACTIVATE, code);
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(refusal_of(&e), Some(refusal));
+            // Still there after crossing a channel, as the receiver worker sends it.
+            let (tx, rx) = std::sync::mpsc::channel::<io::Result<String>>();
+            tx.send(Err(e)).unwrap();
+            assert_eq!(refusal_of(&rx.recv().unwrap().unwrap_err()), Some(refusal));
+        }
+        assert_eq!(result_error(ACTIVATE, 11).kind(), io::ErrorKind::Other);
+    }
+
     #[test]
     fn cleanup_reissue_backs_off_only_after_receiver_exit() {
         // A live or respawned receiver keeps the 4 s cadence.
@@ -1927,7 +1987,7 @@ mod tests {
             awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
-        assert_eq!(c.poll().unwrap(), ReceiverPhase::Blocked);
+        assert_eq!(c.poll().unwrap(), ReceiverPhase::WiredPreempted);
         assert!(c.binding.is_some());
         assert_eq!(c.poll().unwrap(), ReceiverPhase::Ended);
         assert!(c.binding.is_none());
