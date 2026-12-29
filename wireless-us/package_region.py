@@ -466,15 +466,16 @@ def package(region, output):
         PREFIX + "wireless/btstack": arm_elf(pinned(conf, "region_btstack"), "btstack", ()),
     }
     # 0.8.0: uaputl with the hotspot marker (gpl-source/patchers/uaputl_hotspot_patcher.py),
-    # one per known stock build; pcm4ac-wifi-ap.sh links the one matching the unit's
-    # stock file over its path for one boot (RAM only).
+    # one per known stock build; manage.sh writes the one matching the unit's stock
+    # file over it with the wireless dispatchers (stock kept in wired/, put back by
+    # Restore stock).
     for build in UAPUTL_BUILDS:
         binaries[PREFIX + f"uaputl/{build}/uaputl"] = arm_elf(pinned(shared, f"uaputl_{build}"), "uaputl", (
             b"/ramdisk/var/run/pcm4-wireless/hotspot\0w\0", b"BSS started!", b"BSS stopped!"))
-    wifi_ap = (HERE / "pcm4ac-wifi-ap.sh").read_bytes()
+    manage = (HERE / "manage.sh").read_bytes()
     for build in UAPUTL_BUILDS:
-        if f":{shared[f'uaputl_{build}_sha256']}".encode() not in wifi_ap:
-            raise ValueError(f"pcm4ac-wifi-ap.sh does not know the patched uaputl {build}.")
+        if f":{shared[f'uaputl_{build}_sha256']}".encode() not in manage:
+            raise ValueError(f"manage.sh does not know the patched uaputl {build}.")
     if conf["iap2_align"] == "on":
         # r5 wired turn-by-turn: one build for every region, profiles by exact sha256.
         binaries[PREFIX + "libpcm4-iap2-rgd.so"] = arm_elf(pinned(shared, "iap2_rgd"), "libpcm4-iap2-rgd.so", (

@@ -54,6 +54,12 @@ def scenario(old_card, new_card, firmware, stock_dir, work):
     watched = [r for r in rows if r[1] == "pcm4-bootcard.sh"]
     assert watched and (watcher / "pcm4-bootcard.sh").is_file(), sorted(p.name for p in (unit / "mnt/app/root").iterdir())
     assert hashlib.sha256((watcher / "pcm4-bootcard.sh").read_bytes()).hexdigest() == watched[0][0], "stale watcher"
+    target = unit / "mnt/app/armle/sbin/uaputl"
+    if target in originals:
+        build = hashlib.sha256(originals[target].read_bytes()).hexdigest()[:8]
+        assert target.read_bytes() == (root / f"uaputl/{build}/uaputl").read_bytes(), "uaputl not patched by the upgrade"
+        assert (root / "wired/uaputl").read_bytes() == originals[target].read_bytes(), "stock uaputl not kept"
+        print(f"uaputl {build}: patched build installed by the upgrade, stock kept in wired/:ok")
     uaputl = sorted(rel for _, rel in rows if rel.startswith("uaputl/"))
     print(f"all {len(rows)} payload files installed with their digests (uaputl: {', '.join(uaputl) or 'none'}):ok")
     assert (state / "enabled").is_file() and (state / "pairing/phone").read_text() == "kept"

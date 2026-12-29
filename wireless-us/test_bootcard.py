@@ -60,7 +60,10 @@ def setup(card, firmware, stock, work, upgrade_from=None, action="install", tamp
     originals = {apps / n: stock / n for n in ("dio_manager", "btstack", "smartphone_integrator")}
     originals[lsd / "lsd.sh"] = firmware / "app50/files/eso/hmi/lsd/lsd.sh"
     originals[lib / "libairplay.so"] = stock / "libairplay.so"
+    if os.environ.get("PCM4_TEST_STOCK_UAPUTL"):   # 0.8.0: replaced at install
+        originals[unit / "mnt/app/armle/sbin/uaputl"] = Path(os.environ["PCM4_TEST_STOCK_UAPUTL"])
     for target, source in originals.items():
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     for name, source in (("eso/lib/libairplay.so", stock / "libairplay.so"),
                          ("armle/lib/libnvss_video.so", firmware / "app50/files/armle/lib/libnvss_video.so"),
@@ -393,6 +396,9 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert all(t.read_bytes() == s.read_bytes() for t, s in originals.items())
     assert not (run / "pcm4-restore-kit").exists() and not (run / ".pcm4-wireless-install").exists()
     checks.append("restore at boot from installed files")
+    if unit / "mnt/app/armle/sbin/uaputl" in originals:
+        assert "uaputl: stock file restored." in log, log
+        checks.append("restore at boot put the stock uaputl back")
 
     # 10. Later boots: the services are stock again (no dispatcher, no
     # pcm4-bootcard.sh), so a new request on the card does nothing.

@@ -18,6 +18,14 @@ lock=$run/.pcm4-wireless-install
 verify=$card/pcm4-verify
 . "$card/qnx-tools.sh"
 services='btstack smartphone_integrator'
+# 0.8.0: the stock uaputl is replaced by a patched copy that writes
+# started/stopped to $ram/hotspot after each successful bss_start/bss_stop
+# (gpl-source/patchers/uaputl_hotspot_patcher.py). Pairs stock:patched sha256;
+# the payload holds the patched copy as uaputl/<first 8 of stock>/uaputl and
+# the stock file is kept as $root/wired/uaputl. Optional: a unit with another
+# build keeps its stock file and the daemon just gets no marker.
+uaputl=$app/armle/sbin/uaputl
+uaputl_builds='5eac78c3e12b87acc5e34f76d45a25b36291af1b8a04bcc1bd97a632ff20519d:a0ef56c8b705cf558c478ededa39c207faa75a33cd723268baa773c513622fc6 e0bf19668b3a300d2591462c94415fce9f7b82684d5fc8509d1ae4e380634d0e:fbb86c139675f8eb3745caeb67afb724bd641a4604a23ad010c4466b285b5bd2'
 app_writable=0
 draft=
 scratch=
@@ -106,6 +114,85 @@ write_service() {
         rm -f "$temporary"
         return 1
     fi
+}
+
+# Prints "stock|patched SHORT STOCK PATCHED" for a known uaputl build.
+uaputl_kind() {
+    for pair in $uaputl_builds; do
+        stock=${pair%%:*}
+        patched=${pair#*:}
+        short=${stock%"${stock#????????}"}
+        if digest_matches "$1" "$stock" >/dev/null 2>&1; then
+            echo "stock $short $stock $patched"
+            return 0
+        fi
+        if digest_matches "$1" "$patched" >/dev/null 2>&1; then
+            echo "patched $short $stock $patched"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# With the wireless dispatchers: keep the stock file in wired/, then write the
+# patched copy. Never fatal: on any failure the stock file stays (or goes back).
+uaputl_apply() {
+    if [ -f "$state/uaputl-marker.disabled" ]; then
+        echo 'uaputl: uaputl-marker.disabled, stock file kept.'
+        return 0
+    fi
+    [ -f "$uaputl" ] || { echo 'uaputl: not found; stock kept (no hotspot marker).'; return 0; }
+    kind=$(uaputl_kind "$uaputl") || {
+        echo 'uaputl: not a known stock build; stock kept (no hotspot marker).'
+        return 0
+    }
+    set -- $kind
+    backup=$root/wired/uaputl
+    if [ "$1" = patched ]; then
+        digest_matches "$backup" "$3" >/dev/null 2>&1 && { echo 'uaputl: hotspot marker build already in place.'; return 0; }
+        echo 'uaputl: patched file without its stock copy; left as is.'
+        return 0
+    fi
+    copy=$root/uaputl/$2/uaputl
+    digest_matches "$copy" "$4" || { echo 'uaputl: the patched copy is missing from this build; stock kept.'; return 0; }
+    if ! digest_matches "$backup" "$3" >/dev/null 2>&1; then
+        rm -f "$backup.new"
+        cp -p "$uaputl" "$backup.new" && digest_matches "$backup.new" "$3" && mv -f "$backup.new" "$backup" || {
+            rm -f "$backup.new"
+            echo 'uaputl: could not keep the stock copy; stock kept.'
+            return 0
+        }
+    fi
+    remove_uaputl_swap || { echo 'uaputl: an interrupted swap is in the way; stock kept.'; return 0; }
+    if write_service "$copy" "$uaputl" && digest_matches "$uaputl" "$4"; then
+        echo "uaputl: hotspot marker build installed (stock $2 kept in wired/)."
+    else
+        write_service "$backup" "$uaputl" || :
+        echo 'uaputl: could not install the hotspot marker build; stock kept.'
+    fi
+    return 0
+}
+
+# Before the stock services go back (reset, upgrade): the stock uaputl too.
+uaputl_restore() {
+    backup=$root/wired/uaputl
+    [ -f "$backup" ] || return 0
+    kind=$(uaputl_kind "$uaputl") || {
+        echo 'uaputl: changed outside this installer; left as is.'
+        return 0
+    }
+    set -- $kind
+    [ "$1" = patched ] || return 0
+    digest_matches "$backup" "$3" || return 1
+    remove_uaputl_swap || return 1
+    write_service "$backup" "$uaputl" && digest_matches "$uaputl" "$3" || return 1
+    echo 'uaputl: stock file restored.'
+}
+
+remove_uaputl_swap() {
+    swap=$uaputl.pcm4-wireless-new
+    [ ! -L "$swap" ] || return 1
+    [ ! -e "$swap" ] || { [ -f "$swap" ] && rm -f "$swap"; }
 }
 
 verify_services() {
@@ -219,6 +306,13 @@ if [ "$action" = backup ]; then
             { [ -n "$alternate" ] && digest_matches "$draft/wireless/$service" "$alternate"; } ||
             fail "Backup verification failed for $service."
     done < "$card/factory.sha256"
+    # 0.8.0: the stock uaputl as well (the installed one may be the patched build).
+    original=$uaputl
+    [ ! -f "$root/wired/uaputl" ] || original=$root/wired/uaputl
+    if kind=$(uaputl_kind "$original") && [ "${kind%% *}" = stock ]; then
+        cp -p "$original" "$draft/wireless/uaputl" && digest_matches "$draft/wireless/uaputl" "$(echo "$kind" | awk '{ print $3 }')" ||
+            fail 'Backup verification failed for uaputl.'
+    fi
     sync
     [ ! -e "$backups/$name" ] || fail 'That backup directory already exists.'
     mv "$draft" "$backups/$name"
@@ -299,6 +393,7 @@ if [ "$action" = reset ]; then
     mkdir -p "$state"
     rm -f "$state/enabled" "$state/trial.pending"
     stop_wireless Reset
+    uaputl_restore || fail 'Could not restore uaputl. The stock copy remains in the wireless folder.'
     for service in $services; do
         remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
         write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
@@ -360,6 +455,10 @@ if [ "$action" = upgrade ] || [ "$action" = upgrade-check ]; then
         cp -p "$root/wired/$service" "$scratch/wired/$service" &&
             files_match "$root/wired/$service" "$scratch/wired/$service" || fail "Could not copy the stock $service."
     done
+    if [ -f "$root/wired/uaputl" ]; then
+        cp -p "$root/wired/uaputl" "$scratch/wired/uaputl" &&
+            files_match "$root/wired/uaputl" "$scratch/wired/uaputl" || fail 'Could not copy the stock uaputl.'
+    fi
     while read -r digest rel extra; do
         case $rel in */*) mkdir -p "$scratch/${rel%/*}" ;; esac
         cp "$card/$rel" "$scratch/$rel"
@@ -370,6 +469,7 @@ if [ "$action" = upgrade ] || [ "$action" = upgrade-check ]; then
     echo 'Stopping wireless for the rest of this boot.'
     stop_wireless 'Install or upgrade'
     echo 'Putting the stock services back.'
+    uaputl_restore || fail 'Could not restore uaputl. Wired CarPlay works; select Install or upgrade again.'
     for service in $services; do
         remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
         write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
@@ -396,6 +496,7 @@ if [ "$action" = upgrade ] || [ "$action" = upgrade-check ]; then
         remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
         write_service "$root/dispatch/$service" "$apps/$service" || fail "Could not install the $service dispatcher. Wired CarPlay works; select Install or upgrade again."
     done
+    uaputl_apply
     sync
     rm -f "$state/trial.pending" "$state/resetting"
     sync
@@ -516,6 +617,7 @@ for service in $services; do
     remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
     write_service "$root/dispatch/$service" "$apps/$service" || fail "Could not stage $service. The wired copy remains available."
 done
+uaputl_apply
 sync
 if [ -f "$card/saved-profiles.sh" ] && [ ! -f "$card/cn-firewall-saved.sh" ]; then
     saved_profiles apply || fail 'Could not stage the saved firewall. Reset can restore the factory profiles.'

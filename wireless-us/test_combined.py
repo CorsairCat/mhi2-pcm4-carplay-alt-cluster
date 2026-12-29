@@ -50,8 +50,13 @@ def prepare(card, firmware, stock, work, menu_name, sd=None, unit=None):
         originals[apps / name] = stock / name
     originals[lsd / "lsd.sh"] = firmware / "app50/files/eso/hmi/lsd/lsd.sh"
     originals[lib / "libairplay.so"] = stock / "libairplay.so"
+    # 0.8.0: the stock uaputl (firmware fixtures lack it; given per profile).
+    stock_uaputl = os.environ.get("PCM4_TEST_STOCK_UAPUTL")
+    if stock_uaputl:
+        originals[unit / "mnt/app/armle/sbin/uaputl"] = Path(stock_uaputl)
     if fresh:
         for target, source in originals.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
         for name, source in (
             ("eso/lib/libairplay.so", stock / "libairplay.so"),
@@ -202,10 +207,18 @@ def one_press(sd, unit, originals, jar, old_jar, environment):
     assert (state / "trial.pending").is_file() and jar.read_bytes() == added.read_bytes()
     text = note.read_text()
     assert str(unit) not in text, text
+    uaputl = unit / "mnt/app/armle/sbin/uaputl"
+    if uaputl in originals:
+        stock_bytes = originals[uaputl].read_bytes()
+        build = hashlib.sha256(stock_bytes).hexdigest()[:8]
+        assert uaputl.read_bytes() == (sd / f"pcm4-wireless/uaputl/{build}/uaputl").read_bytes(), "uaputl not patched"
+        assert (unit / "mnt/app/root/pcm4-wireless/wired/uaputl").read_bytes() == stock_bytes, "stock uaputl not kept"
+        assert "replaced /mnt/app/armle/sbin/uaputl" in text, text
+        print(f"uaputl {build}: patched build installed with the trial, stock kept in wired/:ok")
     for line in ("project=pcm4ac", "package=trial", "[wireless]", "added /mnt/app/root/pcm4-wireless/",
                  "replaced /mnt/app/eso/bin/apps/btstack", "added /mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar",
                  "added /mnt/system/etc/pcm4-carplay-pf.conf", "replaced /mnt/system/etc/pf.conf",
-                 "[each boot, RAM only]", "linked /mnt/app/armle/sbin/uaputl -> /ramdisk/var/run/pcm4-wireless/wifi-ap/uaputl"):
+                 "[each boot, RAM only]", "linked /eso/telephone/start-ap.sh"):
         assert line in text, (line, text)
     services("dispatch")
     assert "package=trial" in record.read_text()

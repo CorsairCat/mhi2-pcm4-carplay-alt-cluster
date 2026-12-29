@@ -140,55 +140,6 @@ grep -q "signal dBm: -55$" "$t/out" && { cat "$t/out"; fail "signal-only change 
 grep -q "phones on the hotspot: 1, signal dBm: -40" "$t/out" || { cat "$t/out"; fail "first station line"; }
 grep -q "phones on the hotspot: 2, signal dBm: -55,-60" "$t/out" || { cat "$t/out"; fail "count change not logged"; }
 
-# 9. 0.8.0 uaputl overlay: a known stock build gets its patched copy linked over
-# the stock path for this boot, and the hotspot marker starts with the state.
-uap_setup() {
-    setup
-    rm -f "$t/bss"
-    mkdir -p "$t/r/mnt/app/armle/sbin"
-    printf '#!/bin/sh\necho stock "$@"\n' > "$t/stock-uaputl"
-    printf '#!/bin/sh\ncase "$1" in sys_cfg_bss_status) echo "BSS status = stopped" ;; esac\n' > "$t/patched-uaputl"
-    chmod 755 "$t/stock-uaputl" "$t/patched-uaputl"
-    cp "$t/stock-uaputl" "$t/r/mnt/app/armle/sbin/uaputl"
-    stock_sha=$(shasum -a 256 "$t/stock-uaputl" | cut -c1-64)
-    patched_sha=$(shasum -a 256 "$t/patched-uaputl" | cut -c1-64)
-    short=$(echo "$stock_sha" | cut -c1-8)
-    mkdir -p "$t/r/mnt/app/root/pcm4-wireless/uaputl/$short"
-    cp "$t/patched-uaputl" "$t/r/mnt/app/root/pcm4-wireless/uaputl/$short/uaputl"
-    builds="0000000000000000000000000000000000000000000000000000000000000000:1111111111111111111111111111111111111111111111111111111111111111 $stock_sha:$patched_sha"
-}
-uap_run() {
-    PCM4_UAPUTL_BUILDS="$builds" run start
-}
-uap_setup
-uap_run
-grep -q "uaputl overlay active (build $short; hotspot marker stopped)" "$t/out" || { cat "$t/out"; fail "uaputl overlay not laid"; }
-cmp -s "$t/r/mnt/app/armle/sbin/uaputl" "$t/patched-uaputl" || fail "uaputl target is not the patched copy"
-[ "$(cat "$t/r/ramdisk/var/run/pcm4-wireless/hotspot")" = stopped ] || fail "marker not written"
-uap_run
-grep -q "uaputl already ours this boot" "$t/out" || fail "second start relinked uaputl"
-# Kill switch.
-uap_setup
-touch "$t/r/mnt/persist/pcm4-wireless/uaputl-marker.disabled"
-uap_run
-grep -q "uaputl-marker.disabled: stock uaputl kept" "$t/out" || fail "uaputl kill switch ignored"
-cmp -s "$t/r/mnt/app/armle/sbin/uaputl" "$t/stock-uaputl" || fail "kill switch still linked"
-# Unknown stock build.
-uap_setup
-echo "# other build" >> "$t/r/mnt/app/armle/sbin/uaputl"
-uap_run
-grep -q "not a known stock build" "$t/out" || fail "unknown uaputl not refused"
-[ -e "$t/r/ramdisk/var/run/pcm4-wireless/hotspot" ] && fail "marker written without overlay"
-# Patched copy that does not answer: stock kept.
-uap_setup
-printf '#!/bin/sh\nexit 1\n' > "$t/patched-uaputl"
-patched_sha=$(shasum -a 256 "$t/patched-uaputl" | cut -c1-64)
-cp "$t/patched-uaputl" "$t/r/mnt/app/root/pcm4-wireless/uaputl/$short/uaputl"
-builds="$stock_sha:$patched_sha"
-uap_run
-grep -q "patched uaputl did not answer a status query; stock kept" "$t/out" || { cat "$t/out"; fail "silent patched uaputl linked"; }
-cmp -s "$t/r/mnt/app/armle/sbin/uaputl" "$t/stock-uaputl" || fail "silent copy linked"
-
 # 8. Shell tools the unit lacks.
 for f in pcm4ac-wifi-ap.sh pcm4ac-start-ap.sh; do
     grep -v '^[[:space:]]*#' "$here/$f" | grep -nwE 'cmp|printf|tr|date|rmdir' && fail "$f uses a missing tool"
