@@ -1802,11 +1802,15 @@ fn serve_stream_inner<
     let mut handover = handover::Handover::with_steady_ms(0);
     // 0.6.17: phones tagged "pair" by the HMI (new bond or pairing window) this drive.
     let mut pair_tagged: Vec<([u8; 6], u64)> = Vec::new();
-    // 0.8.0-rc2: rejected phones (coordinator::Rejects): said Unavailable
-    // (0x4300 available=false; a later offer from the phone lifts it), declined
-    // on the PCM popup, or refused by SI policy. Exits: a PCM tap on the phone,
-    // delete and re-pair, the next drive (daemon restart).
+    // 0.8.0-rc2: rejected phones (coordinator::Rejects): declined on the PCM
+    // popup, or refused by SI policy. Exits: a PCM tap on the phone, delete and
+    // re-pair, the next drive (daemon restart).
     let mut rejects = coordinator::Rejects::default();
+    // 0.6.17 (as 0.7.23): phones that reported CarPlay unavailable or declined
+    // (0x4E0D Unavailable, 0x4300 available=false) this drive. Only the stall
+    // watchdog reads it (no stall probe or redial); the dialler and a phone offer
+    // are not affected.
+    let mut stall_unavailable: Vec<[u8; 6]> = Vec::new();
     let mut policy_check_at: u64 = 0;
     // 0.8.0-rc2: the HMI's popup marker (Awaiting user).
     let mut popup = coordinator::PopupMarker::new(coordinator::POPUP_MARKER);
@@ -1814,6 +1818,9 @@ fn serve_stream_inner<
     // 0.6.12: phones deleted from the PCM list this trip. SI blocks them until
     // reboot; one that is paired again is a new phone and gets that lifted.
     let mut deleted_this_trip: Vec<[u8; 6]> = Vec::new();
+    // 0.8.0-rc2: the link whose accepted start (no video yet) the pause reset;
+    // its Ended records no redial (the held offer starts again when Available).
+    let mut pause_reset_gen: Option<u32> = None;
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut hmi_gate = HmiStartupGate::new(
         std::path::PathBuf::from("/tmp/startupFinishedFlag"),
@@ -1915,6 +1922,7 @@ fn serve_stream_inner<
                             let known = new_peer.is_some_and(|a| recovery::is_known_peer(&policy_path, a));
                             let eligible = new_peer.is_some_and(|a| {
                                 !rejects.contains(a)
+                                    && !stall_unavailable.contains(&a)
                                     && recovery::is_wireless_enabled_and_not_denied(&policy_path, a)
                                     && (known || tagged || recovery::pair_window_disabled(&policy_path))
                             });
@@ -2031,6 +2039,7 @@ fn serve_stream_inner<
                 handover.forget_peer(addr);
                 pair_tagged.retain(|(p, _)| *p != addr);
                 rejects.clear(addr, &key, "deleted from the PCM device list");
+                stall_unavailable.retain(|p| *p != addr);
                 if !deleted_this_trip.contains(&addr) && deleted_this_trip.len() < 32 {
                     deleted_this_trip.push(addr);
                 }
@@ -2240,8 +2249,21 @@ fn serve_stream_inner<
                 }
             }
         }
+        // 0.8.0-rc2: SI accepted the start but no video came yet: end it at the
+        // pause (receiver reset), so the resume is a clean first START and not a
+        // second one while SI still holds the first. A streaming session is left alone.
+        let pause_catches_start = link.generation().is_some_and(|g| recovery.is_awaiting_media(g))
+            && !receiver.is_streaming();
         if car.hotspot_held() && recovery.hold() {
             eprintln!("[wireless-recovery] car paused: this link's start attempt is held until the car is Available");
+            if pause_catches_start {
+                eprintln!(
+                    "[wireless-recovery] car paused: SI accepted the start but no video yet; receiver reset (the start runs again when Available)"
+                );
+                receiver.reset()?;
+                cached_rfcomm_id.mark_uninstalled();
+                pause_reset_gen = link.generation();
+            }
         }
         let waiting_for_bss = car.hotspot_held();
         let dial_started = recovery.is_session_active()
@@ -2267,26 +2289,16 @@ fn serve_stream_inner<
         };
         if stall_view.status == stall_watch::Status::Unavailable
             && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
-            && !rejects.contains(addr)
+            && !stall_unavailable.contains(&addr)
         {
-            rejects.reject(
-                addr,
-                coordinator::RejectReason::Unavailable,
-                &receiver_control::PeerIdentity::from_sdk_address(addr).key,
+            eprintln!(
+                "[wireless-stall] {}: unavailable or declined; no stall probe or redial for it this drive (link left open)",
+                receiver_control::PeerIdentity::from_sdk_address(addr).key
             );
+            if stall_unavailable.len() < 32 {
+                stall_unavailable.push(addr);
+            }
             pair_tagged.retain(|(p, _)| *p != addr);
-        }
-        // 0.8.0-rc2: the phone offers CarPlay again on its own: Unavailable lifts
-        // (a PCM decline does not).
-        if stall_view.offered
-            && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
-            && rejects.reason(addr) == Some(coordinator::RejectReason::Unavailable)
-        {
-            rejects.clear(
-                addr,
-                &receiver_control::PeerIdentity::from_sdk_address(addr).key,
-                "the phone offered CarPlay again",
-            );
         }
         // 0.8.0: no stall clocks while the car is paused.
         // 0.8.0-rc2: nor while the PCM popup waits for the user.
@@ -2506,6 +2518,7 @@ fn serve_stream_inner<
                         | receiver_control::ReceiverPhase::Restarted
                 ) && link.generation() == Some(generation)
                     && !wired_now
+                    && pause_reset_gen.take() != Some(generation)
                     && let Some(addr) =
                         current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
                 {
@@ -2843,6 +2856,7 @@ fn serve_stream_inner<
                     && let Some(addr) = bt_reconnect::sdk_address(&key)
                 {
                     rejects.clear(addr, &key, "PCM tap");
+                    stall_unavailable.retain(|p| *p != addr);
                     bt_reconnect.set_rejected(rejects.addresses());
                 }
             }
@@ -3013,6 +3027,8 @@ fn serve_stream_inner<
                         // newly paired phone. A known phone that reconnects in the
                         // window keeps its decline (a PCM tap lifts it).
                         let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
+                        // The user asked for this phone: the stall watchdog may try it again.
+                        stall_unavailable.retain(|p| *p != peer);
                         if !recovery::is_known_peer(&policy_path, peer) {
                             rejects.clear(peer, &key, "newly paired in the pairing window");
                         } else if rejects.contains(peer) {
@@ -3084,6 +3100,7 @@ fn serve_stream_inner<
         {
             let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
             if gate.allow_phone(car.state(), rejects.reason(peer), coordinator::Act::Dial)
+                && !stall_unavailable.contains(&peer)
                 && recovery::is_wireless_enabled_and_not_denied(&policy_path, peer)
             {
                 eprintln!("[wireless-bt] car dialling {key} after closing its stalled RFCOMM");
@@ -5206,6 +5223,25 @@ mod tests {
             sent_connects.load(Ordering::Acquire) >= 1,
             "detached gen=0 Ended must re-arm bt_reconnect and send outbound connect"
         );
+    }
+
+    /// 0.8.0-rc2: the pause resets the receiver of a start SI accepted (no video
+    /// yet). Its Ended keeps the held offer, which starts once more, with a fresh
+    /// budget, when the car is Available.
+    #[test]
+    fn pause_reset_of_an_accepted_start_keeps_the_held_offer() {
+        let mut r = recovery::Recovery::default();
+        r.reset(Some(5));
+        assert!(r.offer(5, vec![0x43, 0x01]));
+        r.started(5, true, 1_000);
+        assert!(r.is_awaiting_media(5));
+        assert!(r.hold());
+        assert!(!r.is_awaiting_media(5) && !r.hold());
+        // The reset's Ended while paused.
+        assert!(r.observe(5, receiver_control::ReceiverPhase::Ended, 1_200));
+        assert!(!r.connect_attempts_exhausted());
+        assert_eq!(r.resume_deferred(5, true), Some(vec![0x43, 0x01]));
+        assert_eq!(r.resume_deferred(5, true), None);
     }
 
     /// 0.8.0 scenario: ignition off while a start waits for video. The car goes

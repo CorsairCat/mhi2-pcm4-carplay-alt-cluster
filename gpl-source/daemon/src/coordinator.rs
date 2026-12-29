@@ -27,12 +27,16 @@
 //! while paused, to confirm it is back (the boot path).
 //!
 //! 0.8.0-rc2, phone side:
-//!   any --phone unavailable, popup declined, SI refused--> Rejected(reason)
+//!   any --popup declined, SI refused (policy off)--> Rejected(reason)
 //!   Rejected --PCM tap on that phone, delete and re-pair, PCM restart--> (normal)
 //!   Starting/Offered --stock popup or disclaimer open--> Awaiting user
 //!   Awaiting user --Accept--> Starting/Waiting for video
 //!   Awaiting user --Decline--> Rejected (popup)
 //!   Awaiting user --no answer in 300 s (the HMI lets go)--> normal flow
+//! A phone that reports CarPlay unavailable (0x4E0D Unavailable, 0x4300 not
+//! available) is not rejected: it stays BT linked with the link open and starts
+//! when it offers CarPlay; only the stall watchdog leaves it alone this drive
+//! (as 0.7.23).
 //! The gate refuses dial, SI START, start retry, Wi-Fi connect and close for
 //! redial for a rejected phone. In Awaiting user nothing times out, redials or
 //! resets (the loop holds the stall and connect clocks).
@@ -351,8 +355,6 @@ pub(crate) enum Phone {
 /// Why a phone is rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RejectReason {
-    /// The phone said CarPlay is unavailable or declined it (stall watch).
-    Unavailable,
     /// Declined on the PCM popup, or disconnected by hand, this drive (SI 9).
     PopupThisDrive,
     /// Declined on the PCM popup with "remember" (SI 10).
@@ -364,7 +366,6 @@ pub(crate) enum RejectReason {
 impl RejectReason {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            RejectReason::Unavailable => "phone unavailable",
             RejectReason::PopupThisDrive => "declined on the PCM this drive",
             RejectReason::PopupSaved => "declined on the PCM, saved",
             RejectReason::PolicyOff => "wireless or automatic connection off",
@@ -473,7 +474,6 @@ impl Phone {
             Phone::Watching => "Watching",
             Phone::Held => "Held",
             Phone::AwaitingUser => "Awaiting user",
-            Phone::Rejected(RejectReason::Unavailable) => "Rejected (phone unavailable)",
             Phone::Rejected(RejectReason::PopupThisDrive) => "Rejected (declined this drive)",
             Phone::Rejected(RejectReason::PopupSaved) => "Rejected (declined, saved)",
             Phone::Rejected(RejectReason::PolicyOff) => "Rejected (policy off)",
@@ -863,7 +863,7 @@ mod tests {
         assert!(r.clear(a, "a", "PCM tap"));
         assert!(!r.clear(a, "a", "PCM tap"));
         for i in 0..40u8 {
-            r.reject([i, 0, 0, 0, 0, 0], RejectReason::Unavailable, "x");
+            r.reject([i, 0, 0, 0, 0, 0], RejectReason::PopupThisDrive, "x");
         }
         assert_eq!(r.list.len(), Rejects::MAX);
     }
