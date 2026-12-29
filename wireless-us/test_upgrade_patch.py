@@ -11,6 +11,7 @@ version, the SD card gets a verified stock copy. Restore stock with the new
 card brings back the exact stock files.
 """
 import argparse
+import hashlib
 from pathlib import Path
 import tempfile
 
@@ -40,6 +41,21 @@ def scenario(old_card, new_card, firmware, stock_dir, work):
         "Verified CarPlay recovery backup.", f"DONE: CarPlay v{new_version}", "stays enabled and paired"))
     assert "STEP" not in output, output
     assert daemon.read_bytes() == (new_sd / "pcm4-wireless/wireless-daemon").read_bytes()
+    # 0.8.0: every file of the new payload is installed with its listed digest
+    # (the patched uaputl copies, pcm4ac-wifi-ap.sh, region.conf, ...).
+    rows = (new_sd / "pcm4-wireless/payload.sha256").read_text().split("\n")
+    rows = [r.split() for r in rows if r.strip()]
+    stale = [rel for digest, rel in rows
+             if not (root / rel).is_file() or hashlib.sha256((root / rel).read_bytes()).hexdigest() != digest]
+    assert not stale, stale
+    assert (root / "payload.sha256").read_bytes() == (new_sd / "pcm4-wireless/payload.sha256").read_bytes()
+    # The boot-card watcher copy (wired lsd.sh starts it) follows the new card too.
+    watcher = unit / "mnt/app/root/pcm4-bootcard"
+    watched = [r for r in rows if r[1] == "pcm4-bootcard.sh"]
+    assert watched and (watcher / "pcm4-bootcard.sh").is_file(), sorted(p.name for p in (unit / "mnt/app/root").iterdir())
+    assert hashlib.sha256((watcher / "pcm4-bootcard.sh").read_bytes()).hexdigest() == watched[0][0], "stale watcher"
+    uaputl = sorted(rel for _, rel in rows if rel.startswith("uaputl/"))
+    print(f"all {len(rows)} payload files installed with their digests (uaputl: {', '.join(uaputl) or 'none'}):ok")
     assert (state / "enabled").is_file() and (state / "pairing/phone").read_text() == "kept"
     names = {p.name for p in root.iterdir()}
     assert not any(n.startswith("cn-") for n in names), sorted(names)

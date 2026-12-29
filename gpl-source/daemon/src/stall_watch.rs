@@ -367,6 +367,36 @@ impl StallWatch {
         self.redial = Some((peer, now.saturating_add(REDIAL_EXPIRE_MS)));
     }
 
+    /// 0.8.0: a stall step is under way or its redial is pending.
+    pub fn recovering(&self) -> bool {
+        self.redial.is_some() || self.watched.as_ref().is_some_and(|w| w.probed_at.is_some() || w.closing)
+    }
+
+    /// 0.8.0: the car left Available. Stop watching and drop a pending redial
+    /// (the car re-arms its dials with a fresh budget when Available again).
+    pub fn car_paused(&mut self) {
+        self.watched = None;
+        self.redial = None;
+    }
+
+    /// 0.8.0: while the car is paused a watched link's clocks do not run: they
+    /// start when the car is Available ("no 0x4300 2 s / 8 s after Available").
+    pub fn hold_clocks(&mut self, now: u64, stations: Option<usize>) {
+        if let Some(w) = self.watched.as_mut() {
+            w.opened = now;
+            w.stations_at_open = stations;
+            w.joined_at = None;
+            w.available_since = None;
+            w.probed_at = None;
+            w.wifi_skipped = false;
+        }
+    }
+
+    /// 0.8.0: budgets reset when the car becomes Available.
+    pub fn reset_budgets(&mut self) {
+        self.budgets.clear();
+    }
+
     /// A phone deleted from the PCM device list is never dialled.
     pub fn forget_peer(&mut self, peer: [u8; 6]) {
         if self.redial.is_some_and(|(p, _)| p == peer) {

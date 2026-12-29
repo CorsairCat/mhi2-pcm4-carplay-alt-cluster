@@ -474,6 +474,11 @@ impl LostLinkRecovery {
         self.watching
     }
 
+    /// 0.8.0: a Wi-Fi search is armed or running: (boot tier, manual tap).
+    pub fn searching(&self) -> Option<(bool, bool)> {
+        (self.armed || self.probing).then_some((self.boot, self.manual_priority))
+    }
+
     /// True when a synthetic DNS-SD probe or SI START is currently in flight.
     pub fn is_busy(&self) -> bool {
         self.probing || self.starting
@@ -1532,6 +1537,24 @@ impl Recovery {
         if self.stage == Stage::AwaitPeer {
             self.probing = false;
         }
+    }
+    /// 0.8.0: the car left Available (hotspot down or standby). The attempt on
+    /// this link stops where it is: no SI busy retry, no connect retry, no
+    /// receiver reset. The offer is kept as deferred, so when the car is
+    /// Available again it starts once more with a fresh budget. A session that
+    /// is connecting or streaming is left alone. Returns true when it held.
+    pub fn hold(&mut self) -> bool {
+        if !matches!(self.stage, Stage::AwaitPeer | Stage::AwaitingMedia) || self.template.is_none() {
+            return false;
+        }
+        self.stage = Stage::Blocked;
+        self.deferred = true;
+        self.probing = false;
+        self.bound_reply = None;
+        self.last_start_failed = false;
+        self.connect_attempts = 0;
+        self.busy_retries = 0;
+        true
     }
 }
 

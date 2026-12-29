@@ -12,6 +12,16 @@
 #      it must be set by start-ap.sh, before the hotspot starts.
 #      Rebooting restores the stock script. Kill switch:
 #      /mnt/persist/pcm4-wireless/wifi-ap.disabled (no link).
+#   1b. 0.8.0: if the stock uaputl is one of the two builds this payload knows
+#      (by sha256), it copies the matching patched build (uaputl/<build>/uaputl,
+#      gpl-source/patchers/uaputl_hotspot_patcher.py) to RAM and links it over
+#      /mnt/app/armle/sbin/uaputl for this boot (ln -sP). The patched uaputl
+#      behaves like the stock one and also writes "started" / "stopped" to
+#      $ram/hotspot when a bss_start / bss_stop succeeds: connectionmanager's
+#      Clamp S switch, its boot set-up and start-ap.sh. The wireless daemon reads
+#      that file to pause wireless while the hotspot is off. The link is only
+#      laid when the patched copy answers a status query. Kill switch:
+#      /mnt/persist/pcm4-wireless/uaputl-marker.disabled (stock uaputl kept).
 #   2. Then it only reads: when the hotspot starts, and 20 s after each phone
 #      join, it logs the hotspot's TX power, 802.11d state and country, channel,
 #      802.11n, 20/40 coexistence, retry limit, WMM, aggregation table, Block
@@ -40,6 +50,13 @@ start_wait=${PCM4_WIFI_AP_START_WAIT:-180}
 signal_every=${PCM4_WIFI_AP_SIGNAL_EVERY:-60}
 max_snapshots=${PCM4_WIFI_AP_MAX_SNAPSHOTS:-30}
 overlay=$dir/start-ap.sh
+uaputl_target=${PCM4_UAPUTL_TARGET:-$prefix/mnt/app/armle/sbin/uaputl}
+uaputl_overlay=$dir/uaputl
+marker=$ram/hotspot
+verifier=${PCM4_VERIFY:-$root/pcm4-verify}
+# Stock uaputl builds with a patched copy in the payload: stock:patched sha256
+# (package_region.py checks these against the pinned patched files).
+uaputl_builds=${PCM4_UAPUTL_BUILDS:-"5eac78c3e12b87acc5e34f76d45a25b36291af1b8a04bcc1bd97a632ff20519d:a0ef56c8b705cf558c478ededa39c207faa75a33cd723268baa773c513622fc6 e0bf19668b3a300d2591462c94415fce9f7b82684d5fc8509d1ae4e380634d0e:fbb86c139675f8eb3745caeb67afb724bd641a4604a23ad010c4466b285b5bd2"}
 SECONDS=0
 
 say() { echo "t+${SECONDS}s wifi-ap: $*"; }
@@ -50,6 +67,58 @@ same_file() {
     awk 'NR == FNR { a[FNR] = $0; n = FNR; next }
          { if (!(FNR in a) || a[FNR] != $0) exit 1; m = FNR }
          END { exit (m == n) ? 0 : 1 }' "$1" "$2" 2>/dev/null
+}
+
+# sha256 check without sha tools on the unit: the payload's own verifier.
+digest_is() {
+    [ -f "$1" ] || return 1
+    if [ -n "$prefix" ]; then
+        actual=$(shasum -a 256 "$1" 2>/dev/null) || return 1
+        [ "${actual%% *}" = "$2" ]
+    else
+        [ -x "$verifier" ] && "$verifier" "$1" "$2" >/dev/null 2>&1
+    fi
+}
+
+lay_uaputl() {
+    if [ -f "$state/uaputl-marker.disabled" ]; then
+        say "uaputl-marker.disabled: stock uaputl kept"
+        return 0
+    fi
+    build=
+    for pair in $uaputl_builds; do
+        stock=${pair%%:*}
+        patched=${pair#*:}
+        short=${stock%"${stock#????????}"}
+        if digest_is "$uaputl_target" "$patched"; then
+            say "uaputl already ours this boot (build $short)"
+            return 0
+        fi
+        if digest_is "$uaputl_target" "$stock" && digest_is "$root/uaputl/$short/uaputl" "$patched"; then
+            build=$short
+            break
+        fi
+    done
+    [ -n "$build" ] || { say "uaputl is not a known stock build or its patched copy is missing; stock kept (no hotspot marker)"; return 0; }
+    mkdir -p "$dir" 2>/dev/null && cp "$root/uaputl/$build/uaputl" "$uaputl_overlay.tmp" 2>/dev/null &&
+        chmod 755 "$uaputl_overlay.tmp" && mv -f "$uaputl_overlay.tmp" "$uaputl_overlay" &&
+        digest_is "$uaputl_overlay" "$patched" || {
+        rm -f "$uaputl_overlay.tmp" 2>/dev/null
+        say "cannot copy the patched uaputl to RAM; stock kept"
+        return 0
+    }
+    case $("$uaputl_overlay" sys_cfg_bss_status 2>/dev/null) in
+        "BSS status = "*) ;;
+        *) say "patched uaputl did not answer a status query; stock kept"; return 0 ;;
+    esac
+    $link_cmd "$uaputl_overlay" "$uaputl_target" 2>/dev/null || { say "link over uaputl failed; stock kept"; return 0; }
+    if digest_is "$uaputl_target" "$patched"; then
+        # The starting value; the patched uaputl rewrites it on every start and stop.
+        if bss_started; then echo started > "$marker" 2>/dev/null; else echo stopped > "$marker" 2>/dev/null; fi
+        say "uaputl overlay active (build $build; hotspot marker $(cat "$marker" 2>/dev/null))"
+    else
+        say "uaputl overlay did not take; stock kept"
+    fi
 }
 
 bss_started() {
@@ -165,6 +234,7 @@ watch_hotspot() {
 
 case "${1:-}" in
     start)
+        lay_uaputl
         lay_overlay
         [ "${PCM4_WIFI_AP_ONCE:-0}" = 1 ] && { bss_started && snapshot "hotspot started"; exit 0; }
         watch_hotspot

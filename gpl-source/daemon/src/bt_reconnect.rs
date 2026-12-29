@@ -527,6 +527,11 @@ impl BtReconnect {
 
     /// Once the cold-boot gates are open, report (once) when the graft never
     /// announced connect-ready: without it the car can only wait for the phone.
+    /// 0.8.0: a dial is queued or in flight (for the phone lifecycle log).
+    pub fn is_active(&self) -> bool {
+        !matches!(self.phase, Phase::Idle)
+    }
+
     pub fn audit_ready(&mut self, now: u64, gates_open: bool, policy: &Path) {
         if !gates_open || self.supported || self.ready_audit_logged {
             return;

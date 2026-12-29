@@ -288,7 +288,8 @@ display_state() {
 }
 
 version_of() {
-    sed -n 's/^version=\([0-9.]*\)$/\1/p' "$1/region.conf" 2>/dev/null | sed -n 1p
+    # MAJOR.MINOR.PATCH with an optional -rcN (0.8.0-rc1).
+    sed -n 's/^version=\([0-9.]*\(-rc[0-9][0-9]*\)*\)$/\1/p' "$1/region.conf" 2>/dev/null | sed -n 1p
 }
 
 installed_text() {

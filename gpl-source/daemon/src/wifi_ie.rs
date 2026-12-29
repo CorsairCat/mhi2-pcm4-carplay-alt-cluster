@@ -254,74 +254,84 @@ pub fn ap_station_count() -> Option<usize> {
     }
 }
 
-/// 0.7.23: hotspot check before a Bluetooth dial. The car turns its hotspot off at
-/// ignition off while the PCM stays on; a dial then starts a CarPlay session with no
-/// Wi-Fi (US MU1476 0.7.22, refuel stop). The dialler asks before each dial; the Wi-Fi
-/// monitor thread answers with one `sys_cfg_bss_status`, in turn with its own uaputl
-/// commands (they share one pending marker, so a second thread must never run uaputl).
-/// No periodic poll while CarPlay streams (`CP_BSS_MONITOR` stays off).
-pub(crate) struct HotspotCheck {
-    enabled: std::sync::atomic::AtomicBool,
-    requested: std::sync::atomic::AtomicBool,
-    answer: std::sync::atomic::AtomicU8,
+/// 0.8.0: the hotspot marker. The patched uaputl (gpl-source/patchers/
+/// uaputl_hotspot_patcher.py, linked in RAM by pcm4ac-wifi-ap.sh) writes
+/// "started" or "stopped" here after every successful bss_start / bss_stop:
+/// connectionmanager's Clamp S switch (ignition), its set-up and start-ap.sh.
+/// The monitor thread reads it every 0.5 s (a RAM file; the driver is not
+/// asked) and clears the ready flag on any new write, so the car pauses
+/// within a second of a stop and the boot path confirms the restart. This
+/// replaces 0.7.23's sys_cfg_bss_status question before each dial.
+#[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+pub(crate) const HOTSPOT_MARKER_PATH: &str = "/ramdisk/var/run/pcm4-wireless/hotspot";
+
+#[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MarkerStamp {
+    modified: Option<std::time::SystemTime>,
+    text: String,
 }
 
-pub(crate) const HOTSPOT_NO_ANSWER: u8 = 0;
-pub(crate) const HOTSPOT_UP: u8 = 1;
-pub(crate) const HOTSPOT_DOWN: u8 = 2;
-
-impl HotspotCheck {
-    pub(crate) const fn new() -> Self {
-        Self {
-            enabled: std::sync::atomic::AtomicBool::new(false),
-            requested: std::sync::atomic::AtomicBool::new(false),
-            answer: std::sync::atomic::AtomicU8::new(HOTSPOT_NO_ANSWER),
-        }
-    }
-
-    /// Set by the monitor thread while it runs and can answer.
-    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
-    pub(crate) fn set_enabled(&self, on: bool) {
-        use std::sync::atomic::Ordering;
-        self.enabled.store(on, Ordering::Release);
-        if !on {
-            self.requested.store(false, Ordering::Release);
-        }
-    }
-
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Dialler: ask for a fresh answer (an older one is dropped).
-    pub(crate) fn request(&self) {
-        use std::sync::atomic::Ordering;
-        self.answer.store(HOTSPOT_NO_ANSWER, Ordering::Release);
-        self.requested.store(true, Ordering::Release);
-    }
-
-    /// Dialler: take the answer, if any.
-    pub(crate) fn take_answer(&self) -> u8 {
-        self.answer.swap(HOTSPOT_NO_ANSWER, std::sync::atomic::Ordering::AcqRel)
-    }
-
-    /// Monitor: true once per request.
-    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
-    pub(crate) fn take_request(&self) -> bool {
-        self.requested.swap(false, std::sync::atomic::Ordering::AcqRel)
-    }
-
-    /// Monitor: `up` false only for a confirmed stop; errors answer up (never block).
-    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
-    pub(crate) fn answer(&self, up: bool) {
-        self.answer.store(
-            if up { HOTSPOT_UP } else { HOTSPOT_DOWN },
-            std::sync::atomic::Ordering::Release,
-        );
-    }
+#[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerEvent {
+    None,
+    Stopped,
+    Restarted,
 }
 
-pub(crate) static HOTSPOT_CHECK: HotspotCheck = HotspotCheck::new();
+#[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+pub(crate) struct HotspotMarker {
+    path: std::path::PathBuf,
+    baseline: Option<MarkerStamp>,
+}
+
+#[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+impl HotspotMarker {
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
+        let mut marker = Self { path, baseline: None };
+        marker.rebase();
+        marker
+    }
+
+    pub(crate) fn from_env() -> Self {
+        Self::new(
+            std::env::var_os("CP_HOTSPOT_MARKER")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(HOTSPOT_MARKER_PATH)),
+        )
+    }
+
+    fn read(&self) -> Option<MarkerStamp> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        let modified = std::fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
+        Some(MarkerStamp { modified, text: text.trim().to_string() })
+    }
+
+    pub(crate) fn is_present(&self) -> bool {
+        self.baseline.is_some()
+    }
+
+    /// The hotspot was just confirmed up: what the marker says now is old news.
+    pub(crate) fn rebase(&mut self) {
+        self.baseline = self.read();
+    }
+
+    /// A write since the baseline: "stopped" pauses; "started" (a restart we
+    /// did not see stop) re-checks the hotspot and the Apple IE.
+    pub(crate) fn poll(&mut self) -> MarkerEvent {
+        let now = self.read();
+        if now == self.baseline {
+            return MarkerEvent::None;
+        }
+        self.baseline = now.clone();
+        match now.as_ref().map(|m| m.text.as_str()) {
+            Some("stopped") => MarkerEvent::Stopped,
+            Some("started") => MarkerEvent::Restarted,
+            _ => MarkerEvent::None,
+        }
+    }
+}
 
 static LIVE_WIFI_INTERNET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Tracks whether the active `uap0` Device IE currently advertises `0x8032`.
@@ -1063,17 +1073,13 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     // r6: sample the station list every 4 s once the BSS is up (CP_STA_MONITOR=0 turns it off).
     let sta_monitor = std::env::var("CP_STA_MONITOR").ok().as_deref().map(str::trim) != Some("0");
     let mut last_sta: Option<StaSample> = None;
-    struct CheckEnabled(bool);
-    impl Drop for CheckEnabled {
-        fn drop(&mut self) {
-            if self.0 {
-                HOTSPOT_CHECK.set_enabled(false);
-            }
-        }
-    }
-    let _check_enabled = CheckEnabled(bss_ready.is_some());
+    let mut marker = HotspotMarker::from_env();
     if bss_ready.is_some() {
-        HOTSPOT_CHECK.set_enabled(true);
+        eprintln!(
+            "[wifi-ie] hotspot marker {} (patched uaputl {})",
+            HOTSPOT_MARKER_PATH,
+            if marker.is_present() { "linked" } else { "not seen yet" }
+        );
     }
     let mut ticks: u64 = 0;
     while active.load(Ordering::Acquire) {
@@ -1104,6 +1110,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             tune_wmm_on_qnx(&cfg.binary)?;
                             tune_tx_power_on_qnx(&cfg.binary)?;
                             ready_flag.store(true, Ordering::Release);
+                            marker.rebase();
                             transient_bss_errors = 0;
                             post_bss_ie_errors = 0;
                         }
@@ -1140,6 +1147,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                     tune_wmm_on_qnx(&cfg.binary)?;
                                     tune_tx_power_on_qnx(&cfg.binary)?;
                                     ready_flag.store(true, Ordering::Release);
+                                    marker.rebase();
                                     transient_bss_errors = 0;
                                     post_bss_ie_errors = 0;
                                 }
@@ -1184,6 +1192,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                         tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
                         ready_flag.store(true, Ordering::Release);
+                        marker.rebase();
                         eprintln!(
                             "[wifi-ie] uap0 BSS started; WMM/TX power attempted and wireless ready"
                         );
@@ -1198,34 +1207,19 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             }
             continue;
         }
-        if let Some(ready_flag) = bss_ready
-            && HOTSPOT_CHECK.take_request()
-        {
-            match query_bss_started_on_qnx(&cfg.binary) {
-                Ok(BssStatus::Stopped) => {
+        if let Some(ready_flag) = bss_ready {
+            match marker.poll() {
+                MarkerEvent::None => {}
+                event => {
                     ready_flag.store(false, Ordering::Release);
-                    HOTSPOT_CHECK.answer(false);
                     transient_bss_errors = 0;
                     post_bss_ie_errors = 0;
-                    eprintln!("[wifi-ie] uap0 BSS stopped (checked before a dial); pausing wireless reconnect until restart");
                     last_error.clear();
+                    eprintln!(
+                        "[wifi-ie] hotspot {} (uaputl marker); wireless paused until the hotspot and Apple IE are confirmed",
+                        if event == MarkerEvent::Stopped { "stopped" } else { "restarted" }
+                    );
                     continue;
-                }
-                Ok(BssStatus::Started | BssStatus::Unsupported) => HOTSPOT_CHECK.answer(true),
-                Ok(BssStatus::TransientError(error)) => {
-                    HOTSPOT_CHECK.answer(true);
-                    if error != last_error {
-                        eprintln!("[wifi-ie] BSS dial check transient error (dialling anyway): {error}");
-                        last_error = error;
-                    }
-                }
-                Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-                Err(error) => {
-                    HOTSPOT_CHECK.answer(true);
-                    if error != last_error {
-                        eprintln!("[wifi-ie] {error}");
-                        last_error = error;
-                    }
                 }
             }
         }
@@ -1324,6 +1318,32 @@ pub fn monitor_on_qnx_with_bss_and_internet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotspot_marker_reports_new_writes_only() {
+        let path = std::env::temp_dir().join(format!("mhi2q-hotspot-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut marker = HotspotMarker::new(path.clone());
+        assert!(!marker.is_present());
+        assert_eq!(marker.poll(), MarkerEvent::None);
+        // The overlay's first value when the boot path already saw the hotspot up.
+        std::fs::write(&path, "started\n").unwrap();
+        assert_eq!(marker.poll(), MarkerEvent::Restarted);
+        assert_eq!(marker.poll(), MarkerEvent::None);
+        std::fs::write(&path, "stopped\n").unwrap();
+        assert_eq!(marker.poll(), MarkerEvent::Stopped);
+        assert_eq!(marker.poll(), MarkerEvent::None);
+        // Confirmed up again by the boot path: the old "stopped" is not news.
+        marker.rebase();
+        assert!(marker.is_present());
+        assert_eq!(marker.poll(), MarkerEvent::None);
+        std::fs::write(&path, "started\n").unwrap();
+        assert_eq!(marker.poll(), MarkerEvent::Restarted);
+        std::fs::write(&path, "junk\n").unwrap();
+        assert_eq!(marker.poll(), MarkerEvent::None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(marker.poll(), MarkerEvent::None);
+    }
 
     #[test]
     fn control_lease_survives_abandonment_and_excludes_other_generations() {

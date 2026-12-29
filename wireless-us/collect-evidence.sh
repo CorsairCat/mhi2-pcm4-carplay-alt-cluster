@@ -165,6 +165,10 @@ fi
 if [ -f "$root/pcm4ac-wifi-ap.sh" ]; then
     sh "$root/pcm4ac-wifi-ap.sh" snapshot "evidence collection" >> "$out/wifi-ap.txt" 2>&1 || :
 fi
+# 0.8.0: the hotspot marker the patched uaputl writes (started/stopped).
+if [ -f "$ram/hotspot" ] && [ ! -L "$ram/hotspot" ]; then
+    echo "hotspot marker: $(sed -n 1p "$ram/hotspot")" >> "$out/wifi-ap.txt" 2>/dev/null || :
+fi
 for snapshot in "$ram"/filter.boot.*; do
     if [ -f "$snapshot" ] && [ ! -L "$snapshot" ]; then
         cp "$snapshot" "$out/${snapshot##*/}" || echo "Could not copy PF boot snapshot $snapshot."

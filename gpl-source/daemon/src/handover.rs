@@ -168,6 +168,23 @@ impl Handover {
         EndedAction::Close { generation, peer }
     }
 
+    /// 0.8.0: a redial after Ended is pending (for the phone lifecycle log).
+    pub fn redial_pending(&self) -> bool {
+        self.ended.is_some()
+    }
+
+    /// 0.8.0: the car left Available: drop a pending redial after Ended.
+    pub fn car_paused(&mut self) {
+        if let Some((generation, peer, _)) = self.ended.take() {
+            eprintln!("[wireless-recovery] gen={generation} {}: redial after Ended cancelled (car paused)", key(peer));
+        }
+    }
+
+    /// 0.8.0: budgets reset when the car becomes Available.
+    pub fn reset_budgets(&mut self) {
+        self.used.clear();
+    }
+
     /// A phone deleted from the PCM device list is never dialled.
     pub fn forget_peer(&mut self, peer: [u8; 6]) {
         if self.ended.is_some_and(|(_, p, _)| p == peer) {

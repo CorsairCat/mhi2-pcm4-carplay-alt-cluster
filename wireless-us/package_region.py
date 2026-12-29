@@ -92,12 +92,14 @@ REGION_KEYS = {
     "identity_mm_ipod_sha256", "identity_iap2client_sha256", "identity_libutil_sha256", "identity_lsd_jxe_sha256",
 }
 SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
-                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher")
+                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher",
+                                               "uaputl_5eac78c3", "uaputl_e0bf1966")
                for suffix in ("", "_sha256")} | {"version"}
 # Release version of the wireless card (MAJOR.MINOR.PATCH; 0.5.0 = the former
-# A21 r6f). Written to region.conf and the card READMEs; release files are
-# named <card_name>-v<version>-sd.zip.
-VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# A21 r6f; 0.8.0: an optional -rcN release-candidate suffix). Written to
+# region.conf and the card READMEs; release files are named
+# <card_name>-v<version>-sd.zip.
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?")
 # Written to the card as pcm4-wireless/region.conf and read by runtime.sh,
 # boot.sh and collect-evidence.sh. No identifiers, only names and switches.
 RUNTIME_KEYS = ("region", "label", "train", "mu", "si_layout", "aac", "si_state18_release", "boot_audio_handback",
@@ -142,6 +144,8 @@ SCRIPTS = {
 }
 ALIGN = "pcm4ac-iap2-align.sh"
 WIFI_AP_FILES = ("pcm4ac-wifi-ap.sh", "pcm4ac-start-ap.sh", "pcm4ac-start-ap.stock")
+# 0.8.0: stock uaputl builds (first 8 hex digits of their sha256) with a patched copy.
+UAPUTL_BUILDS = ("5eac78c3", "e0bf1966")
 START_AP_STOCK_SHA256 = "23efb658a8f734b10da67423ab72445db8555be38996527f45ece8b198e90f10"
 # 0.6.5 boot-time restore (pcm4-bootcard.sh, pcm4-restore.txt on the SD card):
 # the card-only restore files are installed under restore-kit/ so the restore
@@ -361,7 +365,7 @@ def runtime_conf(conf, version):
 
 def shared_version(shared):
     if not VERSION_RE.fullmatch(shared["version"]):
-        raise ValueError(f"shared.conf: version={shared['version']} is not MAJOR.MINOR.PATCH")
+        raise ValueError(f"shared.conf: version={shared['version']} is not MAJOR.MINOR.PATCH[-rcN]")
     return shared["version"]
 
 
@@ -461,6 +465,16 @@ def package(region, output):
         PREFIX + "pcm4-exlap-probe": arm_elf(pinned(shared, "exlap_probe"), "pcm4-exlap-probe", ()),
         PREFIX + "wireless/btstack": arm_elf(pinned(conf, "region_btstack"), "btstack", ()),
     }
+    # 0.8.0: uaputl with the hotspot marker (gpl-source/patchers/uaputl_hotspot_patcher.py),
+    # one per known stock build; pcm4ac-wifi-ap.sh links the one matching the unit's
+    # stock file over its path for one boot (RAM only).
+    for build in UAPUTL_BUILDS:
+        binaries[PREFIX + f"uaputl/{build}/uaputl"] = arm_elf(pinned(shared, f"uaputl_{build}"), "uaputl", (
+            b"/ramdisk/var/run/pcm4-wireless/hotspot\0w\0", b"BSS started!", b"BSS stopped!"))
+    wifi_ap = (HERE / "pcm4ac-wifi-ap.sh").read_bytes()
+    for build in UAPUTL_BUILDS:
+        if f":{shared[f'uaputl_{build}_sha256']}".encode() not in wifi_ap:
+            raise ValueError(f"pcm4ac-wifi-ap.sh does not know the patched uaputl {build}.")
     if conf["iap2_align"] == "on":
         # r5 wired turn-by-turn: one build for every region, profiles by exact sha256.
         binaries[PREFIX + "libpcm4-iap2-rgd.so"] = arm_elf(pinned(shared, "iap2_rgd"), "libpcm4-iap2-rgd.so", (
