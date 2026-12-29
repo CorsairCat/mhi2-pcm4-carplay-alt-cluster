@@ -101,6 +101,11 @@ struct Watched {
     closing: bool,
     gave_up_logged: bool,
     offer_logged: bool,
+    /// 0.8.0-rc2: the join line is printed once per watch (counted for the
+    /// test). The offer and settle-hold branches clear `joined_at` on every
+    /// pass, so before this the line repeated each loop (CN MU0815 0.7.20:
+    /// 1,435 of the last 1,500 runtime lines, ~28 a second).
+    join_lines: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +178,7 @@ impl StallWatch {
             closing: false,
             gave_up_logged: false,
             offer_logged: false,
+            join_lines: 0,
         });
         !ours
     }
@@ -230,12 +236,15 @@ impl StallWatch {
         if let Some(n) = view.stations {
             if w.joined_at.is_none() && n > w.stations_at_open.unwrap_or(0) {
                 w.joined_at = Some(now);
-                eprintln!(
-                    "[wireless-stall] gen={} {}: a station joined the car Wi-Fi {} ms after the link (stations={n})",
-                    w.generation,
-                    key(w.peer),
-                    now.saturating_sub(w.opened)
-                );
+                if w.join_lines == 0 {
+                    w.join_lines += 1;
+                    eprintln!(
+                        "[wireless-stall] gen={} {}: a station joined the car Wi-Fi {} ms after the link (stations={n})",
+                        w.generation,
+                        key(w.peer),
+                        now.saturating_sub(w.opened)
+                    );
+                }
             }
         }
         match view.status {
@@ -447,6 +456,27 @@ mod tests {
         let v = view(Some(1), Status::Available, Some(1));
         assert_eq!(w.step(43_000, v), Action::None);
         assert!(matches!(w.step(45_100, v), Action::WifiProbe { .. }));
+    }
+
+    #[test]
+    fn join_line_printed_once_while_offered_or_held() {
+        // CN MU0815 0.7.20: offered (0x4300) with a phone on the car Wi-Fi;
+        // the join line repeated on every loop pass for 150 s.
+        let peer = [1, 2, 3, 4, 5, 6];
+        let mut w = StallWatch::default();
+        w.requested(peer, 0);
+        w.connected(9, Some(peer), 400, true, false, Some(0));
+        let mut v = view(Some(9), Status::Available, Some(1));
+        v.offered = true;
+        for t in (1_000..60_000).step_by(35) {
+            assert_eq!(w.step(t, v), Action::None);
+        }
+        v.offered = false;
+        v.settle_hold = true;
+        for t in (60_000..90_000).step_by(35) {
+            assert_eq!(w.step(t, v), Action::None);
+        }
+        assert_eq!(w.watched.as_ref().unwrap().join_lines, 1);
     }
 
     #[test]
