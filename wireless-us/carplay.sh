@@ -163,6 +163,10 @@ note_body() {
         echo 'added /mnt/system/etc/pcm4-carplay-pf.conf (CarPlay firewall rules)'
         echo 'added /mnt/persist/pcm4-cn-pf-originals/ (factory firewall profiles, used by Restore)'
     fi
+    # Laid by pcm4ac-wifi-ap.sh at each boot; the files on flash stay stock.
+    echo '[each boot, RAM only]'
+    echo 'linked /eso/telephone/start-ap.sh -> /ramdisk/var/run/pcm4-wireless/wifi-ap/start-ap.sh (hotspot set-up)'
+    echo 'linked /mnt/app/armle/sbin/uaputl -> /ramdisk/var/run/pcm4-wireless/wifi-ap/uaputl (hotspot stop/start marker)'
 }
 
 # Informational only: a failure is reported and never stops an install.

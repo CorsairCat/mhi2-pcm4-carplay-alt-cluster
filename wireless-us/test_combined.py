@@ -204,7 +204,8 @@ def one_press(sd, unit, originals, jar, old_jar, environment):
     assert str(unit) not in text, text
     for line in ("project=pcm4ac", "package=trial", "[wireless]", "added /mnt/app/root/pcm4-wireless/",
                  "replaced /mnt/app/eso/bin/apps/btstack", "added /mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar",
-                 "added /mnt/system/etc/pcm4-carplay-pf.conf", "replaced /mnt/system/etc/pf.conf"):
+                 "added /mnt/system/etc/pcm4-carplay-pf.conf", "replaced /mnt/system/etc/pf.conf",
+                 "[each boot, RAM only]", "linked /mnt/app/armle/sbin/uaputl -> /ramdisk/var/run/pcm4-wireless/wifi-ap/uaputl"):
         assert line in text, (line, text)
     services("dispatch")
     assert "package=trial" in record.read_text()

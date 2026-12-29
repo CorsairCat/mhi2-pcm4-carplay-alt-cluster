@@ -90,7 +90,12 @@ public final class Pcm4acPage {
             else if(line.startsWith("package="))pack=line.substring(8);
         }
         if(version==null || version.length()==0 || version.length()>16 || pack==null)return null;
-        for(int i=0;i<version.length();i++){char c=version.charAt(i);if(!(c=='.' || (c>='0' && c<='9')))return null;}
+        // MAJOR.MINOR.PATCH with an optional -rcN (0.8.0-rc1).
+        int rc=version.indexOf("-rc");
+        String release=rc<0?version:version.substring(0,rc);
+        if(release.length()==0 || (rc>=0 && version.length()==rc+3))return null;
+        for(int i=0;i<release.length();i++){char c=release.charAt(i);if(!(c=='.' || (c>='0' && c<='9')))return null;}
+        for(int i=rc<0?version.length():rc+3;i<version.length();i++){char c=version.charAt(i);if(!(c>='0' && c<='9'))return null;}
         return new String[]{version,pack};
     }
     /* CAR colorArrays[2] (normal, disabled, focused): the stock info text colour. */

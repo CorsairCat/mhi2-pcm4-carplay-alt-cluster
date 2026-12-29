@@ -894,6 +894,15 @@ public final class Pcm4acPageTest {
                 o.write("version=0.7.7\nregion=mu1394\npackage=alt-screen\n".getBytes("US-ASCII")); o.close();
                 check(en.version(Pcm4acPage.installed(rec.getPath())).equals("v0.7.7 · Wired"), "version wired");
                 o = new java.io.FileOutputStream(rec);
+                o.write("version=0.8.0-rc1\nregion=mu1476\npackage=full\n".getBytes("US-ASCII")); o.close();
+                check(en.version(Pcm4acPage.installed(rec.getPath())).equals("v0.8.0-rc1 · Wireless"), "version release candidate");
+                String[] badRc = {"0.8.0-rc", "0.8.0-rcx", "-rc1", "0.8.0-rc1-rc2", "0.8.0-beta1"};
+                for (int i = 0; i < badRc.length; i++) {
+                    o = new java.io.FileOutputStream(rec);
+                    o.write(("version=" + badRc[i] + "\npackage=full\n").getBytes("US-ASCII")); o.close();
+                    check(en.version(Pcm4acPage.installed(rec.getPath())).equals("Unavailable"), "version rejects " + badRc[i]);
+                }
+                o = new java.io.FileOutputStream(rec);
                 o.write("version=0.7.7;rm\npackage=full\n".getBytes("US-ASCII")); o.close();
                 check(en.version(Pcm4acPage.installed(rec.getPath())).equals("Unavailable"), "version rejects junk");
                 rec.delete();
