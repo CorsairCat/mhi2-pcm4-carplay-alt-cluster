@@ -349,6 +349,17 @@ pub struct ControlMachine<A: AuthProvider> {
     startup_name: String,
     startup_display_name: String,
     ea_requests: std::collections::VecDeque<EaRequest>,
+    /// 0.8.0-rc3: routine messages (see `routine_rx`) received after
+    /// authentication; the first of each id is logged, then only a count.
+    routine_rx: u32,
+    routine_seen: Vec<u16>,
+}
+
+/// 0.8.0-rc3: messages a connected phone sends all the time (now playing,
+/// route guidance, call state, communications, power): about one a second,
+/// they pushed the boot start out of the 1500-line log card copy.
+fn routine_rx(id: u16) -> bool {
+    matches!(id, 0x5201 | 0x5202 | 0x5204 | 0x4155 | 0x4158 | 0x4171 | 0xae01 | 0xad04)
 }
 
 impl<A: AuthProvider> ControlMachine<A> {
@@ -372,6 +383,8 @@ impl<A: AuthProvider> ControlMachine<A> {
             metadata: std::collections::VecDeque::new(),
             semantic: std::collections::VecDeque::new(),
             identification_published: false,
+            routine_rx: 0,
+            routine_seen: Vec::new(),
         }
     }
     /// The session on the Wi-Fi iAPChannel tunnel; the only one that offers location.
@@ -564,7 +577,15 @@ impl<A: AuthProvider> ControlMachine<A> {
 
     pub fn handle(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let id = message_id(frame)?;
-        if id != 0x5001 {
+        if self.phase == Phase::Authenticated && routine_rx(id) && self.routine_seen.contains(&id) {
+            self.routine_rx = self.routine_rx.saturating_add(1);
+            if self.routine_rx % 500 == 0 {
+                eprintln!("[iap2] {} routine messages received link={}", self.routine_rx, self.link);
+            }
+        } else if id != 0x5001 {
+            if self.phase == Phase::Authenticated && routine_rx(id) {
+                self.routine_seen.push(id);
+            }
             eprintln!(
                 "[iap2] rx=0x{id:04X} len={} phase={:?} link={}",
                 frame.len(),
@@ -1025,6 +1046,24 @@ pub(crate) fn tests_config() -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routine_messages_after_authentication_are_counted_not_logged() {
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        let route = [0x40, 0x40, 0, 6, 0x52, 0x01];
+        let _ = machine.handle(&route);
+        assert_eq!(machine.routine_rx, 0, "before authentication every message is logged");
+        authenticate(&mut machine);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        assert_eq!(machine.phase, Phase::Authenticated);
+        let _ = machine.handle(&route);
+        assert_eq!((machine.routine_rx, machine.routine_seen.clone()), (0, vec![0x5201]), "the first one is logged");
+        for _ in 0..3 {
+            let _ = machine.handle(&route);
+        }
+        assert_eq!(machine.routine_rx, 3);
+        assert!(routine_rx(0x4158) && !routine_rx(0x4300) && !routine_rx(0x4E0D) && !routine_rx(0x5702));
+    }
 
     #[test]
     fn phone_name_is_generation_local_and_gated_by_both_exchanges() {

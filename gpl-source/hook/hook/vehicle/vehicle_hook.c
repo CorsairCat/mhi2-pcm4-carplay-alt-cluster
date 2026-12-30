@@ -320,6 +320,7 @@ static size_t status_due_locked(uint64_t now, uint8_t* out, size_t out_max) {
     return n;
 }
 
+static bool veh_status_logged;
 static void send_status(const uint8_t* p, size_t n) {
     char hex[3 * 32 + 1];
     size_t i;
@@ -328,9 +329,12 @@ static void send_status(const uint8_t* p, size_t n) {
         LOG_WARN(LOG_MODULE, "VehicleStatusUpdate not queued");
         return;
     }
+    /* 0.8.0-rc3: the first one only (every send was a WARN line). */
+    if (veh_status_logged) return;
+    veh_status_logged = true;
     for (i = 0; i < n && i < 32; i++) snprintf(hex + 3 * i, 4, "%02X ", p[i]);
     hex[3 * (i ? i : 0)] = 0;
-    LOG_WARN(LOG_MODULE, "VehicleStatusUpdate sent: %s", hex);
+    LOG_WARN(LOG_MODULE, "VehicleStatusUpdate sent: %s (first; later sends not logged)", hex);
 }
 
 /* Under veh_lock: append one speed sample, return the sentence length to send (0 = none). */

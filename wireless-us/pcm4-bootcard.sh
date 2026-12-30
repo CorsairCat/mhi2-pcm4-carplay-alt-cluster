@@ -493,6 +493,10 @@ write_logs() {
     if plain_file "$ram/wifi-ap.log"; then
         tail -n 600 "$ram/wifi-ap.log" | redact > "$dir/wifi-ap.txt" 2>/dev/null || :
     fi
+    # 0.8.0-rc3: the hotspot marker the patched uaputl writes (started/stopped), at this snapshot.
+    if plain_file "$ram/hotspot"; then
+        echo "hotspot marker at ${label}s: $(sed -n 1p "$ram/hotspot")" >> "$dir/wifi-ap.txt" 2>/dev/null || :
+    fi
     tmp_copy pcm4-hmi.log 300 > "$dir/hmi-log.txt" 2>/dev/null || :
     startup_copy "$dir"
     if plain_file "$gate/hmi-threads.txt"; then

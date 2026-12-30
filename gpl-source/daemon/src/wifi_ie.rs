@@ -526,11 +526,12 @@ impl StaSample {
 
     /// Worth a log line: a station came or went, its power state changed, or
     /// the signal moved by 6 dB or more.
+    /// 0.8.0-rc3: a signal change counts from 10 dB (6 dB logged a line every few seconds).
     pub fn differs(&self, other: &Self) -> bool {
         self.stations != other.stations
             || self.power_save != other.power_save
             || self.rssi.len() != other.rssi.len()
-            || self.rssi.iter().zip(&other.rssi).any(|(a, b)| (a - b).abs() >= 6)
+            || self.rssi.iter().zip(&other.rssi).any(|(a, b)| (a - b).abs() >= 10)
     }
 
     pub fn describe(&self) -> String {

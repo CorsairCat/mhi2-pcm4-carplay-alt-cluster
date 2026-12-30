@@ -141,6 +141,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     script = root / "pcm4-bootcard.sh"
     assert script.is_file() and (root / "restore-kit/manage.sh").is_file()
     ram.mkdir(parents=True)
+    (ram / "hotspot").write_text("started\n")  # 0.8.0: patched uaputl marker
     (ram / "runtime.log").write_text(
         f"Boot: btstack held 3s for the boot decision.\nIdentity: all firmware files match.\n"
         f"peer {MAC} connected\nuap ssid=HomeNet passphrase=secret\nVIN=WP0ZZZ00ZTS000000\n")
@@ -244,7 +245,9 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert names == ["callbacks-hook.txt", "display-060s.txt", "display-180s.txt", "display-300s.txt",
                      "display-600s.txt", "display-900s.txt", "hmi-log.txt",
                      "hmi-threads-120s.txt", "runtime.txt", "snap-060s.txt", "snap-180s.txt", "snap-300s.txt",
-                     "snap-600s.txt", "snap-900s.txt", "startup-log.txt"], names
+                     "snap-600s.txt", "snap-900s.txt", "startup-log.txt", "wifi-ap.txt"], names
+    # 0.8.0-rc3: the hotspot marker at each snapshot (the last one written wins the file).
+    assert "hotspot marker at 900s: started" in (folder / "wifi-ap.txt").read_text()
     calls = (folder / "callbacks-hook.txt").read_text()
     assert "auto-deactivate skipped" in calls and "stale device-gone dropped id <id>" in calls, calls
     assert "Alice" not in calls and "460001234567890" not in calls and "Main Street" not in calls, calls

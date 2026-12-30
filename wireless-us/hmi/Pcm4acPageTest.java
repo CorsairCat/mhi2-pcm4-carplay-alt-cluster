@@ -18,7 +18,7 @@ public final class Pcm4acPageTest {
     }
 
     static String read(File f) throws Exception {
-        return Pcm4acSettings.read(f.getPath(), 256);
+        return Pcm4acSettings.read(f.getPath(), 4096);
     }
 
     static void cluster(int c) throws Exception {
@@ -274,6 +274,31 @@ public final class Pcm4acPageTest {
         panel.show();
         check(!car.isVisible() && preview(c) == k911 * 3 + 2, "reopened");
         check(Pcm4acPage.back(root, new KeyEvent(15), true) && car.isVisible() && hidden(c), "back restores");
+        /* 0.8.0-rc3: Back and open again (no screen cleanup): nothing reloaded, same URIs. */
+        int sets = c.dial[k911][2].uriSets;
+        panel.show();
+        check(c.reloaded == 0 && c.dial[k911][2].getResourceLocator() != null && c.dial[k911][2].uriSets == sets + 1
+            && preview(c) == k911 * 3 + 2, "reopen without cleanup: nothing to reload");
+        panel.close(false);
+        /* Leaving the CAR screen: stock cleanup drops every image's locator; the cached
+           screen comes back undecorated and the next open must set the previews again. */
+        int previews = 0;
+        for (int s = 0; s < c.dial.length; s++)
+            for (int m = 0; c.dial[s] != null && m < 3; m++) {c.dial[s][m].cleanup(); previews++;}
+        check(c.dial[k911][2].getResourceLocator() == null, "cleanup dropped the preview locator");
+        panel.show();
+        boolean back = true;
+        for (int s = 0; s < c.dial.length; s++)
+            for (int m = 0; c.dial[s] != null && m < 3; m++)
+                back &= c.dial[s][m].getResourceLocator() != null && Pcm4acPage.Cockpit.path(s, m).equals(c.dial[s][m].uri);
+        check(back && c.reloaded == previews && preview(c) == k911 * 3 + 2, "previews reloaded after cleanup " + c.reloaded + "/" + previews);
+        String h = read(new File("/tmp/pcm4ac-page-health"));
+        check(h.indexOf("cockpit type 5, previews reloaded " + previews + ", stock car hidden") >= 0, "open line carries the cockpit state");
+        panel.close(false);
+        h = read(new File("/tmp/pcm4ac-page-health"));
+        int lines = 0;
+        for (int i = h.indexOf('#'); i >= 0; i = h.indexOf("\n#", i + 1)) lines++;
+        check(h.startsWith("PCM4PAGE1\n#") && h.endsWith("CLOSED CarPlay page\nEND1\n") && lines == Pcm4acPage.HEALTH_KEEP, "health keeps the last 8 lines: " + lines);
         /* A stock picture hidden by the screen itself stays hidden after the page. */
         car.setVisible(false);
         panel.show();

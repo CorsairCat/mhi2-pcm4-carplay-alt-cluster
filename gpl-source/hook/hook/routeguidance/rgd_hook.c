@@ -1160,10 +1160,15 @@ static void rgd_mark_first_response(uint16_t msgid) {
 
 /* pcm4 0.7.21: numbers-only WARN trace of route frames (no road, place or
  * source names): which keys a 0x5201 carries, its state, maneuver count and
- * list.  Periodic distance/time-only frames are skipped. */
+ * list.  0.8.0-rc3: only a route state change or a source name/support
+ * frame (route start, end, app change); maneuver-list frames came about once
+ * a second on a route and filled the log. */
+static int rgd_trace_last_state = -2;
 static void rgd_trace_update(const rgd_update_t* upd) {
-    if (!(upd->present & (RGD_UPD_ROUTE_STATE | RGD_UPD_MANEUVER_COUNT | RGD_UPD_MANEUVER_LIST
-                          | RGD_UPD_SOURCE_NAME | RGD_UPD_SOURCE_SUPPORTS_RG)))
+    int state = (upd->present & RGD_UPD_ROUTE_STATE) ? (int)upd->route_state : -1;
+    bool state_changed = state != -1 && state != rgd_trace_last_state;
+    if (state != -1) rgd_trace_last_state = state;
+    if (!state_changed && !(upd->present & (RGD_UPD_SOURCE_NAME | RGD_UPD_SOURCE_SUPPORTS_RG)))
         return;
     char list[64];
     int off = 0;
@@ -1387,9 +1392,6 @@ static bool rgd_message_handler(hook_context_t* ctx, const iap2_frame_t* frame) 
                  man.driving_side,
                  (int)man.exit_angle,
                  (unsigned)man.junction_angle_count);
-        LOG_WARN(LOG_MODULE, "rgd man idx=%d type=%d",
-                 (man.present & RGD_MAN_INDEX) ? (int)man.index : -1,
-                 (man.present & RGD_MAN_TYPE) ? (int)man.maneuver_type : -1);
         rgd_cancel_pending_zero("0x5202 maneuver");
         write_bus_maneuver_partial(&man);
     }

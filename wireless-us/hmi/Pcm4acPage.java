@@ -105,9 +105,16 @@ public final class Pcm4acPage {
         try {return Pcm4acSettings.read("/mnt/app/root/pcm4-projection/page-enabled",16);}
         catch(IOException missing){return "";}
     }
+    /* 0.8.0-rc3: the last HEALTH_KEEP lines, numbered, oldest first (one
+     * line could not say what the page did before its last close). */
+    static final int HEALTH_KEEP=8;
+    private static final String[] healthLines=new String[HEALTH_KEEP];
     private static void health(String value) {
         healthWrites++;
-        try {Pcm4acSettings.write("/tmp/pcm4ac-page-health","PCM4PAGE1\n"+value+"\nEND1\n");}
+        healthLines[(healthWrites-1)%HEALTH_KEEP]="#"+healthWrites+" "+value;
+        StringBuffer text=new StringBuffer("PCM4PAGE1\n");
+        for(int i=Math.max(0,healthWrites-HEALTH_KEEP);i<healthWrites;i++)text.append(healthLines[i%HEALTH_KEEP]).append('\n');
+        try {Pcm4acSettings.write("/tmp/pcm4ac-page-health",text.append("END1\n").toString());}
         catch(IOException ignored) { }
     }
     static final int LASTMODE_TERMINAL=-1,LASTMODE_CAR=7,LASTMODE_HOME=40;
@@ -684,7 +691,8 @@ public final class Pcm4acPage {
             for(int i=0;i<rows.length;i++)if(rows[i]!=null)rows[i].setInvalid(true);
             redraw(false);
             stock.looseFocus();requestDDSFocus(this,getDDSFocusPriority());
-            health("OPEN CarPlay page; subtitles="+subtitles()+"; entry-subtitle="+(entry==null?"0":entry.subtitleFlag())+"; "+lastmodeGuard());
+            health("OPEN CarPlay page; subtitles="+subtitles()+"; entry-subtitle="+(entry==null?"0":entry.subtitleFlag())+"; "+lastmodeGuard()
+                +"; "+(cockpit==null?"cockpit off":cockpit.state()));
         }
         /** "n/m": rows (Back excluded) whose subtitle is not empty. */
         String subtitles() {
@@ -1064,7 +1072,7 @@ public final class Pcm4acPage {
             Image[][] images=new Image[Pcm4acPageArt.BOX.length][];
             for(int t=0;t<types;t++){int k=mask(t);if(images[k]==null)images[k]=new Image[3];}
             for(int s=0;s<images.length;s++)for(int m=0;images[s]!=null && m<3;m++) {
-                String path=artDir+"/pcm4ac-page-dial-"+s+"-"+m+".png";
+                String path=path(s,m);
                 byte[] png=Pcm4acPageArt.png(s,m);
                 if(!same(path,png)) {
                     // 0.6.7: written in place (truncate, write, close), then read back.
@@ -1123,6 +1131,7 @@ public final class Pcm4acPage {
         /** Shows the cockpit for a known car type; otherwise the stock picture stays. */
         void show() {
             if(shown)return;
+            reload();
             int t;
             try {t=picture.getBitmapIdx();}catch(Throwable unknown){t=-1;}
             if(t<0 || t>=types)return;
@@ -1131,6 +1140,34 @@ public final class Pcm4acPage {
             car.setVisible(false);
             if(carFade!=null){carFadeVisible=carFade.isVisible();carFade.setVisible(false);}
             shown=true;
+        }
+        /** Previews whose file the stock screen cleanup had dropped at the last show. */
+        int reloaded;
+        /**
+         * 0.8.0-rc3: leaving the CAR screen runs the stock cleanup over its
+         * tree, and Image.cleanup drops the image's resource locator. The
+         * HMI may bring the same screen object back (screen cache) without
+         * decorating it again: the cockpit (bitmap ids) loads again at its
+         * next paint, but a preview set by URI only in previews() stayed
+         * empty from then on (US MU1476 rc2: preview gone on a later open).
+         * Setting the same URI again is a no-op in stock setResourceLocator
+         * (it compares the locator), so this only repairs a cleared preview.
+         */
+        void reload() {
+            if(dial==null)return;
+            int n=0;
+            for(int s=0;s<dial.length;s++)for(int m=0;dial[s]!=null && m<3;m++) {
+                Image i=dial[s][m];
+                if(i.getResourceLocator()==null)n++;
+                i.setResourceLocatorToURI(path(s,m));
+            }
+            reloaded=n;
+        }
+        static String path(int s,int m){return artDir+"/pcm4ac-page-dial-"+s+"-"+m+".png";}
+        /** For the OPEN health line. */
+        String state() {
+            return "cockpit "+(shown?"type "+type:"not shown")+", previews "+(dial==null?"none":"reloaded "+reloaded)
+                +", stock car "+(car.isVisible()?"visible":"hidden");
         }
         /** The preview: only with the cockpit shown, a known profile and the cluster display on. */
         void preview(int p) {
