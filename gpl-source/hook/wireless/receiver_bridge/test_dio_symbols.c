@@ -226,11 +226,27 @@ int main(int argc, char **argv)
             assert(!s.cn_family);
         }
 
+        /* MU1302 (b8d5468a): MU1101 code relinked; own vtable (+0x50),
+         * location dispatch +0x2184, now-playing +0x3e80. */
+        if (eq && strncmp(label, "MU1302", (size_t)(eq - label)) == 0) {
+            assert(s.dio_manager_vptr == 0x1a65b8u && s.dio_manager_dtor == 0x15c728u);
+            assert(s.init_fn == 0x172bb4u && s.manager_new_size == 0x580u);
+            assert(s.manager_new_return == 0x172becu && s.next_new_return == 0x172c10u);
+            assert(s.iface_caller == 0x15d3dcu && s.iface_prop == 0x198b74u);
+            assert(s.stop_airplay_fn == 0x1554f8u && s.prop_dtor_release == 0x15c89cu);
+            assert(s.si_svc_vtable == 0x1a6bc8u && s.si_svc_notify_slot == 0x1a6c30u);
+            assert(s.si_loc_primary_slot == 0x1a7454u && s.si_loc_secondary_slot == 0x1a7474u);
+            assert(s.np_track == 0x127f4cu && s.np_playback == 0x127eccu && s.np_elapsed == 0x127e9cu);
+            assert(s.np_track_payload == 0x127f94u && s.np_playback_payload == 0x127f14u);
+            assert(s.np_resolve_listener == 0x1278ecu);
+            assert(!s.cn_family);
+        }
+
         /* 0.7.15: telephony getters/queues (np_elapsed - 0x38/0x80/0xb8/0x100). */
         {
             static const struct { const char *label; uint32_t elapsed; } tel[] = {
                 {"MU1476", 0x125e88u}, {"MU1502", 0x125e88u}, {"MU1394", 0x128b04u},
-                {"MU1101", 0x12401cu}, {"MU1022", 0x124014u}, {"MU0815", 0x127a40u}, {"MU0816", 0x128cacu},
+                {"MU1101", 0x12401cu}, {"MU1022", 0x124014u}, {"MU1302", 0x127e9cu}, {"MU0815", 0x127a40u}, {"MU0816", 0x128cacu},
                 {"MU0818", 0x12a3bcu},
             };
             size_t t;

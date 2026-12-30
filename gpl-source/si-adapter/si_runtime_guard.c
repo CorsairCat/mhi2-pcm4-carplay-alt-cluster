@@ -131,6 +131,15 @@ static int pcm4_mu1101_header(const struct si_cave_header *h) {
            h->connect_fn == 0x1679d4u && h->publish == 0x1851f0u;
 }
 
+/* MU1302 (train P1302, seen on a CN-market unit; 5.51.6 SR1): the MU1101 SI relinked; controller
+ * code, call sites and data at the MU1101 addresses + 8 (ER + 16). MU1476
+ * object layout and the US word test at +88 (kick 0x1808f0): no state-18
+ * release. */
+static int pcm4_mu1302_header(const struct si_cave_header *h) {
+    return h->controller_ptr == 0x1c7c48u && h->record_ctor == 0x16aea0u &&
+           h->connect_fn == 0x1679dcu && h->publish == 0x1851f8u;
+}
+
 /* MU0818 (train P0818, seen on a CN-market unit; 5.49.12 SR3): the MU0815 SI
  * with functions reordered in the low text; controller code and call sites at
  * the MU0815 addresses, data 8 bytes lower (controller pointer 0x1c6768). Same
@@ -148,7 +157,7 @@ static int pcm4_cn_family_header(const struct si_cave_header *h) {
 
 static int pcm4_any_header(const struct si_cave_header *h) {
     return pcm4_cn_family_header(h) || pcm4_mu1476_header(h) || pcm4_mu1394_header(h) ||
-           pcm4_mu1101_header(h);
+           pcm4_mu1101_header(h) || pcm4_mu1302_header(h);
 }
 
 static int pcm4_publish_layout(si_read_memory read_memory, void *ctx, int cn, uint32_t shift) {
@@ -242,7 +251,8 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
                          iap1_hook != g_iap1_hook ||
                          memcmp(&hdr, &g_cave_hdr, sizeof(hdr)))) return 0;
     int cn = pcm4_cn_family_header(&hdr);
-    uint32_t shift = (pcm4_mu0816_header(&hdr) || pcm4_mu1101_header(&hdr)) ? 8u : 0u;
+    uint32_t shift = pcm4_mu1302_header(&hdr) ? 16u :
+                     (pcm4_mu0816_header(&hdr) || pcm4_mu1101_header(&hdr)) ? 8u : 0u;
     if (pcm4_any_header(&hdr) && !pcm4_publish_layout(read_memory, ctx, cn, shift))
         return 0;
     g_dispatch_off = dispatch_off;

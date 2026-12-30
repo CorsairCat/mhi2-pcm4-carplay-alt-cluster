@@ -178,6 +178,20 @@ PCM4_MU1022_SI_SHA256 = '06a118d9e128ae159c4fe4f5613d50b1c888aa06f39c4cd3524710a
 PCM4_MU1101_STOCK_SI_SHA256 = '448b63764e21ff6c4ba4335f70bda4929121f8f824f6796843e7691f38ef8930'
 PCM4_MU1022_STOCK_SI_SHA256 = '76242328d700710a8c63cbf1d53e383358878319839f6ede39afb6dfb3667440'
 
+# MU1302 (seen on train P1302, CN-market car; 5.51.6 SR1) smartphone_integrator
+# b829f359 (the car's file d0e0e923 with the third-party FEC word at 0x48104
+# restored; predicted, not yet seen on a car): the MU1101 code relinked. Every
+# MU1101 signature, call site and the re-arm site sit at the MU1101 address + 8
+# (MU1476 + 16), except handler_event (0x126cf8 -> 0x1292f8, same bytes);
+# record_ctor and the re-arm tail differ only in BL displacements. Same object
+# layout as MU1101: job slot +0x1c, kick at 0x1808f0 with the US word test.
+PCM4_MU1302_STOCK_SI_SHA256 = 'b829f3595fcfca30f147c43482306c46c5b1a03e2acce30f0fa80b3157939fa7'
+PCM4_MU1302_REARM_POST = binascii.unhexlify('08c08ce2000c8de900c08de55ec8feebf004c4e1f4d08de2')
+PCM4_MU1302_SI_SIGNATURES = {name: (va + 8, code) for name, (va, code) in PCM4_MU1101_SI_SIGNATURES.items()}
+PCM4_MU1302_SI_SIGNATURES['handler_event'] = (0x1292f8, PCM4_MU1394_SI_SIGNATURES['handler_event'][1])
+PCM4_MU1302_SI_SIGNATURES['record_ctor'] = (0x16aea0, '70402de9170bdfed0040a0e1020bc0ed0050a0e3200080e2b051c4e10560a0e1b251c4e11450c4e51550c4e51650c4e5185084e51c5084e5bbadfeeb480084e2b9adfeeb700084e2b7adfeeb0030e0e39c5084e50400a0e1a050c4e5983084e57080bde8')
+PCM4_MU1302_SI_SITES = {us: us + 16 for us in PCM4_MU0815_SI_SITES}
+
 # MU0818 (seen on train P0818, CN-market car; rel/CLU8_ASIA, 5.49.12 SR3) smartphone_integrator
 # 9d4f4be3: the MU0815 code with functions reordered in the low text. Every
 # MU0815 signature and call site sits at its MU0815 address, except
@@ -424,9 +438,14 @@ def resolve_si(raw):
     is_pcm4_mu1101 = stock_sha256 in (PCM4_MU1101_SI_SHA256, PCM4_MU1022_SI_SHA256,
                                       PCM4_MU1101_STOCK_SI_SHA256, PCM4_MU1022_STOCK_SI_SHA256)
     is_pcm4_mu0818 = stock_sha256 == PCM4_MU0818_SI_SHA256
+    is_pcm4_mu1302 = stock_sha256 == PCM4_MU1302_STOCK_SI_SHA256
     if is_pcm4_mu0818:
         rearm_pre, rearm_new, rearm_post = (
             PCM4_MU0815_REARM_PRE, PCM4_MU1476_REARM_NEW, PCM4_MU0818_REARM_POST,
+        )
+    elif is_pcm4_mu1302:
+        rearm_pre, rearm_new, rearm_post = (
+            PCM4_MU1476_REARM_PRE, PCM4_MU1476_REARM_NEW, PCM4_MU1302_REARM_POST,
         )
     elif is_pcm4_mu1101:
         rearm_pre, rearm_new, rearm_post = (
@@ -585,16 +604,19 @@ def resolve_si(raw):
 
     # 5. Resolve all 17 masked ARM signatures
     sigs = {}
-    if is_pcm4_mu1476 or is_pcm4_mu0815 or is_pcm4_mu1394 or is_pcm4_mu0816 or is_pcm4_mu1101 or is_pcm4_mu0818:
+    if (is_pcm4_mu1476 or is_pcm4_mu0815 or is_pcm4_mu1394 or is_pcm4_mu0816 or is_pcm4_mu1101 or
+            is_pcm4_mu0818 or is_pcm4_mu1302):
         signatures = (PCM4_MU0815_SI_SIGNATURES if is_pcm4_mu0815 else
                       PCM4_MU0818_SI_SIGNATURES if is_pcm4_mu0818 else
                       PCM4_MU0816_SI_SIGNATURES if is_pcm4_mu0816 else
                       PCM4_MU1101_SI_SIGNATURES if is_pcm4_mu1101 else
+                      PCM4_MU1302_SI_SIGNATURES if is_pcm4_mu1302 else
                       PCM4_MU1394_SI_SIGNATURES if is_pcm4_mu1394 else PCM4_MU1476_SI_SIGNATURES)
         sites = (PCM4_MU0815_SI_SITES if is_pcm4_mu0815 else
                  PCM4_MU0818_SI_SITES if is_pcm4_mu0818 else
                  PCM4_MU0816_SI_SITES if is_pcm4_mu0816 else
-                 PCM4_MU1101_SI_SITES if is_pcm4_mu1101 else {})
+                 PCM4_MU1101_SI_SITES if is_pcm4_mu1101 else
+                 PCM4_MU1302_SI_SITES if is_pcm4_mu1302 else {})
         def site_at(us_address):
             return sites.get(us_address, us_address)
 

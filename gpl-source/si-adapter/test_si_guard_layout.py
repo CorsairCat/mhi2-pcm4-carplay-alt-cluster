@@ -207,8 +207,8 @@ def real_image(built, workdir, name, path):
     holders = [BASE + i for i in range(0, cave - BASE, 4)
                if struct.unpack_from("<I", mem.image, i)[0] == dispatch]
     assert len(holders) == 1, (name, holders)
-    # PCM4 controller pointer -> publish call site (MU1476, MU1394, MU1101; MU0815, MU0818, MU0816).
-    publish_site = {0x1C7C90: 0x167B04, 0x1C7C30: 0x167B04, 0x1C7C40: 0x167B0C,
+    # PCM4 controller pointer -> publish call site (MU1476, MU1394, MU1101, MU1302; MU0815, MU0818, MU0816).
+    publish_site = {0x1C7C90: 0x167B04, 0x1C7C30: 0x167B04, 0x1C7C40: 0x167B0C, 0x1C7C48: 0x167B14,
                     0x1C6770: 0x166B20, 0x1C6768: 0x166B20, 0x1C6778: 0x166B28}.get(controller_ptr)
     pcm4 = publish_site is not None
     impl_offset = 0xC44 if pcm4 else 0xCC4

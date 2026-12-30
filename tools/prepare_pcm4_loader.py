@@ -20,7 +20,9 @@ EXPECTED={'0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706',
           # 0.7.14: MU0818 (MU0815 code rebuilt; same RPATH form).
           '12acacae81881be7e8c55c50c5a32b5e06742e3888fc89ac2bf8318c91750775',
           # 0.7.20: MU1022 (MU1101 code relinked; same RPATH form).
-          '5b2814bc5907983d1c1bd63eaad91d374646832bef5c2f205bbd3c4484031189'}
+          '5b2814bc5907983d1c1bd63eaad91d374646832bef5c2f205bbd3c4484031189',
+          # 0.8.0: MU1302 (MU1101 code relinked; same RPATH form).
+          'b8d5468a4d260e02ee92ec7ac7c4cb2c0a854264399a69073f0039e108813bc9'}
 DEPENDENCY=b'/mnt/app/root/pcm4-projection/libpcm4-carplay.so'
 
 def patch(source):

@@ -431,6 +431,7 @@ def package(region, output):
     base_rows = set(files[PREFIX + "factory.sha256"][0].decode().splitlines())
     # 0.8.0: the MU1101 and MU1022 base cards were built from a car's FEC-patched
     # SI (then taken for the factory file); their SI row names the patched file.
+    # The MU1302 base card (0.8.0) names the stock file.
     if base_rows != factory_rows(conf["factory_si_sha256"]) and not (
             patched_si and base_rows == factory_rows(patched_si)):
         raise ValueError(f"The base card is not a {region} card (factory.sha256).")
@@ -1046,7 +1047,10 @@ def identity_manifest(files, conf):
 # libutil.
 # 0.7.20: mu1022 is the MU1101 code relinked; it differs from MU1101 in
 # factory btstack and SI, stock dio_manager, libutil and lsd.jxe.
-UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101", "mu0818", "mu1022")
+# 0.8.0: mu1302 is the MU1101 code relinked as well; it differs from MU1101
+# and MU1022 in factory btstack and SI, stock dio_manager, libutil, lsd.jxe
+# and iap2.cfg.
+UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101", "mu0818", "mu1022", "mu1302")
 SELECT = "pcm4-select/"
 SELECT_SCRIPTS = {"select.sh": "region-select.sh", "identity-check.sh": "identity-check.sh"}
 
@@ -1224,9 +1228,9 @@ wired CarPlay files) and removes the add-ons. Restart PCM once.
 - Restore factory firewall: the firewall only, then restart
 - Verify SD1 writes
 """
-UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (MU0815, MU0816, MU0818, MU1022, MU1101, MU1394, MU1476, MU1502)
+UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (MU0815, MU0816, MU0818, MU1022, MU1101, MU1302, MU1394, MU1476, MU1502)
 
-One SD card for eight firmware profiles. Every PCM4 menu action first runs
+One SD card for nine firmware profiles. Every PCM4 menu action first runs
 pcm4-select/select.sh on MMX. It hashes every file listed in each profile's
 pcm4-select/profiles/<profile>/identity.manifest (the firmware libraries,
 binaries, HMI image, iAP2 config and PF profiles the CarPlay stack patches,

@@ -6,6 +6,7 @@
     derive_relinked_base.py mu1101 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
     derive_relinked_base.py mu0818 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
     derive_relinked_base.py mu1022 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
+    derive_relinked_base.py mu1302 PARENT_BASE.zip SI_IMAGE STOCK_DIO OUTPUT.zip
 
 MU0816 (seen on train MHI2_JP_POG11_P0816, rel/CLU8_ASIA, 5.49.12 SR3; export
 from a JP-market car) is the MU0815 code relinked: libairplay, NvSS, NvMedia,
@@ -37,6 +38,14 @@ MU1101. Its btstack (build strings and two trace immediates),
 smartphone_integrator (one function rebuilt in place; same addresses),
 dio_manager (relinked), libutil (two bytes) and lsd.jxe differ. Parent: the
 MU1101 base card.
+
+MU1302 (seen on train MHI2_CN_POG11_P1302, 5.51.6 SR1; export from a CN-market
+car; 0.8.0) is the MU1101 code relinked: libairplay, NvSS, NvMedia audio, the
+PF profiles, mm-ipod, the iAP2 files and the Wi-Fi files equal MU1101. Its
+btstack (build strings and the two trace immediates), smartphone_integrator
+(MU1101 + 8; the car's file carries the third-party FEC word, the base card
+records the file with it restored, b829f359), dio_manager (relinked),
+libutil, lsd.jxe and iap2.cfg differ. Parent: the MU1101 base card.
 
 For each, the parent card gets this firmware's own:
   - SI image (si_wireless_patcher.py MU0816 / MU1101 mode, SIHX ABI 3 cave);
@@ -177,6 +186,33 @@ PROFILES = {
             # wireless SI image
             "358764108f7e0822aefd8a52edd0e7de73cbe562f138858ff5de87380cb93b10":
                 "32eb7d36c122eb2c5d05b6697ead9b2202e6cafe781fbe5ee18b5aba9818fb5d",
+        },
+    },
+    "mu1302": {
+        "parent": "87c304b97ae1112394dd121a512799afdac5b8150260ba0d874ba54d8b104be0",  # MU1101 base
+        "train": "MHI2_CN_POG11_P1302",
+        "mu": "1302",
+        # The 0.8.0 SI image (si_wireless_patcher.py MU1302 mode on b829f359);
+        # package_region puts the same file on the card as region_si.
+        "si_image": "f68cb504b4eabdb5cabafd239bb11d8c42690dfc312e5e6ecc27fbea0fea872c",
+        "stock_dio": "b8d5468a4d260e02ee92ec7ac7c4cb2c0a854264399a69073f0039e108813bc9",
+        "wired_dio": "59da88b3e97a2e9ca009b77226e0dd6971eb01e91ff513bd89cb65a8cf943d51",
+        "swaps": {
+            # factory btstack
+            "5fd2c581d2dad788812d2758ff4c99fbadc29e31baf3d9e53f35ea3dff8ae64c":
+                "d358aeca60f0146e06bb3a30e1f81bcde0a7cf4161245cc5c535ba052ebf9295",
+            # factory smartphone_integrator (MU1302: the FEC word restored)
+            "b33dd55be332652ced99cfb8fec742ed79cff4462b6e59698184448477bc903b":
+                "b829f3595fcfca30f147c43482306c46c5b1a03e2acce30f0fa80b3157939fa7",
+            # stock dio_manager
+            "17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5":
+                "b8d5468a4d260e02ee92ec7ac7c4cb2c0a854264399a69073f0039e108813bc9",
+            # wired dio_manager
+            "c0e5d47adc3b0d19360b26f8cd95aa707f89247f7f3410d3a8bd823de2853561":
+                "59da88b3e97a2e9ca009b77226e0dd6971eb01e91ff513bd89cb65a8cf943d51",
+            # wireless SI image
+            "358764108f7e0822aefd8a52edd0e7de73cbe562f138858ff5de87380cb93b10":
+                "f68cb504b4eabdb5cabafd239bb11d8c42690dfc312e5e6ecc27fbea0fea872c",
         },
     },
 }

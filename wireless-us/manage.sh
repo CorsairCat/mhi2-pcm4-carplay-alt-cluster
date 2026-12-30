@@ -218,7 +218,7 @@ verify_saved_services() {
     done
 }
 
-# 0.7.4 (0.8.0: also MU0818, MU1101, MU1022): the factory SI is the profile's
+# 0.7.4 (0.8.0: also MU0818, MU1101, MU1022, MU1302): the factory SI is the profile's
 # known FEC-patched variant (factory.sha256 alternate column). Wireless runs
 # our SI built from the stock file, without that patch; the user's own SI stays
 # the wired copy. Warning only.
