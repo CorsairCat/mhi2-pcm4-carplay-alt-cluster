@@ -8,6 +8,7 @@ mod handover;
 mod wifi_settle;
 mod np_keepalive;
 mod location_link;
+mod first_pair;
 /// 0.6.12: NowPlaying frames seen on the RFCOMM link (log rate only).
 static NP_RFCOMM_RX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub mod carplay_control;
@@ -825,46 +826,6 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         action.rfcomm_started = true;
     }
     Ok(action)
-}
-
-const NEW_PROBE_DEFER_MS: u64 = 20_000;
-
-/// Short-lived buffer for an MMI-initiated new-peer BT probe that arrived while
-/// the bridge/receiver was transiently occupied (e.g. previous session tearing down).
-#[derive(Default)]
-struct PendingNewProbe {
-    slot: Option<([u8; 6], u64)>,
-}
-
-impl PendingNewProbe {
-    fn defer(&mut self, peer: [u8; 6], now_ms: u64) {
-        self.slot = Some((peer, now_ms.saturating_add(NEW_PROBE_DEFER_MS)));
-    }
-
-    fn clear(&mut self) {
-        self.slot = None;
-    }
-
-    fn forget_peer(&mut self, key: &str) {
-        if let Some(addr) = bt_reconnect::sdk_address(key) {
-            if self.slot.is_some_and(|(peer, _)| peer == addr) {
-                self.slot = None;
-            }
-        }
-    }
-
-    fn take_ready(&mut self, now_ms: u64, occupied: bool) -> Option<[u8; 6]> {
-        if let Some((_, deadline)) = self.slot {
-            if now_ms > deadline {
-                self.slot = None;
-                return None;
-            }
-        }
-        if occupied {
-            return None;
-        }
-        self.slot.take().map(|(peer, _)| peer)
-    }
 }
 
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
@@ -1750,6 +1711,27 @@ const RFCOMM_DISCONNECT_RETRY_MS: u64 = 5_000;
 /// watchdog for this long (its first session normally starts well within it).
 const PAIR_TAG_MS: u64 = 10 * 60_000;
 
+/// 0.8.0 (first_pair.rs): the car is about to cancel a new-peer round (pause, in
+/// use, or another phone's link). A phone with a pair tag keeps its call until the
+/// car is free; `owner` is the phone that now holds the car (its own link is a
+/// success, not a cancel).
+fn keep_cancelled_first_pair_call(
+    queue: &mut first_pair::CallQueue,
+    bt_reconnect: &bt_reconnect::BtReconnect,
+    pair_tagged: &[([u8; 6], u64)],
+    owner: Option<[u8; 6]>,
+    now_ms: u64,
+    why: &str,
+) {
+    let Some(peer) = bt_reconnect.probe_address() else { return };
+    if owner == Some(peer) {
+        return;
+    }
+    if let Some(until) = first_pair::pair_until(pair_tagged, peer, now_ms, PAIR_TAG_MS) {
+        queue.defer(peer, now_ms, Some(until), why);
+    }
+}
+
 fn rfcomm_disconnect_due(sent: Option<(u32, u64)>, generation: u32, now_ms: u64) -> bool {
     match sent {
         None => true,
@@ -1791,7 +1773,10 @@ fn serve_stream_inner<
     let mut bt_probe = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_probe".into());
     // r6: the CN HMI writes this when a phone is deleted from the PCM's device list.
     let mut bt_forget = uap_watch::BtForgetWatcher::new("/tmp/carplay_bt_forget".into());
-    let mut pending_new_probe = PendingNewProbe::default();
+    // 0.8.0: new-peer calls waiting for a free car (first_pair.rs; was PendingNewProbe).
+    let mut pending_new_probe = first_pair::CallQueue::default();
+    // 0.8.0: when the current RFCOMM link opened (first_pair::OpenLink::age_ms).
+    let mut link_opened_at: u64 = 0;
     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
     // 0.6.17: stall watchdog on every RFCOMM link (stall_watch.rs; was phone_dial.rs).
     let mut stall = stall_watch::StallWatch::default();
@@ -1937,6 +1922,17 @@ fn serve_stream_inner<
                                 eprintln!("[wireless-bt] RFCOMM gen={generation} was dialled by the phone");
                             }
                         }
+                        if link.generation().is_some() {
+                            link_opened_at = time_ms();
+                            keep_cancelled_first_pair_call(
+                                &mut pending_new_probe,
+                                &bt_reconnect,
+                                &pair_tagged,
+                                new_peer,
+                                time_ms(),
+                                "another phone's link opened",
+                            );
+                        }
                         handle_rfcomm_generation_change(
                             stream,
                             time_ms(),
@@ -2033,7 +2029,7 @@ fn serve_stream_inner<
             eprintln!("[wireless] forgetting peer deleted from MMI: {key}");
             recovery::remove_peer_name(&policy_path, &key);
             lost_link.forget_peer(&key);
-            pending_new_probe.forget_peer(&key);
+            pending_new_probe.forget_key(&key);
             if let Some(addr) = bt_reconnect::sdk_address(&key) {
                 stall.forget_peer(addr);
                 handover.forget_peer(addr);
@@ -2058,6 +2054,7 @@ fn serve_stream_inner<
         {
             rejects.reject(addr, reason, &key);
             pair_tagged.retain(|(p, _)| *p != addr);
+            pending_new_probe.forget(addr);
         }
         if rejects.has_policy_off() && now_ms >= policy_check_at {
             policy_check_at = now_ms.saturating_add(2_000);
@@ -2154,6 +2151,14 @@ fn serve_stream_inner<
                 handover.car_paused();
                 #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
+                keep_cancelled_first_pair_call(
+                    &mut pending_new_probe,
+                    &bt_reconnect,
+                    &pair_tagged,
+                    None,
+                    now_ms,
+                    "car paused",
+                );
                 if let Some(cancel) = bt_reconnect.tick(now_ms, true, &policy_path) {
                     stream.write_all(&cancel.encode()?)?;
                 }
@@ -2287,9 +2292,18 @@ fn serve_stream_inner<
             settle_hold: link.generation().is_some_and(wifi_settle::holding),
             offered: machine.as_ref().is_some_and(|m| m.carplay_offered()),
         };
+        // 0.8.0: a session for a phone ends any call still waiting for it.
+        if dial_started
+            && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
+        {
+            pending_new_probe.forget(addr);
+        }
+        // 0.8.0: not for a link the car is closing (pairing-window takeover):
+        // the phone keeps its pair tag for the car's own dial.
         if stall_view.status == stall_watch::Status::Unavailable
             && let Some(addr) = current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key))
             && !stall_unavailable.contains(&addr)
+            && !rfcomm_disconnect_sent.is_some_and(|(g, _)| Some(g) == link.generation())
         {
             eprintln!(
                 "[wireless-stall] {}: unavailable or declined; no stall probe or redial for it this drive (link left open)",
@@ -3039,11 +3053,11 @@ fn serve_stream_inner<
                             receiver_control::PeerIdentity::from_sdk_address(peer).key
                         );
                     }
-                    Some(peer)
+                    Some((peer, pair))
                 }
                 None => None,
             };
-            if let Some(peer) = new_probe {
+            if let Some((peer, pair)) = new_probe {
                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
                 // Deleted earlier this trip and back in the bonded list: paired again.
                 if let Some(i) = deleted_this_trip.iter().position(|p| *p == peer) {
@@ -3065,17 +3079,57 @@ fn serve_stream_inner<
                     uplink_gate.mark_ready("new-peer bt probe");
                 }
                 waiting_for_hmi = false;
+                // 0.8.0: the phone's own link with no session (it said CarPlay is
+                // unavailable, or never offered it) would hold this call until it ran
+                // out. A pairing-window or first-pairing call takes that link over:
+                // the car closes it and dials the phone, so iOS asks again.
+                let open_link = first_pair::OpenLink {
+                    peer: current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key)),
+                    session: recovery.is_session_active()
+                        || !pending_starts.is_empty()
+                        || tunnel.generation().is_some()
+                        || receiver.is_media_active()
+                        || receiver.is_wired_active(),
+                    offered: machine.as_ref().is_some_and(|m| m.carplay_offered()),
+                    awaiting_user,
+                    available: car.is_available(),
+                    recovering: stall.recovering() || lost_link.is_busy() || lost_link.has_manual_priority(),
+                    unavailable: machine.as_ref().and_then(|m| m.wireless_status()) == Some(false),
+                    age_ms: now_ms.saturating_sub(link_opened_at),
+                };
                 if !occupied {
-                    pending_new_probe.clear();
+                    pending_new_probe.forget(peer);
                     if let Some(cancel) =
                         bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
                     {
                         stream.write_all(&cancel.encode()?)?;
                     }
+                } else if first_pair::window_takes_link(peer, pair, open_link)
+                    && let Some(generation) = link.generation()
+                {
+                    if rfcomm_disconnect_due(rfcomm_disconnect_sent, generation, now_ms) {
+                        eprintln!(
+                            "[wireless-bt] closing RFCOMM gen={generation} peer={} (its own link has no session; pairing-window call); the car dials it",
+                            peer_id.key
+                        );
+                        let frame = BridgeFrame {
+                            kind: TYPE_DISCONNECTED,
+                            generation,
+                            data: Vec::new(),
+                        };
+                        stream.write_all(&frame.encode()?)?;
+                        rfcomm_disconnect_sent = Some((generation, now_ms));
+                    }
+                    let until = first_pair::pair_until(&pair_tagged, peer, now_ms, PAIR_TAG_MS);
+                    pending_new_probe.defer(peer, now_ms, until, "its own link is being closed");
                 } else {
-                    pending_new_probe.defer(peer, now_ms);
+                    let until = first_pair::pair_until(&pair_tagged, peer, now_ms, PAIR_TAG_MS);
+                    pending_new_probe.defer(peer, now_ms, until, "car busy");
                 }
-            } else if let Some(peer) = pending_new_probe.take_ready(now_ms, occupied) {
+            } else if let Some(peer) = pending_new_probe.take_ready(
+                now_ms,
+                !occupied && car.is_available() && !waiting_for_hmi && !awaiting_user,
+            ) {
                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
                 eprintln!(
                     "[wireless-bt] dispatching deferred new-peer BT probe for {}",
@@ -3118,9 +3172,21 @@ fn serve_stream_inner<
         if car_paused && bt_reconnect.dial_due(now_ms) {
             let _ = gate.allow(car.state(), coordinator::Act::Dial);
         }
+        let dial_suppressed = occupied || !car.is_available();
+        if !waiting_for_hmi && !car_paused && dial_suppressed {
+            // 0.8.0: the tick below cancels a new-peer round; keep a first-pairing call.
+            keep_cancelled_first_pair_call(
+                &mut pending_new_probe,
+                &bt_reconnect,
+                &pair_tagged,
+                current_peer.as_ref().and_then(|p| bt_reconnect::sdk_address(&p.key)),
+                now_ms,
+                "car in use",
+            );
+        }
         if !waiting_for_hmi
             && !car_paused
-            && let Some(frame) = bt_reconnect.tick(now_ms, occupied || !car.is_available(), &policy_path)
+            && let Some(frame) = bt_reconnect.tick(now_ms, dial_suppressed, &policy_path)
         {
             if frame.kind == TYPE_CONNECT_REQUEST {
                 let addr: [u8; 6] = frame.data.as_slice().try_into().unwrap();
@@ -5502,38 +5568,6 @@ mod tests {
         std::fs::write(&dhcp_opts, "3\n").unwrap();
         assert!(!new_gate().is_waiting_with(1, true, false));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn pending_new_probe_defers_across_occupied_expires_and_forgets_peer() {
-        let peer_a = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
-        let peer_b = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
-        let mut pending = PendingNewProbe::default();
-
-        // While occupied, probe stays buffered and is dispatched once idle inside TTL.
-        pending.defer(peer_a, 1_000);
-        assert_eq!(pending.take_ready(2_000, true), None);
-        assert_eq!(pending.take_ready(2_000, false), Some(peer_a));
-        assert_eq!(pending.take_ready(2_001, false), None);
-
-        // Past NEW_PROBE_DEFER_MS TTL, stale probe is discarded cleanly.
-        pending.defer(peer_a, 10_000);
-        assert_eq!(
-            pending.take_ready(10_000 + NEW_PROBE_DEFER_MS + 1, false),
-            None
-        );
-
-        // Forgetting the buffered peer clears only that peer.
-        pending.defer(peer_a, 50_000);
-        pending.forget_peer("bt:11:12:13:14:15:16");
-        assert_eq!(pending.take_ready(51_000, true), None);
-        pending.forget_peer("bt:01:02:03:04:05:06");
-        assert_eq!(pending.take_ready(51_000, false), None);
-
-        // A newer probe overwrites an older buffered probe.
-        pending.defer(peer_a, 60_000);
-        pending.defer(peer_b, 61_000);
-        assert_eq!(pending.take_ready(62_000, false), Some(peer_b));
     }
 
     #[test]

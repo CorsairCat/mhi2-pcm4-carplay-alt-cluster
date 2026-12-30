@@ -409,6 +409,15 @@ impl BtReconnect {
         cancel
     }
 
+    /// 0.8.0: the phone of a new-peer round still queued or dialling, read before
+    /// the car cancels it (first_pair::CallQueue keeps a first-pairing call).
+    pub fn probe_address(&self) -> Option<[u8; 6]> {
+        match self.phase {
+            Phase::QueuedProbe { address, .. } | Phase::ActiveProbe { address, .. } => Some(address),
+            _ => None,
+        }
+    }
+
     pub fn connected(&mut self) {
         self.phase = Phase::Idle;
     }
@@ -867,6 +876,37 @@ mod tests {
             assert_eq!(frame.data, peer);
         }
         t + REQUEST_LIFETIME_MS
+    }
+
+    #[test]
+    fn cancelled_first_pair_round_can_be_kept_and_made_again() {
+        // 0.8.0: the loop reads probe_address() before a pause or in-use tick
+        // cancels the round, keeps the call (first_pair::CallQueue), and triggers
+        // it again once the car is free: a full round, dialled from the start.
+        let p = std::env::temp_dir().join(format!("mhi2q-bt-reconnect-keep-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let phone = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02];
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        assert_eq!(retry.probe_address(), None);
+        assert_eq!(retry.trigger_new_peer_probe(100, phone, &p), None);
+        assert_eq!(retry.probe_address(), Some(phone), "queued round");
+        let first = retry.tick(100 + PROBE_INITIAL_DELAY_MS, false, &p).unwrap();
+        assert_eq!(first.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(retry.probe_address(), Some(phone), "dialling round");
+        // Car in use or paused: the tick cancels the dial and the round is gone.
+        let cancel = retry.tick(2_000, true, &p).unwrap();
+        assert_eq!(cancel.kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.probe_address(), None);
+        assert_eq!(retry.tick(60_000, false, &p), None, "nothing dials on its own");
+        // The kept call goes out again when the car is free.
+        assert_eq!(retry.trigger_new_peer_probe(60_000, phone, &p), None);
+        let again = retry.tick(60_000 + PROBE_INITIAL_DELAY_MS, false, &p).unwrap();
+        assert_eq!(again.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(again.data, phone.to_vec());
+        // A link opening ends the round (connected): nothing left to keep.
+        retry.connected();
+        assert_eq!(retry.probe_address(), None);
     }
 
     #[test]
