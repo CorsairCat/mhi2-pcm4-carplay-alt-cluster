@@ -1,5 +1,13 @@
 # Porsche PCM4 Wireless CarPlay and Cluster Projection
 
+> [!CAUTION]
+> **MU1101 and MU1022 owners on any version before 0.8.0-rc4: please update.**
+> Until 0.8.0-rc3, the wireless `smartphone_integrator` on the MU1101 and MU1022 cards was built from a car file that, as we found later, carried a third-party FEC unlock, so our card installed that unlock too. From 0.8.0-rc4 the card ships a copy built from the stock file.
+> - **Before updating**, make sure CarPlay is enabled properly with M.I.B. (GEM > m.i.b. > add FECs / CP/AA coding, FEC `00060800`). If your CarPlay only worked through the unlock, wireless CarPlay will be refused after the update until you do.
+> - Then select **Install or upgrade CarPlay** with the new card and restart the PCM. Pairing and settings are kept.
+>
+> **MU1101 / MU1022 车主（0.8.0-rc4 之前的任何版本）请更新。** 之前卡里的无线 `smartphone_integrator` 由一份带第三方 FEC 破解的车机文件生成，安装时也一并装入了该破解。0.8.0-rc4 起改为由原厂文件生成。更新前请先用 M.I.B. 正式开通 CarPlay（FEC `00060800`），否则更新后无线 CarPlay 可能被拒绝。
+
 > [!WARNING]
 > **CarPlay enabled by a patched `smartphone_integrator`? Enable it again with M.I.B. before using wireless CarPlay.**
 > Many CN cars had CarPlay switched on by a third-party tool that changes one instruction in the PCM's `smartphone_integrator` so that every feature code (FEC) reads as granted, instead of proper FEC coding.
