@@ -73,7 +73,7 @@ All of these are covered by the one v0.7.12 card: wired CarPlay with the cluster
 | Region | PCM4 firmware | Tested in a car |
 | --- | --- | --- |
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes |
-| CN | `MHI2_CN_POG11_P1022` / MU1022 | No (from 0.7.20) |
+| CN | `MHI2_CN_POG11_P1022` / MU1022 | Yes |
 | CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes |
 | CN | `MHI2_CN_POG11_P1302` / MU1302 | No (from 0.8.0) |
 | CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes |
