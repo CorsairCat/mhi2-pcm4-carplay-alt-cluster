@@ -235,10 +235,10 @@ public final class ClusterTbt implements Runnable {
                 }
                 write(g, o, u);
                 applied++;
-                String d = o.describe();
-                if (!d.equals(last)) {
-                    last = d;
-                    log("tbt " + d);
+                String shape = o.shape();
+                if (!shape.equals(last)) {               // 0.8.0: not on distance/time alone
+                    last = shape;
+                    log("tbt " + o.describe());
                 }
             } else if (g.owned()) {
                 releaseGate(g, !on ? "switch-off" : o.reason != null ? o.reason : "route-end:" + o.routeState);

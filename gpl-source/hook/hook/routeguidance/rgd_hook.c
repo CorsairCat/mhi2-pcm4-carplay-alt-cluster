@@ -1162,13 +1162,35 @@ static void rgd_mark_first_response(uint16_t msgid) {
  * source names): which keys a 0x5201 carries, its state, maneuver count and
  * list.  0.8.0-rc3: only a route state change or a source name/support
  * frame (route start, end, app change); maneuver-list frames came about once
- * a second on a route and filled the log. */
+ * a second on a route and filled the log.  0.8.0: only a changed source. */
 static int rgd_trace_last_state = -2;
+/* 0.8.0: iOS repeats the source name and support flag in every frame, so
+ * "present" let each frame through (about one line a second, MU1101 rc4
+ * log). Only a changed name (length + FNV-1a) or flag is a source event. */
+static uint32_t rgd_trace_last_source = 0;
+static int rgd_trace_last_rg = -2;
+static uint32_t rgd_trace_source_key(const char* s) {
+    uint32_t h = 2166136261u;
+    size_t n = strlen(s);
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    return (h ^ (uint32_t)n) | 1u;
+}
 static void rgd_trace_update(const rgd_update_t* upd) {
     int state = (upd->present & RGD_UPD_ROUTE_STATE) ? (int)upd->route_state : -1;
     bool state_changed = state != -1 && state != rgd_trace_last_state;
     if (state != -1) rgd_trace_last_state = state;
-    if (!state_changed && !(upd->present & (RGD_UPD_SOURCE_NAME | RGD_UPD_SOURCE_SUPPORTS_RG)))
+    bool source_changed = false;
+    if (upd->present & RGD_UPD_SOURCE_NAME) {
+        uint32_t key = rgd_trace_source_key(upd->source_name);
+        if (key != rgd_trace_last_source) source_changed = true;
+        rgd_trace_last_source = key;
+    }
+    if (upd->present & RGD_UPD_SOURCE_SUPPORTS_RG) {
+        int rg = (int)upd->source_supports_route_guidance;
+        if (rg != rgd_trace_last_rg) source_changed = true;
+        rgd_trace_last_rg = rg;
+    }
+    if (!state_changed && !source_changed)
         return;
     char list[64];
     int off = 0;

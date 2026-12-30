@@ -174,6 +174,13 @@ public final class ClusterTbtTest {
         /* log text: numbers only */
         String d = TbtMapper.compute(route(ACTIVE), 0).describe();
         check(d.indexOf("Secret") < 0 && d.indexOf("Private") < 0 && d.indexOf("road=11 to=14") > 0, d);
+        /* 0.8.0: the logged shape ignores distances and time, not the state or arrow */
+        TbtOutput a = TbtMapper.compute(route(ACTIVE), 0), b = TbtMapper.compute(route(ACTIVE), 0);
+        b.maneuverMeters = a.maneuverMeters + 7; b.destinationMeters = a.destinationMeters + 7; b.remainingSeconds = a.remainingSeconds + 60;
+        check(a.shape().equals(b.shape()) && !a.describe().equals(b.describe()), "shape ignores distances");
+        check(a.shape().indexOf("dm=") < 0 && a.shape().indexOf(" ms=") > 0, a.shape());
+        b.maneuverState = a.maneuverState + 1;
+        check(!a.shape().equals(b.shape()), "shape follows the maneuver state");
     }
 
     static boolean eq(int[] v, int main, int dir) { return v[0] == main && v[1] == dir; }
@@ -550,6 +557,6 @@ public final class ClusterTbtTest {
         System.out.println("ClusterTbtTest: ok (parser: malformed, truncated, slot records, generation, route end, bounds; "
             + "mapper: maneuvers, future types, roundabouts, lanes, state, time; stock formatter units; "
             + "patched setCombiService gate; stock function-sync order; socket server: foreign frames, dedupe, route end replay, phone change, "
-            + "disconnect, reconnect epochs, newest link wins, bad magic, switch; bounded numeric log)");
+            + "disconnect, reconnect epochs, newest link wins, bad magic, switch; bounded numeric log, logged only on a shape change)");
     }
 }
