@@ -1,15 +1,5 @@
 # Porsche PCM4 Wireless CarPlay and Cluster Projection
 
-> [!CAUTION]
-> **CarPlay enabled by a patched `smartphone_integrator`? MU1101 or MU1022 car? Read this first.**
->
-> Many CN cars had CarPlay switched on by a third-party patch to `smartphone_integrator` that forces every feature code (FEC) on. Our wireless CarPlay runs a copy built from the stock file, without that patch.
-> - **Enable CarPlay properly with M.I.B. first:** GEM > m.i.b. > add FECs / CP/AA coding (FEC `00060800`; [guide](https://stormeye818.github.io/porsche-carplay-tool/)). Without it, wireless CarPlay may be refused.
-> - **MU1101 and MU1022, any version before 0.8.0-rc4:** our earlier cards installed that patch with wireless CarPlay. Enable CarPlay with M.I.B., then update.
-> - The card accepts the stock file and the known patched files (MU0818, MU1101, MU1022, MU1502) and warns when your car has a patched one. Wired CarPlay keeps your own file; **Restore stock** puts everything back.
->
-> **中文：** 许多国内车辆的 CarPlay 是用第三方修改的 `smartphone_integrator`（强制所有 FEC 生效）开通的。本项目的无线 CarPlay 使用由原厂文件生成的版本，不含该修改。请先用 M.I.B. 正式开通 CarPlay（FEC `00060800`），否则无线 CarPlay 可能被拒绝。**MU1101 / MU1022 车主**：0.8.0-rc4 之前的卡会把该修改一并装入，请先用 M.I.B. 开通，再更新。
-
 [![Latest release](https://img.shields.io/github/v/release/CorsairCat/mhi2-pcm4-carplay-alt-cluster?sort=date&label=latest%20release)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest)
 [![Latest pre-release](https://img.shields.io/github/v/release/CorsairCat/mhi2-pcm4-carplay-alt-cluster?include_prereleases&sort=date&label=pre-release&color=orange)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases)
 [![Total release downloads](https://img.shields.io/github/downloads/CorsairCat/mhi2-pcm4-carplay-alt-cluster/total?label=release%20downloads)](https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases)
@@ -22,6 +12,16 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 > - 无论原样出售，还是改界面、换名后出售，都必须向买家提供完整源代码（[`gpl-source/`](gpl-source/README.md)）；闭源或换牌出售属违法。基于 [M.I.B.](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash)（GPL-2.0）的作品同样适用。
 > - 自称保时捷工程师出售"新版 PCM4 系统"的都是假的：真正的固件升级会改变 MU 版本号。各地区最新固件约为 MU15xx，大众集团已停止 MIB2H 平台开发，不会再有新固件。K1234 类似的是SW Train号，通常与MU会一起更新。
 > - 所谓"1703"版本，多为用 M.I.B. 换图标，但会把 1703 写入保存软件版本的 EEPROM，可能影响之后的正式升级。
+
+> [!CAUTION]
+> **CarPlay enabled by a patched `smartphone_integrator`? MU1101 or MU1022 car? Read this first.**
+>
+> Many CN cars had CarPlay switched on by a third-party patch to `smartphone_integrator` that forces every feature code (FEC) on. Our wireless CarPlay runs a copy built from the stock file, without that patch.
+> - **Enable CarPlay properly with M.I.B. first:** GEM > m.i.b. > add FECs / CP/AA coding (FEC `00060800`; [guide](https://stormeye818.github.io/porsche-carplay-tool/)). Without it, wireless CarPlay may be refused.
+> - **MU1101 and MU1022, any version before 0.8.0-rc4:** our earlier cards installed that patch with wireless CarPlay. Enable CarPlay with M.I.B., then update.
+> - The card accepts the stock file and the known patched files (MU0818, MU1101, MU1022, MU1502) and warns when your car has a patched one. Wired CarPlay keeps your own file; **Restore stock** puts everything back.
+>
+> **中文：** 许多国内车辆的 CarPlay 是用第三方修改的 `smartphone_integrator`（强制所有 FEC 生效）开通的。本项目的无线 CarPlay 使用由原厂文件生成的版本，不含该修改。请先用 M.I.B. 正式开通 CarPlay（FEC `00060800`），否则无线 CarPlay 可能被拒绝。**MU1101 / MU1022 车主**：0.8.0-rc4 之前的卡会把该修改一并装入，请先用 M.I.B. 开通，再更新。
 
 ## Contents
 
