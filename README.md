@@ -68,11 +68,12 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-All of these are covered by the one v0.7.12 card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
+All of these are covered by the one 0.8.0 universal card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
 
 | Region | PCM4 firmware | Tested in a car |
 | --- | --- | --- |
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes |
+| CN | `MHI2_CN_POG11_P0818` / MU0818 | Yes |
 | CN | `MHI2_CN_POG11_P1022` / MU1022 | Yes |
 | CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes |
 | CN | `MHI2_CN_POG11_P1302` / MU1302 | No (from 0.8.0) |
