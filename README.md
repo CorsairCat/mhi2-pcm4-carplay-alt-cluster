@@ -19,7 +19,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 > Many CN cars had CarPlay switched on by a third-party patch to `smartphone_integrator` that forces every feature code (FEC) on. Our wireless CarPlay runs a copy built from the stock file, without that patch.
 > - **Enable CarPlay properly with M.I.B. first:** GEM > m.i.b. > add FECs / CP/AA coding (FEC `00060800`; [guide](https://stormeye818.github.io/porsche-carplay-tool/)). Without it, wireless CarPlay may be refused.
 > - **MU1101 and MU1022, any version before 0.8.0-rc4:** our earlier cards installed that patch with wireless CarPlay. Enable CarPlay with M.I.B., then update.
-> - The card accepts the stock file and the known patched files (MU0818, MU1101, MU1022, MU1502) and warns when your car has a patched one. Wired CarPlay keeps your own file; **Restore stock** puts everything back.
+> - The card accepts the stock file and the known patched files (MU0818, MU1101, MU1022, MU1302, MU1502) and warns when your car has a patched one. Wired CarPlay keeps your own file; **Restore stock** puts everything back.
 >
 > **中文：** 许多国内车辆的 CarPlay 是用第三方修改的 `smartphone_integrator`（强制所有 FEC 生效）开通的。本项目的无线 CarPlay 使用由原厂文件生成的版本，不含该修改。请先用 M.I.B. 正式开通 CarPlay（FEC `00060800`），否则无线 CarPlay 可能被拒绝。**MU1101 / MU1022 车主**：0.8.0-rc4 之前的卡会把该修改一并装入，请先用 M.I.B. 开通，再更新。
 
@@ -75,6 +75,7 @@ All of these are covered by the one v0.7.12 card: wired CarPlay with the cluster
 | CN | `MHI2_CN_POG11_K0816` / MU0815 | Yes |
 | CN | `MHI2_CN_POG11_P1022` / MU1022 | No (from 0.7.20) |
 | CN | `MHI2_CN_POG11_P1101` / MU1101 | Yes |
+| CN | `MHI2_CN_POG11_P1302` / MU1302 | No (from 0.8.0) |
 | CN | `MHI2_CN_POG11_P1502` / MU1502 | Yes |
 | EU | `MHI2_ER_POG11_K5126_1` / MU1394 | Wired only (wireless not car-tested) |
 | JP | `MHI2_JP_POG11_P0816` / MU0816 | Yes |
@@ -101,7 +102,7 @@ All of these are covered by the one v0.7.12 card: wired CarPlay with the cluster
 > - If you only want the cluster map, use **Install Alt Screen only**.
 
 **Known issues**
-- **CN cars with a patched `smartphone_integrator`:** the known third-party FEC patch (seen on MU0818, MU1101, MU1022 and MU1502 cars) installs with a warning, but wireless CarPlay may be refused if CarPlay depends on that patch. Enable CarPlay with M.I.B. + FEC instead (see the caution at the top). Any other modified file is refused and nothing is changed.
+- **CN cars with a patched `smartphone_integrator`:** the known third-party FEC patch (seen on MU0818, MU1101, MU1022, MU1302 and MU1502 cars) installs with a warning, but wireless CarPlay may be refused if CarPlay depends on that patch. Enable CarPlay with M.I.B. + FEC instead (see the caution at the top). Any other modified file is refused and nothing is changed.
 - **CN wireless:** a session can drop a few minutes in after the iPhone's Bluetooth link drops; a cable connection brings it back. Cause still open.
 - **CN P1502:** start-up can hang at the logo with wireless installed. Cause still open; Restore stock returns the car to stock.
 - **Black start-up screen:** in rare cases the start-up screen stays blank while the camera and CarPlay still work (seen on CN MU0815). A fix is included for every firmware version but not yet tested in a car.
