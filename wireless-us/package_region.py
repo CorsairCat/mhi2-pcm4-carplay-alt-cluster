@@ -419,23 +419,31 @@ def package(region, output):
     rename_tree(files)
     carried = drop_legacy_names(files)
 
-    expected = {
-        f"{conf['factory_btstack_sha256']}  eso/bin/apps/btstack",
-        f"{conf['factory_si_sha256']}  eso/bin/apps/smartphone_integrator",
-        f"{conf['factory_libairplay_sha256']}  eso/lib/libairplay.so",
-        f"{conf['stock_dio_sha256']}  eso/bin/apps/dio_manager  {conf['wired_dio_sha256']}",
-    }
-    if set(files[PREFIX + "factory.sha256"][0].decode().splitlines()) != expected:
+    patched_si = conf["factory_si_known_patched_sha256"]
+
+    def factory_rows(si_sha):
+        return {
+            f"{conf['factory_btstack_sha256']}  eso/bin/apps/btstack",
+            f"{si_sha}  eso/bin/apps/smartphone_integrator",
+            f"{conf['factory_libairplay_sha256']}  eso/lib/libairplay.so",
+            f"{conf['stock_dio_sha256']}  eso/bin/apps/dio_manager  {conf['wired_dio_sha256']}",
+        }
+    base_rows = set(files[PREFIX + "factory.sha256"][0].decode().splitlines())
+    # 0.8.0: the MU1101 and MU1022 base cards were built from a car's FEC-patched
+    # SI (then taken for the factory file); their SI row names the patched file.
+    if base_rows != factory_rows(conf["factory_si_sha256"]) and not (
+            patched_si and base_rows == factory_rows(patched_si)):
         raise ValueError(f"The base card is not a {region} card (factory.sha256).")
     # 0.7.4: a known non-stock factory SI (third-party binary FEC patch) is
     # accepted as the SI row's alternate; manage.sh warns when it matched. The
     # wireless SI stays region_si (built from the stock file).
-    patched_si = conf["factory_si_known_patched_sha256"]
     if patched_si:
         if patched_si == conf["factory_si_sha256"]:
             raise ValueError("factory_si_known_patched_sha256 equals the stock SI.")
+        si_rows = (f"{conf['factory_si_sha256']}  eso/bin/apps/smartphone_integrator",
+                   f"{patched_si}  eso/bin/apps/smartphone_integrator")
         rows = [f"{conf['factory_si_sha256']}  eso/bin/apps/smartphone_integrator  {patched_si}"
-                if line == f"{conf['factory_si_sha256']}  eso/bin/apps/smartphone_integrator" else line
+                if line in si_rows else line
                 for line in files[PREFIX + "factory.sha256"][0].decode().splitlines()]
         old_entry = files[PREFIX + "factory.sha256"]
         files[PREFIX + "factory.sha256"] = (("\n".join(rows) + "\n").encode(),) + tuple(old_entry[1:])

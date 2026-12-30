@@ -608,6 +608,29 @@ dio_manager, libutil, lsd.jxe) between mu1022 and mu1101 and requires a
 refusal. The car has no navigation module (no cluster map); wired CarPlay was
 retrofitted. Not yet run on an MU1022 car.
 
+## Third-party FEC-patched SI (0.8.0-rc4)
+
+The common CN "CarPlay activation" sold online changes one word of
+`smartphone_integrator`: in `CFecManager::notifyKey`, right after the prologue
+`f0402de9 c00080e2 0cd04de2 54509fe5 0160a0e1`, `0270a0e1` (mov r7, r2)
+becomes `0120a0e3` (mov r2, #1), so every feature code reads as granted. Offsets:
+MU0815/MU0818 0x47224, MU0816 0x4722c, MU1101/MU1022 0x480fc,
+MU1394/MU1476/MU1502 0x480f4. Where we have both files the patch is that word
+and nothing else: P1502 `8578e388` vs `d61153c7` (byte compare), and the word on
+stock MU0818 `9d4f4be3` gives the reported car file `7c7e2afb` exactly.
+
+The MU1101 (`b33dd55b`) and MU1022 (`06a118d9`) exports this project was built
+from carry it, and so did their wireless SI images up to rc3 (`35876410`,
+`41905ab0`; `32eb7d36`). From rc4 `factory_si_sha256` is the file with the word
+restored (MU1101 `448b6376`, predicted; MU1022 `76242328`, matching a stock
+car's reported prefix), the patched file is `factory_si_known_patched_sha256`,
+and the wireless SI is rebuilt from the restored file (`605a0f1d`, `88eeff01`:
+the old images with that word restored). MU0818 accepts `7c7e2afb` the same way.
+The install (`manage.sh si_patch_note`) and the profile check
+(`region-select.sh`) warn on the patched file: enable CarPlay with M.I.B. FEC
+coding (00060800). The base cards still record the patched file; the packager
+rewrites their SI row to stock plus alternate.
+
 ## Versions
 
 **Every card from 0.6.16 on must carry (release rule):**

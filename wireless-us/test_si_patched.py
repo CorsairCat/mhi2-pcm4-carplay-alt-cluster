@@ -21,7 +21,7 @@ import tempfile
 from test_combined import prepare
 from test_upgrade_layout import run, stock
 
-NOTE = "NOTE: this smartphone_integrator is not the stock file."
+NOTE = "WARNING: this smartphone_integrator is not the stock file."
 
 
 def fixture(export, si, work):

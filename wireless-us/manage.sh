@@ -218,22 +218,23 @@ verify_saved_services() {
     done
 }
 
-# 0.7.4: the factory SI is the profile's known FEC-patched variant (factory.sha256
-# alternate column). Wireless runs our SI built from the stock file, without
-# that patch; the user's own SI stays the wired copy. Warning only.
+# 0.7.4 (0.8.0: also MU0818, MU1101, MU1022): the factory SI is the profile's
+# known FEC-patched variant (factory.sha256 alternate column). Wireless runs
+# our SI built from the stock file, without that patch; the user's own SI stays
+# the wired copy. Warning only.
 si_patch_note() {
     alternate=$(awk '$2 == "eso/bin/apps/smartphone_integrator" && NF == 3 { print $3 }' "$card/factory.sha256" 2>/dev/null) || alternate=
     [ "${#alternate}" -eq 64 ] || return 0
     target=$apps/smartphone_integrator
     [ ! -d "$root/wired" ] || target=$root/wired/smartphone_integrator
     digest_matches "$target" "$alternate" >/dev/null 2>&1 || return 0
-    echo 'NOTE: this smartphone_integrator is not the stock file. It carries a'
-    echo 'binary FEC patch (feature codes forced on). Wireless CarPlay runs our'
-    echo 'own SI built from the stock file, without that patch, so if your'
-    echo 'CarPlay depends on the patch, wireless CarPlay may be refused.'
-    echo 'Wired CarPlay keeps your file, and Restore stock puts it back.'
-    echo 'Please code CarPlay properly with M.I.B. + FEC (GEM > m.i.b. >'
-    echo 'add FECs / CP/AA coding) and restore the stock smartphone_integrator.'
+    echo 'WARNING: this smartphone_integrator is not the stock file. It carries a'
+    echo 'third-party patch that forces every feature code (FEC) on; CarPlay on'
+    echo 'this car was probably enabled that way. Wireless CarPlay runs our own'
+    echo 'copy built from the stock file, without that patch: enable CarPlay again'
+    echo 'with M.I.B. (GEM > m.i.b. > add FECs / CP/AA coding, FEC 00060800)'
+    echo 'before using wireless CarPlay, or it may be refused. Wired CarPlay keeps'
+    echo 'your file, and Restore stock puts it back.'
     echo 'Guide: https://stormeye818.github.io/porsche-carplay-tool/'
 }
 

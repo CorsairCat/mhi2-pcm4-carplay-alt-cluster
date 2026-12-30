@@ -181,6 +181,21 @@ for dir in "$profiles"/*; do
 done
 sync
 say "Region files for $matched in place ($placed copied, the rest already verified)."
+# 0.8.0: the unit runs the profile's known FEC-patched SI (factory.sha256 third
+# column): say so here too, before anything is installed (manage.sh warns again).
+si_alt=$(awk '$2 == "eso/bin/apps/smartphone_integrator" && NF == 3 { print $3 }' \
+    "$profiles/$matched/files/pcm4-wireless/factory.sha256" "$sd/pcm4-wireless/factory.sha256" 2>/dev/null | sed -n 1p) || si_alt=
+if [ "${#si_alt}" -eq 64 ]; then
+    si_unit=$ident_prefix/mnt/app/eso/bin/apps/smartphone_integrator
+    [ ! -f "$ident_prefix/mnt/app/root/pcm4-wireless/wired/smartphone_integrator" ] ||
+        si_unit=$ident_prefix/mnt/app/root/pcm4-wireless/wired/smartphone_integrator
+    si_sum=$(ident_hash "$si_unit") || si_sum=
+    if [ "$si_sum" = "$si_alt" ]; then
+        say "WARNING: this car's smartphone_integrator carries a third-party FEC patch."
+        say "Enable CarPlay again with M.I.B. (GEM > m.i.b. > add FECs / CP/AA coding,"
+        say "FEC 00060800) before using wireless CarPlay, or it may be refused."
+    fi
+fi
 # 0.6.17: the full check above held for this profile. Leave its size record
 # (identity-check.sh ident_sizes: the manifest, then every file size) in RAM
 # for the installer on this boot (manage.sh test), so the first wireless boot

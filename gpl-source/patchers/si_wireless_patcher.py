@@ -167,6 +167,17 @@ PCM4_MU1101_SI_SITES = {us: us + 8 for us in PCM4_MU0815_SI_SITES}
 # mode; the image is MU1101's patched image with the MU1022 stock bytes.
 PCM4_MU1022_SI_SHA256 = '06a118d9e128ae159c4fe4f5613d50b1c888aa06f39c4cd3524710a4e723edda'
 
+# 2026-12-29: b33dd55b and 06a118d9 are not factory files. Both carry a common
+# third-party FEC unlock: one word in CFecManager::notifyKey at 0x480fc,
+# 0270a0e1 (mov r7, r2) -> 0120a0e3 (mov r2, #1), so every feature code reads
+# as granted. The same word on the stock MU0818 and MU1502 files gives exactly
+# the patched files seen on those cars. These are the files with the word
+# restored: the factory files (MU1022 matches a stock car's reported "76..."
+# prefix; MU1101 not yet seen on a car). Same MU1101 mode; no patch site is near
+# 0x480fc, so the image differs from the old one only in that word.
+PCM4_MU1101_STOCK_SI_SHA256 = '448b63764e21ff6c4ba4335f70bda4929121f8f824f6796843e7691f38ef8930'
+PCM4_MU1022_STOCK_SI_SHA256 = '76242328d700710a8c63cbf1d53e383358878319839f6ede39afb6dfb3667440'
+
 # MU0818 (seen on train P0818, CN-market car; rel/CLU8_ASIA, 5.49.12 SR3) smartphone_integrator
 # 9d4f4be3: the MU0815 code with functions reordered in the low text. Every
 # MU0815 signature and call site sits at its MU0815 address, except
@@ -410,7 +421,8 @@ def resolve_si(raw):
     is_pcm4_mu0815 = stock_sha256 == PCM4_MU0815_SI_SHA256
     is_pcm4_mu1394 = stock_sha256 == PCM4_MU1394_SI_SHA256
     is_pcm4_mu0816 = stock_sha256 == PCM4_MU0816_SI_SHA256
-    is_pcm4_mu1101 = stock_sha256 in (PCM4_MU1101_SI_SHA256, PCM4_MU1022_SI_SHA256)
+    is_pcm4_mu1101 = stock_sha256 in (PCM4_MU1101_SI_SHA256, PCM4_MU1022_SI_SHA256,
+                                      PCM4_MU1101_STOCK_SI_SHA256, PCM4_MU1022_STOCK_SI_SHA256)
     is_pcm4_mu0818 = stock_sha256 == PCM4_MU0818_SI_SHA256
     if is_pcm4_mu0818:
         rearm_pre, rearm_new, rearm_post = (
