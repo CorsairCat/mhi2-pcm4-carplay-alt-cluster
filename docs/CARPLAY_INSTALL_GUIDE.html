@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PCM4 CarPlay v0.6.2: install guide / 安装指南</title>
+<title>PCM4 CarPlay v0.8.0: install guide / 安装指南</title>
 <style>
   :root { --ink: #1d1d1f; --muted: #5f6368; --line: #d9dce1; --accent: #0b57d0; --warn: #b3261e; --bg: #ffffff; --panel: #f5f6f8; }
   @media (prefers-color-scheme: dark) {
@@ -36,8 +36,8 @@
 <main>
 <header>
   <div>
-    <h1 data-lang="en">PCM4 CarPlay v0.6.2: install guide</h1>
-    <h1 data-lang="zh">PCM4 CarPlay v0.6.2 安装指南</h1>
+    <h1 data-lang="en">PCM4 CarPlay v0.8.0: install guide</h1>
+    <h1 data-lang="zh">PCM4 CarPlay v0.8.0 安装指南</h1>
     <p class="sub" data-lang="en">Wired CarPlay with the Alt Screen on the cluster, the CarPlay settings page, and wireless CarPlay.</p>
     <p class="sub" data-lang="zh">有线 CarPlay（含仪表盘 Alt Screen 显示）、CarPlay 设置页面，以及无线 CarPlay。</p>
   </div>
@@ -50,32 +50,75 @@
 <section data-lang="en">
   <h2>Before you start</h2>
   <ul>
-    <li>Copy the whole card contents to an SD card and insert it in slot <b>SD1</b>.</li>
+    <li><b>Wireless CarPlay needs the car's Wi‑Fi switched on.</b> Activate Wi‑Fi in the car first: open the <b>PHONE</b> page, press the <b>OPT</b> key, choose <span class="menu">Set phone</span>, then <span class="menu">Wi‑Fi settings</span>, and switch Wi‑Fi on. If <span class="menu">Wi‑Fi settings</span> is missing (factory WLAN coding off), first run <span class="menu">PCM4_CarPlay_Advanced → Enable WLAN coding (then restart PCM)</span> on this card — or enable WLAN in M.I.B. (<span class="menu">Network_configuration → WLAN_activation</span>) — restart the PCM once, and then switch Wi‑Fi on. Wired CarPlay does not need it.</li>
+    <li>Copy the whole card contents to a FAT32 SD card, eject it cleanly from your computer (to avoid QNX mounting SD1 read-only), and insert it in slot <b>SD1</b>.</li>
     <li>Keep the engine running or a battery charger connected during every action.</li>
     <li>Open the Green Engineering Menu (GEM) and the screen <span class="menu">PCM4_CarPlay</span>. The first line shows the card's version and firmware.</li>
     <li>Leave the card in until the action prints <b>DONE</b> or <b>REFUSED</b>. If GEM closes the screen, the action keeps running: see <span class="menu">PCM4_CarPlay_Advanced → Last action result</span>.</li>
     <li>Every action first checks the unit's firmware files. On other firmware it prints REFUSED and changes nothing.</li>
   </ul>
-  <div class="note"><b>Universal card</b> (several firmware versions on one card): run <span class="menu">PCM4_CarPlay_Advanced → Check firmware profile</span> first. The first line must name your firmware.</div>
+  <div class="note"><b>Universal card</b> (several firmware versions on one card): run <span class="menu">PCM4_CarPlay_Advanced → Check firmware profile</span> first. The first line must name your firmware. If it prints <b>REFUSED</b>, open <code>pcm4-select/detected.txt</code> on a computer and inspect only your own MU section (<code>== profile muXXXX</code>) — the GEM console scrolls to the bottom of the list (<code>mu1502</code>), so the last screen on the car is usually not your firmware.</div>
 
   <h2>The menu</h2>
   <table>
     <tr><th>Item</th><th>What it does</th></tr>
-    <tr><td class="menu">Back up CarPlay recovery files</td><td>Copies every original file we change to <code>pcm4-tests/backups/</code> on the card. Keep a copy on your computer.</td></tr>
+    <tr><td class="menu">Back up CarPlay recovery files</td><td>Copies every original file we change to <code>pcm4ac-kit/backups/</code> on the card. Keep a copy on your computer.</td></tr>
     <tr><td class="menu">Install or upgrade CarPlay (wired + wireless)</td><td>The full package. Run it again after each restart; it says what to do next.</td></tr>
     <tr><td class="menu">Install Alt Screen only (wired CarPlay)</td><td>Wired CarPlay, Alt Screen and the settings page, without wireless.</td></tr>
     <tr><td class="menu">Restore stock</td><td>Puts every original file back and removes everything this project added.</td></tr>
-    <tr><td class="menu">PCM4_CarPlay_Advanced</td><td>Installed version and next step, last action result, collect logs, restore factory firewall, verify SD1 writes.</td></tr>
+    <tr><td class="menu">PCM4_CarPlay_Advanced</td><td>Installed version and next step, last action result, collect logs, restore factory firewall, verify SD1 writes, WLAN coding (status / enable), reboot PCM, check firmware profile, cluster profile (status, Standard 448, Cayenne 958).</td></tr>
   </table>
+
+  <p><b>0.8.0:</b> one more firmware version, MU1302 (seen on a CN-market car, MU1101 software rebuilt; not yet tested in a car). Run <span class="menu">Check firmware profile</span> first; the first line names the MU.</p>
+  <p><b>0.7.20:</b> one more firmware version, MU1022 (seen on a CN-market car, MU1101 software rebuilt; not yet tested in a car). Run <span class="menu">Check firmware profile</span> first; the first line names the MU.</p>
+  <p><b>0.7.15:</b> all models: during wireless CarPlay the iPhone's signal, carrier and calls reach the PCM's phone display and CarPlay's call state, as with wired CarPlay; switched on with an iPhone already on the cable, the car starts wired CarPlay instead of wireless; while wireless CarPlay runs, the car no longer turns an iPod source back on by itself (which paused CarPlay and took its audio); the boot log counts key presses and screen changes.</p>
+  <p><b>0.7.14:</b> one more firmware version, MU0818 (seen on a CN-market car, MU0815 software rebuilt; not yet tested in a car). All models: the cluster media page gets the whole song once the wireless CarPlay screen is up; plugging in a cable during wireless CarPlay no longer switches the audio source to the iPhone (CarPlay stays wireless, as Apple specifies; end wireless CarPlay first to use the cable); boot logs at 1, 3, 5, 10 and 15 minutes.</p>
+  <p><b>0.7.13:</b> all models: song info on the cluster keeps artist and album; the car leaves Bluetooth to CarPlay once the iPhone's iAP2 runs over Wi‑Fi.</p>
+  <p><b>0.7.12:</b> all models: the <i>Wireless start wait</i> row is back on the CarPlay settings page (missing in 0.7.11).</p>
+  <p><b>0.7.11:</b> all models: a PCM switched off on the CarPlay screen starts on Home (no long <i>loading Home</i>); CarPlay opens when the iPhone connects.</p>
+  <p><b>0.7.10:</b> all models: CarPlay starts after the chosen <i>Wireless start wait</i> (a Wi‑Fi search at start-up could make it longer).</p>
+  <p><b>0.7.9:</b> all models: new settings row <i>Wireless start wait</i>: 15 s (default), 10 s, 5 s or 1 s between the iPhone joining the car Wi‑Fi and the CarPlay start. No more extra phone calls while the car waits.</p>
+  <p><b>0.7.8:</b> all models: the car's GPS reaches the iPhone again (with 0.7.7 Maps kept using the phone's own location). Location is offered on the Wi‑Fi CarPlay link; an iPhone that never opens that link is remembered after its first session and gets location over Bluetooth from then on.</p>
+  <p><b>0.7.7:</b> all models: with <i>Cluster display: Cayenne 958</i>, the iPhone now draws the cluster map at 480×512 and the PCM scales it into the 958 window (sharper text and icons). The last row of the CarPlay settings page shows the installed version.</p>
+  <p><b>0.7.6:</b> all models: once wireless CarPlay shows in the trial boot, <span class="menu">Install or upgrade CarPlay</span> confirms it without waiting for the firewall read-back (it blocked the first JP car). If it still says "Not confirmed yet", the line above it names the reason.</p>
+  <p><b>0.7.5:</b> two more firmware versions: MU0816 (seen on a JP-market car, MU0815 software rebuilt) and MU1101 (seen on a CN-market car, MU1394 software rebuilt). Run <span class="menu">Check firmware profile</span> first; the first line names the MU. The settings page is in English, German, French, Italian, Spanish, Chinese, Japanese or Russian. Not yet tested in a car. All cars: the first wireless start after Install now skips the 9–10 s firmware check as intended. The black-screen fix (audio source handed back at start-up after wireless CarPlay) now covers every firmware version. The log card also records the PCM's own start-up lines (<code>startup-log.txt</code>).</p>
+  <p><b>0.7.4:</b> CN P1502 only: a car whose <code>smartphone_integrator</code> carries a known third-party FEC patch (feature codes forced on) is now accepted, with a warning. Wireless CarPlay uses our own service built from the stock file, without that patch, so if CarPlay depends on the patch, wireless CarPlay may be refused. Wired CarPlay keeps your file and Restore stock puts it back. Please enable CarPlay properly with M.I.B. + FEC coding (GEM → m.i.b. → add FECs / CP/AA coding; guide: <a href="https://stormeye818.github.io/porsche-carplay-tool/">porsche-carplay-tool</a>) and restore the stock file.</p>
+  <p><b>0.7.3:</b> all cars: the car Wi‑Fi groups packets for CarPlay picture and sound from the moment the hotspot starts (meant to reduce short drop-outs); a new read-only Wi‑Fi log records transmit power, settings and iPhone signal strength.</p>
+  <p><b>0.7.2:</b> all cars: wireless CarPlay starts only after the iPhone has been on the car Wi‑Fi for 15 s (fixes the failed first connection after a cold start); the log records Wi‑Fi connection times and any iPhone request the car didn't answer.</p>
+  <p><b>0.7.1:</b> all cars: the car keeps the iPhone's Bluetooth link until wireless CarPlay has played for 15 s, and if a session ends while Bluetooth is still connected, the car calls the iPhone again after 3 s (up to 3 tries).</p>
+  <p><b>0.7.0:</b> all cars: if the iPhone joins the car Wi‑Fi but CarPlay doesn't start, the car now starts it over Wi‑Fi itself, then calls the phone again over Bluetooth (up to 3 tries per drive). An iPhone paired for the first time, by any route, gets one CarPlay call so it can ask "Use CarPlay?".</p>
+  <p><b>0.6.16:</b> all cars: the car offers wireless CarPlay to a new iPhone only when you ask. Hold the voice key on the steering wheel (with no CarPlay phone connected) or select <span class="menu">Connect Wireless CarPlay</span> at the top of the CarPlay settings page: the car is visible for 3 minutes (the row shows the countdown; select it again to stop), then pick the car on the iPhone (Settings → General → CarPlay). Pairing from the PCM Bluetooth menu still works. iPhones that already use wireless CarPlay reconnect by themselves as before. The "Back to vehicle settings" row is gone (use the Back key).</p>
+  <p><b>0.6.15:</b> CN K0816 / MU0815 cars only: if the car was switched off while wireless CarPlay was playing, the next start no longer begins in CarPlay audio with no phone connected (the black-screen start). At start-up the PCM goes back to the source played before CarPlay (or the radio); once the phone connects, CarPlay audio works as before. Wired CarPlay and the other models (US, CN P1502, ER) are unchanged. The boot log also records the audio start-up steps.</p>
+  <p><b>0.6.14:</b> log card fix. On some cars the SD card is still read-only for the first seconds after switch-on, so 0.6.5 to 0.6.13 wrote no boot logs. The log card and the restore card now retry every 5 seconds for up to 2 minutes; the 1-minute log is still taken on time (kept in the unit's memory, not its storage) and copied to the card as soon as it can be written. CarPlay itself is unchanged.</p>
+  <p><b>0.6.13:</b> faster, safer start-up. The vehicle-data and Bluetooth helpers now wait until the PCM has finished starting before they talk to the system; if start-up never finishes they stay off. The boot check of the firmware files no longer hashes about 20 files on every start (9 to 11 s): it hashes them once, then only checks their sizes, and hashes again after a firmware or card change. Logs record when each service and start-up step happened. CarPlay features are unchanged.</p>
+  <p><b>0.6.12:</b> the car now dials a phone that connected over Bluetooth by itself, and one already connected at start-up, so the wireless CarPlay prompt appears without reconnecting. A deleted and re-paired phone is treated as a new phone. The phone's CarPlay prompt stays up while it waits for your answer. Lateral acceleration is read in g. Track info: the car asks the iPhone again when none has arrived, and keeps shuffle/repeat and early updates; logs show where track info stops. Restore card: also found when inserted after start (see below). Log card: up to 4 minutes after start.</p>
+  <p><b>0.6.11:</b> Cayenne 958 safe area = the standard safe area scaled to the 958 window (56,25 128×206), kept inside the round dial. Settings page and CAR-list entry subtitles: no empty line, entry subtitle no longer disappears.</p>
+  <p><b>0.6.10:</b> settings page subtitles drawn as plain text lines (fixes empty subtitles on first entry).</p>
+
+  <h2>Cluster display (new in v0.6.9)</h2>
+  <p><b>CAR</b> &gt; bottom-right <b>Settings</b> (gear icon) &gt; <b>Vehicle</b> (vehicle settings) &gt; scroll down to <b>CarPlay settings</b> &gt; <b>Cluster display</b>: <b>Standard</b> (default, every car) or <b>Cayenne 958</b>. Cayenne 958 is only for Cayenne 958.2 retrofits whose cluster shows the map in its top-left corner. It is experimental and not tested in a car. The same choice is in PCM4_CarPlay_Advanced. A change applies at the next CarPlay connection.</p>
 
   <h2>First install</h2>
   <ol>
-    <li>Select <span class="menu">Back up CarPlay recovery files</span>, then copy <code>pcm4-tests/backups/</code> off the card.</li>
-    <li>Select <span class="menu">Install or upgrade CarPlay</span>. This installs wired CarPlay, the Alt Screen and the settings page, and prepares a one-time wireless trial. When it says <b>STEP 1 OF 2 DONE</b>, restart the PCM.</li>
-    <li>Unplug the USB cable. On the iPhone, pair with the car in the PCM Bluetooth menu and allow CarPlay when the iPhone asks.</li>
-    <li>When CarPlay shows on the PCM over Wi-Fi, select <span class="menu">Install or upgrade CarPlay</span> again. It prints <b>DONE</b>. Wireless is now permanent; no further restart is needed.</li>
+    <li>Run <span class="menu">PCM4_CarPlay_Advanced → Check firmware profile</span> first and confirm the first line names your firmware. Then select <span class="menu">Back up CarPlay recovery files</span> and copy <code>pcm4ac-kit/backups/</code> off the card to your computer.</li>
+    <li>Select <span class="menu">Install or upgrade CarPlay</span>. This installs wired CarPlay, the Alt Screen and the settings page, and prepares a one-time wireless trial. When it says <b>STEP 1 OF 2 DONE</b>, restart the PCM <b>once</b>, leave the SD card in SD1, and wait about 35–45 seconds after start-up for the car Wi‑Fi hotspot and wireless service to come up.</li>
+    <li>
+      <b>Pair the iPhone over Bluetooth (USB cable unplugged):</b>
+      <ul>
+        <li>Keep Bluetooth and Wi‑Fi turned <b>on</b> on the iPhone. <b>Do not</b> manually connect the iPhone to the car's Wi‑Fi hotspot — iOS switches to it automatically after Bluetooth pairing.</li>
+        <li><b>If this iPhone was previously paired with the car:</b> delete the old pairing on <b>both</b> sides first — on the iPhone (<b>Settings → Bluetooth</b> → <code>(i)</code> → <b>Forget This Device</b>, and remove the car in <b>Settings → General → CarPlay</b> if listed) and on the PCM (<b>PHONE → OPT → Set phone → Bluetooth → Devices</b>). A pre-existing Bluetooth record will not trigger first-time wireless CarPlay on its own.</li>
+        <li>Note: there is <b>no new "Wireless CarPlay" icon</b> on the PCM Home screen. Open the 3-minute pairing window using either method:
+          <ul>
+            <li><b>CarPlay settings page:</b> press the physical <b>CAR</b> key → tap <b>Settings</b> (bottom-right gear icon) → open <b>Vehicle</b> (vehicle settings) → scroll down to <span class="menu">CarPlay settings</span> → select <span class="menu">Connect Wireless CarPlay</span> at the top.</li>
+            <li><b>Voice key:</b> long-press the steering-wheel voice stalk (with no CarPlay phone connected).</li>
+          </ul>
+        </li>
+        <li>On the iPhone, pair with <code>PORSCHE BT …</code> in <b>Settings → Bluetooth</b> (or select the car in <b>Settings → General → CarPlay</b>), tap <b>Use CarPlay</b> when prompted, and wait about 15–25 seconds for CarPlay to appear on the PCM screen over Wi‑Fi.</li>
+      </ul>
+    </li>
+    <li><b>Confirm permanently during the same boot (do not restart yet):</b> while CarPlay is showing on the PCM over Wi‑Fi, open GEM → <span class="menu">PCM4_CarPlay</span> and select <span class="menu">Install or upgrade CarPlay</span> again. When it prints <b>DONE</b> (not <b>STEP 1 OF 2</b>), wireless CarPlay is permanently installed; no further restart is needed.</li>
   </ol>
-  <div class="note">If the trial restart does not bring up wireless CarPlay, nothing permanent has changed: the next restart is wired CarPlay as before. Select <span class="menu">Install or upgrade CarPlay</span> again for a new trial, or <span class="menu">Restore stock</span>.</div>
+  <div class="note"><b>One-boot trial rule:</b> the wireless trial applies <b>only</b> to the single restart immediately after <b>STEP 1 OF 2 DONE</b>. If you restart the PCM a second time before Step 4 prints <b>DONE</b>, wireless automatically reverts to wired CarPlay so nothing permanent is left unconfirmed. To check whether a trial is active on the current boot, open <span class="menu">PCM4_CarPlay_Advanced → Installed version and next step</span> (look for <code>Wireless CarPlay: trial running on this boot</code>). If not, select <span class="menu">Install or upgrade CarPlay</span> again for a fresh trial, or <span class="menu">Restore stock</span>.</div>
 
   <h2>Upgrade from an earlier version</h2>
   <ol>
@@ -90,11 +133,21 @@
   <h2>Restore stock</h2>
   <p>Select <span class="menu">Restore stock</span> and restart once. The Bluetooth and CarPlay services, the firewall and the wired CarPlay files all return to their original bytes, and the add-ons are removed.</p>
 
+  <h2>Log card and restore card (no GEM needed)</h2>
+  <p>Two small cards in this folder work at switch-on, without the GEM. They only carry a request file; the unit runs its own installed files, never code from the card. They need v0.6.5 or later installed.</p>
+  <ul>
+    <li>Copy the card's contents to an SD card and put it in slot <b>SD1 before the car is switched on</b>. A card inserted after switch-on is ignored until the next switch-on.</li>
+    <li><b>Log card</b> (<code>pcm4-log-card-sd.zip</code>, file <code>pcm4-log.txt</code>): while it is left in, every switch-on writes logs at 1, 3 and 5 minutes to <code>pcm4ac-kit/bootlogs/boot-NNNN/</code> (last 20 boots, at most 2 MB each). Use it when the screen goes black or wireless fails at start: leave it in, switch on, wait 5 minutes, then send the <code>bootlogs</code> folder. The record covers that switch-on only. The logs contain no phone or car identifiers, and nothing is written to the unit.</li>
+    <li><b>Restore card</b> (<code>pcm4-restore-card-sd.zip</code>, file <code>pcm4-restore.txt</code>): best inserted before switching on. From 0.6.12 it is also found after start: up to 10 minutes after start if no other card was in, or within 1 minute after start if another card was in (swap it quickly). About 1 minute after the card is found the unit runs the same <span class="menu">Restore stock</span> as the GEM, renames the file to <code>pcm4-restore-done.txt</code> so it runs once, and writes <code>pcm4ac-kit/logs/restore-at-boot-NNNN.txt</code>. Leave the card in and the car on for about 3 minutes after the card is found, then restart. Stock takes effect at that restart. A write-protected card is left alone and nothing is restored.</li>
+  </ul>
+
   <h2>If something goes wrong</h2>
   <ul>
-    <li><b>REFUSED</b>: nothing was changed. The text says why. A different firmware, or a file changed by something else, is never overwritten.</li>
+    <li><b>REFUSED</b>: nothing was changed, and every GEM action stops at the same check until your firmware matches. On the universal card, GEM prints every profile in order and leaves the screen scrolled to the last one (<code>mu1502</code>). Put the SD card in a computer, open <code>pcm4-select/detected.txt</code>, and read only your own MU section (<code>== profile muXXXX</code>) to see which file actually reports <code>MISMATCH</code> or <code>MISSING</code>. On CN cars whose wired CarPlay was enabled with a third-party patched <code>smartphone_integrator</code> (instead of M.I.B. FEC <code>00060800</code>), that file can be the sole mismatch — enable CarPlay properly with M.I.B. + FEC <code>00060800</code> and restore the stock <code>smartphone_integrator</code> first.</li>
+    <li><b>Can't find the CarPlay settings page / wireless menu</b>: there is no separate wireless icon on the PCM Home screen. Press the physical <b>CAR</b> button, tap <b>Settings</b> (bottom-right gear icon), open <b>Vehicle</b> (vehicle settings), and scroll down to <span class="menu">CarPlay settings</span>.</li>
     <li><b>STILL RUNNING</b>: wait a minute, then open <span class="menu">Advanced → Last action result</span>.</li>
-    <li><b>Wireless does not connect</b>: during the same boot, select <span class="menu">Advanced → Collect logs</span> and send the <code>pcm4-tests/logs/</code> folder. The logs contain no phone or car identifiers.</li>
+    <li><b>Black screen or problem at start</b>: use the log card above.</li>
+    <li><b>Wireless does not connect</b>: during the same boot, select <span class="menu">Advanced → Collect logs</span> and send the <code>pcm4ac-kit/logs/</code> folder. The logs contain no phone or car identifiers.</li>
     <li><b>SD card is read-only</b>: select <span class="menu">Advanced → Verify SD1 writes</span>. If it still fails, repair the card on a computer and check the lock switch.</li>
   </ul>
   <div class="note warn">Wired CarPlay keeps working at every step: until wireless is confirmed, every restart falls back to wired. After a firmware update, wireless switches itself off and the car stays on wired CarPlay until you install a matching card.</div>
@@ -103,32 +156,75 @@
 <section data-lang="zh">
   <h2>开始之前</h2>
   <ul>
-    <li>将卡内全部文件复制到 SD 卡，插入 <b>SD1</b> 卡槽。</li>
+    <li><b>无线 CarPlay 需要先开启车机 Wi‑Fi。</b>请先在车上激活 Wi‑Fi：打开 <b>电话（PHONE）</b> 页面，按 <b>OPT</b> 键，选择 <span class="menu">Set phone（电话设置）</span>，再进入 <span class="menu">Wi‑Fi settings（Wi‑Fi 设置）</span>，开启 Wi‑Fi。如果菜单里<b>没有 Wi‑Fi 设置这一项</b>（部分车机出厂默认未开启 WLAN 编码），请先在本卡的 GEM 菜单中运行 <span class="menu">PCM4_CarPlay_Advanced → Enable WLAN coding (then restart PCM)</span>（或在 M.I.B. 中通过 <span class="menu">Network_configuration → WLAN_activation</span> 开启），重启一次 PCM 后再进入上述路径打开 Wi‑Fi。有线 CarPlay 不需要。</li>
+    <li>将卡内全部文件复制到 FAT32 格式的 SD 卡，在电脑上<b>安全弹出（Eject）</b>后再拔卡（避免车机把 SD1 挂载为只读），然后插入 <b>SD1</b> 卡槽。</li>
     <li>每次操作期间保持发动机运转，或连接电瓶充电器。</li>
     <li>进入工程菜单（GEM），打开 <span class="menu">PCM4_CarPlay</span> 页面。第一行显示本卡的版本和对应固件。</li>
     <li>在操作显示 <b>DONE</b>（完成）或 <b>REFUSED</b>（拒绝）之前，请勿拔出 SD 卡。若 GEM 关闭了页面，操作仍会继续进行，可在 <span class="menu">PCM4_CarPlay_Advanced → Last action result</span> 查看结果。</li>
     <li>每个操作都会先核对车机固件文件。固件不匹配时显示 REFUSED，且不做任何修改。</li>
   </ul>
-  <div class="note"><b>通用卡</b>（一张卡支持多个固件版本）：请先运行 <span class="menu">PCM4_CarPlay_Advanced → Check firmware profile</span>，第一行必须显示您的固件。</div>
+  <div class="note"><b>通用卡</b>（一张卡支持多个固件版本）：请先运行 <span class="menu">PCM4_CarPlay_Advanced → Check firmware profile</span>，第一行必须显示您的固件。如果输出 <b>REFUSED</b>，请将 SD 卡插回电脑打开 <code>pcm4-select/detected.txt</code>，只看您车机对应的那一段（<code>== profile muXXXX</code>）——GEM 控制台会输出全部固件并停在最底部的最后一个配置（<code>mu1502</code>），屏幕底部看到的通常不是您车机的实际比对结果。</div>
 
   <h2>菜单说明</h2>
   <table>
     <tr><th>菜单项</th><th>作用</th></tr>
-    <tr><td class="menu">Back up CarPlay recovery files</td><td>把我们会改动的每个原厂文件备份到卡上的 <code>pcm4-tests/backups/</code>，请另存一份到电脑。</td></tr>
+    <tr><td class="menu">Back up CarPlay recovery files</td><td>把我们会改动的每个原厂文件备份到卡上的 <code>pcm4ac-kit/backups/</code>，请另存一份到电脑。</td></tr>
     <tr><td class="menu">Install or upgrade CarPlay (wired + wireless)</td><td>安装或升级完整功能包。每次重启后再选一次，屏幕会提示下一步。</td></tr>
     <tr><td class="menu">Install Alt Screen only (wired CarPlay)</td><td>只装有线 CarPlay、Alt Screen 和设置页面，不装无线。</td></tr>
     <tr><td class="menu">Restore stock</td><td>恢复所有原厂文件，移除本项目添加的全部内容。</td></tr>
-    <tr><td class="menu">PCM4_CarPlay_Advanced</td><td>高级：查看已安装版本和下一步、上次操作结果、收集日志、恢复原厂防火墙、检查 SD1 写入。</td></tr>
+    <tr><td class="menu">PCM4_CarPlay_Advanced</td><td>高级：查看已安装版本和下一步、上次操作结果、收集日志、恢复原厂防火墙、检查 SD1 写入、WLAN 编码（状态 / 开启）、重启 PCM、检查固件配置、仪表显示配置（状态、Standard 448、Cayenne 958）。</td></tr>
   </table>
+
+  <p><b>0.8.0：</b>新增一个固件版本 MU1302（见于中国市场车辆，即 MU1101 软件重新链接；尚未实车测试）。请先运行 <span class="menu">Check firmware profile</span>，第一行显示 MU。</p>
+  <p><b>0.7.20：</b>新增一个固件版本 MU1022（见于中国市场车辆，即 MU1101 软件重新链接；尚未实车测试）。请先运行 <span class="menu">Check firmware profile</span>，第一行显示 MU。</p>
+  <p><b>0.7.15：</b>所有车型：无线 CarPlay 时，iPhone 的信号、运营商和通话会显示在车机电话栏和 CarPlay 通话状态中，与有线 CarPlay 相同；开机时 iPhone 已插数据线，车机启动有线 CarPlay 而不是无线；无线 CarPlay 运行时，车机不再自行重新打开 iPod 音源（以前会暂停 CarPlay 并抢走音频）；开机日志记录按键和画面切换次数。</p>
+  <p><b>0.7.14：</b>新增一个固件版本 MU0818（见于中国市场车辆，即 MU0815 软件重新编译；尚未实车测试）。所有车型：无线 CarPlay 画面建立后，仪表媒体页会收到完整的歌曲信息；无线 CarPlay 运行时插入数据线，音源不再自动切换到 iPhone（按苹果规定 CarPlay 保持无线；如需有线，请先结束无线 CarPlay 再插线）；开机日志在 1、3、5、10、15 分钟各记录一次。</p>
+  <p><b>0.7.13：</b>所有车型：仪表歌曲信息保留歌手和专辑；iPhone 的 iAP2 走 Wi‑Fi 后，车机把蓝牙交给 CarPlay。</p>
+  <p><b>0.7.12：</b>所有车型：CarPlay 设置页重新显示 <i>无线启动等待</i> 一行（0.7.11 中缺失）。</p>
+  <p><b>0.7.11：</b>所有车型：在 CarPlay 界面关机后，下次开机直接进入主页（不再长时间显示“正在加载主页”）；iPhone 连接后 CarPlay 自动打开。</p>
+  <p><b>0.7.10：</b>所有车型：CarPlay 按所选的 <i>无线启动等待</i> 时间启动（之前开机时的 Wi‑Fi 搜索可能让等待更久）。</p>
+  <p><b>0.7.9：</b>所有车型：设置页面新增 <i>无线启动等待</i>：iPhone 加入车辆 Wi‑Fi 后等待 15 秒（默认）、10 秒、5 秒或 1 秒再启动 CarPlay。等待期间不再多次拨打手机。</p>
+  <p><b>0.7.8：</b>所有车型：车辆 GPS 重新发送给 iPhone（0.7.7 的地图一直使用手机自身定位）。位置信息只在 Wi‑Fi CarPlay 链路上提供；从不打开 Wi‑Fi 链路的 iPhone 第一次连接后会被记住，下次连接起改由蓝牙提供位置。</p>
+  <p><b>0.7.7：</b>所有车型：选择 <i>Cluster display: Cayenne 958</i> 时，iPhone 以 480×512 绘制仪表地图，再由 PCM 缩放到 958 仪表窗口（文字和图标更清晰）。CarPlay 设置页面最后一行显示已安装的版本。</p>
+  <p><b>0.7.6：</b>所有车型：试用启动中无线 CarPlay 出现后，<span class="menu">Install or upgrade CarPlay</span> 不再等待防火墙规则回读即可确认（该回读曾导致第一台日本车无法安装）。如果仍显示 "Not confirmed yet"，上一行会说明原因。</p>
+  <p><b>0.7.5：</b>新增两个固件版本：MU0816（见于日本市场车辆，即 MU0815 软件重新链接）和 MU1101（见于中国市场车辆，即 MU1394 软件重新链接）。请先运行 <span class="menu">Check firmware profile</span>，第一行会显示 MU。设置页支持英文、德文、法文、意大利文、西班牙文、中文、日文和俄文。尚未实车测试。所有车型：安装后第一次无线启动现在会按预期跳过 9–10 秒的固件检查。黑屏修复（上次音源为无线 CarPlay 时，开机交还音源）现在覆盖所有固件版本。日志卡还会记录车机自身的启动日志（<code>startup-log.txt</code>）。</p>
+  <p><b>0.7.4：</b>仅 CN P1502：如果车机的 <code>smartphone_integrator</code> 带有已知的第三方 FEC 二进制补丁（强制启用所有功能码），现在可以安装，但会显示警告。无线 CarPlay 使用我们基于原厂文件构建的服务，不包含该补丁；如果您的 CarPlay 依赖这个补丁，无线 CarPlay 可能会被拒绝。有线 CarPlay 保留您的文件，“Restore stock” 会把它还原。请使用 M.I.B. + FEC 编码正确开启 CarPlay（GEM → m.i.b. → add FECs / CP/AA coding；教程：<a href="https://stormeye818.github.io/porsche-carplay-tool/">porsche-carplay-tool</a>），并恢复原厂 smartphone_integrator。</p>
+  <p><b>0.7.3：</b>所有车型：车机 Wi‑Fi 从热点启动起就为 CarPlay 画面和声音合并发送数据包（用于减少短暂断音和掉帧）；新增只读 Wi‑Fi 日志，记录发射功率、设置和 iPhone 信号强度。</p>
+  <p><b>0.7.2：</b>所有车型：iPhone 连上车机 Wi‑Fi 满 15 秒后才启动无线 CarPlay（修复冷启动后第一次连接失败）；日志会记录 Wi‑Fi 连接时长以及车机未回复的 iPhone 请求。</p>
+  <p><b>0.7.1：</b>所有车型：车机会保持与 iPhone 的蓝牙连接，直到无线 CarPlay 稳定播放 15 秒；如果会话结束时蓝牙仍连接，车机会在 3 秒后重新呼叫 iPhone（最多 3 次）。</p>
+  <p><b>0.7.0：</b>所有车型：如果 iPhone 已连上车机 Wi‑Fi 但 CarPlay 没有启动，车机现在会先通过 Wi‑Fi 主动启动，再通过蓝牙重新呼叫手机（每次行程最多 3 次）。第一次配对的 iPhone（任何方式）都会收到一次 CarPlay 请求，以便 iPhone 询问“使用 CarPlay？”。</p>
+  <p><b>0.6.16：</b>所有车型：只有在你要求时，车机才向新 iPhone 提供无线 CarPlay。在没有 CarPlay 手机连接时长按方向盘上的语音键，或在 CarPlay 设置页最上方选择 <span class="menu">连接无线 CarPlay</span>：车机可被发现 3 分钟（该行显示倒计时，再选一次即停止），然后在 iPhone 上（设置 → 通用 → CarPlay）选择本车。从 PCM 蓝牙菜单配对仍然有效。已经用过无线 CarPlay 的 iPhone 照常自动重连。“返回车辆设置”一行已去掉（请用返回键）。</p>
+  <p><b>0.6.15：</b>仅限 CN K0816 / MU0815：如果在无线 CarPlay 播放时熄火，下次开机不再在没有手机连接的情况下进入 CarPlay 音频（黑屏开机）。开机时 PCM 回到 CarPlay 之前的音源（或收音机）；手机连上后 CarPlay 音频照常。有线 CarPlay 和其他车型（US、CN P1502、ER）不变。开机日志也会记录音频启动过程。</p>
+  <p><b>0.6.14：</b>修复日志卡。部分车辆开机后最初几秒 SD 卡仍是只读，因此 0.6.5 到 0.6.13 没有写出开机日志。日志卡和恢复原厂卡现在每 5 秒重试一次，最多 2 分钟；第 1 分钟的日志仍按时采集（暂存在车机内存中，不写车机存储），卡可写后立即复制到卡上。CarPlay 本身没有变化。</p>
+  <p><b>0.6.13：</b>启动更快、更稳。车辆数据和蓝牙辅助程序会等 PCM 完全启动后再与系统通信；如果启动始终没有完成，它们不会运行。开机时不再每次对约 20 个固件文件做哈希校验（9 到 11 秒）：只在第一次做完整校验，之后只核对文件大小，固件或安装卡变化后再重新完整校验。日志会记录各服务和启动步骤的时间。CarPlay 功能不变。</p>
+  <p><b>0.6.12：</b>手机自行通过蓝牙连接或开机时已连接时，车机会主动拨号，无需反复断开重连即可弹出无线 CarPlay 提示。删除后重新配对的手机按新手机处理。等待用户确认时手机上的 CarPlay 提示保持显示。横向加速度按 g 读取。曲目信息：没有收到时车机会再次向 iPhone 请求，并保留随机/重复和较早的更新；日志会显示曲目信息在哪一步丢失。恢复原厂卡：启动后插入也能识别（见下）。日志卡：启动后 4 分钟内插入有效。</p>
+  <p><b>0.6.11：</b>Cayenne 958 安全区域 = 标准安全区域按 958 窗口比例缩放（56,25 128×206），保持在圆形表盘之内。设置页面和 CAR 列表入口的副标题：不再多出空行，入口副标题不再消失。</p>
+  <p><b>0.6.10：</b>设置页面的副标题改为普通文字行显示（修复首次进入时副标题为空的问题）。</p>
+
+  <h2>仪表显示（v0.6.9 新增）</h2>
+  <p><b>CAR</b> &gt; 右下角 <b>设置</b>（齿轮图标）&gt; <b>车辆功能</b> &gt; 往下滑进入 <b>CarPlay 设置</b> &gt; <b>仪表盘显示屏（Cluster display）</b>：<b>标准（Standard）</b>（默认，适用所有车型）或 <b>Cayenne 958</b>。Cayenne 958 仅用于仪表地图只显示在左上角的 Cayenne 958.2 改装车，属实验功能，未经实车测试。PCM4_CarPlay_Advanced 里也有同样的选项。更改在下次连接 CarPlay 时生效。</p>
 
   <h2>首次安装</h2>
   <ol>
-    <li>选择 <span class="menu">Back up CarPlay recovery files</span>，再把 <code>pcm4-tests/backups/</code> 复制到电脑。</li>
-    <li>选择 <span class="menu">Install or upgrade CarPlay</span>。它会安装有线 CarPlay、Alt Screen 和设置页面，并准备一次无线试运行。显示 <b>STEP 1 OF 2 DONE</b> 后，重启 PCM。</li>
-    <li>拔掉 USB 线。在 PCM 的蓝牙菜单里配对 iPhone，并在 iPhone 提示时允许使用 CarPlay。</li>
-    <li>当 PCM 通过 Wi-Fi 显示 CarPlay 后，再次选择 <span class="menu">Install or upgrade CarPlay</span>。显示 <b>DONE</b> 即表示无线 CarPlay 已正式安装，无需再次重启。</li>
+    <li>先运行 <span class="menu">PCM4_CarPlay_Advanced → Check firmware profile</span>，确认第一行显示您的固件。然后选择 <span class="menu">Back up CarPlay recovery files</span>，再把 <code>pcm4ac-kit/backups/</code> 复制到电脑留存。</li>
+    <li>选择 <span class="menu">Install or upgrade CarPlay</span>。它会安装有线 CarPlay、Alt Screen 和设置页面，并准备一次无线试运行。显示 <b>STEP 1 OF 2 DONE</b> 后，<b>重启一次</b> PCM（SD 卡留在 SD1 中），开机后等待约 35–45 秒让车机 Wi‑Fi 热点和无线后台服务启动就绪。</li>
+    <li>
+      <b>通过蓝牙首次配对 iPhone（拔掉 USB 数据线）：</b>
+      <ul>
+        <li>确保 iPhone 的蓝牙和 Wi‑Fi 均已<b>打开</b>，但<b>不要手动去连车机 Wi‑Fi 热点</b>——蓝牙配对同意使用 CarPlay 后，iPhone 会自动切过去。</li>
+        <li><b>如果这台 iPhone 以前连过本车蓝牙：</b>请务必先在<b>手机和车机两端</b>删除旧配对记录——iPhone 端进入<b>设置 → 蓝牙</b>点 <code>(i)</code> 选择<b>忽略此设备</b>（如<b>设置 → 通用 → CarPlay 车载</b>里有本车也一并忽略）；车机端进入 <b>PHONE → OPT → 设置电话 → 蓝牙 → 设备</b>删除旧手机。已有的旧蓝牙记录在首次安装时不会自动触发无线 CarPlay。</li>
+        <li>注意：安装后 PCM <b>主菜单（HOME）里不会多出“无线 CarPlay”图标</b>。请任选以下一种方式开启 3 分钟蓝牙配对窗口：
+          <ul>
+            <li><b>通过 CarPlay 设置页：</b>按实体键 <b>CAR</b> → 点屏幕底部最右侧的 <b>设置</b>（齿轮图标）→ 进入 <b>车辆功能</b> → 列表往下滑找到 <span class="menu">CarPlay 设置</span> → 点第一行 <span class="menu">连接无线 CarPlay</span>。</li>
+            <li><b>通过语音键：</b>在未连接 CarPlay 手机时，长按方向盘语音拨杆。</li>
+          </ul>
+        </li>
+        <li>在 iPhone 的<b>设置 → 蓝牙</b>里搜索并配对 <code>PORSCHE BT …</code>（或在<b>设置 → 通用 → CarPlay 车载</b>里选择本车），弹出提示时点<b>使用 CarPlay 车载</b>，等待约 15–25 秒，中控屏就会自动跳出无线 CarPlay。</li>
+      </ul>
+    </li>
+    <li><b>在同一次开机内锁定永久安装（先不要重启或熄火）：</b>当 PCM 屏幕已经通过 Wi‑Fi 显示无线 CarPlay 后，直接进 GEM → <span class="menu">PCM4_CarPlay</span>，再次选择 <span class="menu">Install or upgrade CarPlay</span>。屏幕显示 <b>DONE</b>（不再是 <b>STEP 1 OF 2</b>）即表示无线 CarPlay 已正式永久生效，无需再次重启。</li>
   </ol>
-  <div class="note">如果试运行的那次重启没有出现无线 CarPlay，不会留下任何永久改动：下次重启仍是原来的有线 CarPlay。可再次选择 <span class="menu">Install or upgrade CarPlay</span> 重新试运行，或选择 <span class="menu">Restore stock</span>。</div>
+  <div class="note"><b>一次性试运行说明：</b>无线试运行<b>仅对 STEP 1 OF 2 DONE 之后紧接着的那一次重启有效</b>。如果在第 4 步显示 <b>DONE</b> 之前就再次重启了 PCM，系统会自动退回有线 CarPlay，不会留下未确认的永久改动。可进入 <span class="menu">PCM4_CarPlay_Advanced → Installed version and next step</span> 查看当前开机是否处于试运行（应显示 <code>Wireless CarPlay: trial running on this boot</code>）；若已退回有线，再次选择 <span class="menu">Install or upgrade CarPlay</span> 即可重新发起一次试运行，或选择 <span class="menu">Restore stock</span>。</div>
 
   <h2>从旧版本升级</h2>
   <ol>
@@ -143,11 +239,21 @@
   <h2>恢复原厂</h2>
   <p>选择 <span class="menu">Restore stock</span>，然后重启一次。蓝牙和 CarPlay 服务、防火墙及有线 CarPlay 文件都会恢复为原厂文件，附加组件全部移除。</p>
 
+  <h2>日志卡和恢复原厂卡（无需 GEM）</h2>
+  <p>本文件夹里的两张小卡在开车（打开点火）时生效，不需要 GEM。卡上只有一个请求文件；车机只运行自己已安装的文件，绝不运行卡上的代码。需要已安装 v0.6.5 或更新版本。</p>
+  <ul>
+    <li>把卡的内容复制到 SD 卡，<b>在打开点火之前</b>插入卡槽 <b>SD1</b>。打开点火后才插入的卡，要到下次打开点火才会生效。</li>
+    <li><b>日志卡</b>（<code>pcm4-log-card-sd.zip</code>，文件 <code>pcm4-log.txt</code>）：一直插着时，每次打开点火都会在第 1、3、5 分钟把日志写到 <code>pcm4ac-kit/bootlogs/boot-NNNN/</code>（保留最近 20 次，每次最多 2 MB）。黑屏或无线启动失败时使用：插着卡打开点火，等 5 分钟，然后把 <code>bootlogs</code> 文件夹发给我们。记录只包含这一次开机。日志不含手机或车辆的识别信息，车机内部不会写入任何东西。</li>
+    <li><b>恢复原厂卡</b>（<code>pcm4-restore-card-sd.zip</code>，文件 <code>pcm4-restore.txt</code>）：最好在打开点火前插入。从 0.6.12 起启动后插入也能识别：卡槽原本没有卡时，启动后 10 分钟内插入；卡槽原本有别的卡时，须在启动后 1 分钟内换卡。识别到本卡约 1 分钟后，车机执行与 GEM 相同的 <span class="menu">Restore stock</span>，把文件改名为 <code>pcm4-restore-done.txt</code>（只执行一次），并写入 <code>pcm4ac-kit/logs/restore-at-boot-NNNN.txt</code>。识别后保持插卡、车辆开着约 3 分钟，然后重启。重启后恢复为原厂。写保护的卡不会被处理，也不会恢复。</li>
+  </ul>
+
   <h2>遇到问题</h2>
   <ul>
-    <li><b>REFUSED</b>：未做任何修改，屏幕上会说明原因。固件不同或文件被其他程序改过时，绝不会覆盖。</li>
+    <li><b>REFUSED</b>：未做任何修改，且通用卡上几乎所有菜单都会在固件核验这一步被拦截。由于 GEM 控制台会按顺序输出全部固件并停在最底部（<code>mu1502</code>），请将 SD 卡插回电脑打开 <code>pcm4-select/detected.txt</code>，只查看自己固件对应的 <code>== profile muXXXX</code> 段落，找出真正报 <code>MISMATCH</code> 或 <code>MISSING</code> 的那一行。对于国内曾用第三方破解版 <code>smartphone_integrator</code> 开通有线 CarPlay 的车辆，该文件可能是唯一不匹配项（例如 MU0815），请先用 M.I.B. 正式开通 FEC <code>00060800</code> 并恢复原厂 <code>smartphone_integrator</code>。</li>
+    <li><b>找不到 CarPlay 设置页 / 无线菜单</b>：安装后主菜单（HOME）不会出现新图标。请按实体键 <b>CAR</b> → 点底部最右侧的 <b>设置</b>（齿轮图标）→ 进入 <b>车辆功能</b> → 往下滑进入 <span class="menu">CarPlay 设置</span>。</li>
     <li><b>STILL RUNNING</b>：等一分钟，再打开 <span class="menu">Advanced → Last action result</span>。</li>
-    <li><b>无线连不上</b>：在同一次开机内选择 <span class="menu">Advanced → Collect logs</span>，把 <code>pcm4-tests/logs/</code> 文件夹发给我们。日志不含手机或车辆的识别信息。</li>
+    <li><b>开机黑屏或启动时出问题</b>：使用上面的日志卡。</li>
+    <li><b>无线连不上</b>：在同一次开机内选择 <span class="menu">Advanced → Collect logs</span>，把 <code>pcm4ac-kit/logs/</code> 文件夹发给我们。日志不含手机或车辆的识别信息。</li>
     <li><b>SD 卡只读</b>：选择 <span class="menu">Advanced → Verify SD1 writes</span>。若仍失败，请在电脑上修复 SD 卡并检查写保护开关。</li>
   </ul>
   <div class="note warn">每一步都能保证有线 CarPlay 可用：无线确认之前，每次重启都会退回有线。车机固件升级后，无线会自动停用，车辆保持有线 CarPlay，直到安装与新固件匹配的卡。</div>
