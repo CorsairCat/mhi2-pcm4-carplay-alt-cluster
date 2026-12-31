@@ -305,15 +305,31 @@ navigation dispatcher.
 | Switch | CarPlay settings, "Turn-by-turn in cluster" (zh-CN 仪表盘逐向导航, zh-TW 儀錶板逐向導航), default ON, fifth switch (12 rows). Keeper key `tbt` → `/mnt/persist/pcm4-wireless/cluster-tbt.disabled`, `tbt=` in `/tmp/pcm4-flags-state`. Off closes the socket and releases within ~2 s. |
 | Log | `/tmp/pcm4-rgd.log` (≤ 32 KB, restarts when full): numbers and enums only, street names as their length; no position, names or identifiers. Evidence: `cluster-tbt.txt` in Collect Wireless Evidence (switch, shape-checked log lines, hook route traces). |
 
-### Wired turn-by-turn (r5)
+### Wired add-on: turn-by-turn (r5) and the USB phone address (0.8.1)
 
-Wired CarPlay runs on the stock `mm-ipod` with `ipod-drvr-iap2.so` (CN
-`7149a3e7`, US `7b9a1a6b`). Stock, that driver can neither declare nor route
-route guidance: in `iap2_ctrl_msg_table` (CN 0xace80, US 0xacfd0; 12-byte
-`{name, msgs, count}` records by group byte) group 0x52 is three zero words,
-and `ident_info_funcs` (CN 0xa9af0, US 0xa9c40; 24 builders) has none for
-RouteGuidanceDisplayComponent (parameter 0x1E). r5 adds both in memory, in
-mm-ipod only, for this boot only; nothing on flash changes.
+Wired CarPlay runs on the stock `mm-ipod` with `ipod-drvr-iap2.so`: two builds
+cover all nine firmware versions (CN `7149a3e7`, 739925 bytes: MU0815, MU0816,
+MU0818; US `7b9a1a6b`, 740261 bytes: MU1022, MU1101, MU1302, MU1394, MU1476,
+MU1502; mm-ipod is 40297 bytes in both). Stock, that driver can neither
+declare nor route route guidance: in `iap2_ctrl_msg_table` (CN 0xace80, US
+0xacfd0; 12-byte `{name, msgs, count}` records by group byte) group 0x52 is
+three zero words, and `ident_info_funcs` (CN 0xa9af0, US 0xa9c40; 24
+builders) has none for RouteGuidanceDisplayComponent (parameter 0x1E). Group
+0x4E (Device Notifications & Bluetooth Status Notifications; CN msgs 0xae288,
+US 0xae3d8) stops at 0x4E0A (count 11), so the driver would drop 0x4E0E
+DeviceTransportIdentifierNotification. The add-on adds all of it in memory,
+in mm-ipod only, for this boot only; nothing on flash changes.
+
+Why 0x4E0E (0.8.1). A phone that was used over the cable and then unplugged
+was dialled only if it was already a CarPlay phone of this car (0.8.0), so a
+new phone had to be paired in the pairing window first, and a phone the car
+did not dial could sit on Bluetooth without ever offering wireless. 0x4E0E
+carries the phone's Bluetooth address (parameter 0) next to its USB
+identifier (parameter 1); the iPhone sends it only to an accessory that lists
+it in the identification's received messages. The add-on writes it to
+`/ramdisk/var/run/pcm4-wireless/usb-phone` (`bt:AA:BB:CC:DD:EE:FF`, removed at
+each new identification); the daemon reads and removes it at the wired
+release and dials that phone first (`usb_phone.rs`).
 
 Launch. usblauncher starts mm-ipod from a fixed path, so there is no script to
 put `LD_PRELOAD` in (as the SI dispatcher does for dio_manager).
@@ -321,45 +337,60 @@ put `LD_PRELOAD` in (as the SI dispatcher does for dio_manager).
 to `/ramdisk/var/run/pcm4-iap2/mm-ipod.stock` and lays a process-manager link
 (`ln -sP`, gone at restart) from the stock path to
 `/mnt/app/root/pcm4-wireless/pcm4-mm-ipod`. At each plug-in that launcher
-checks the copy's sha256 (CN `de99a7f4`, US `d5af4a34`), adds
-`libpcm4-iap2-rgd.so` to `LD_PRELOAD` only while `rgd.on` exists and
-`rgd.rejected` does not, and execs the copy with the same arguments. If the
-copy is missing or unknown, or exec fails, it removes its own link and execs
-the stock path. Reset removes the link before deleting the launcher.
+checks the copy's size (40297; the boot identity check has matched mm-ipod
+itself), adds `libpcm4-iap2-rgd.so` to `LD_PRELOAD` unless `usbid.rejected`
+exists, and execs the copy with the same arguments. If the copy is missing or
+of another size, or exec fails, it removes its own link and execs the stock
+path. Reset removes the link before deleting the launcher.
 
 Preload (`wireless-us/iap2/pcm4_iap2_rgd.c`, `pcm4_iap2_rgd_core.c`). It
 acts only in a process whose executable is `mm-ipod.stock`. It replaces no
 symbol (everything is local; linked `-z now`) and installs no signal handler.
 A thread waits (up to 60 s) for `ipod-drvr-iap2.so` with `RTLD_NOLOAD`. It
-then checks the driver file's sha256 against a profile, the exports' addresses
-against the profile, and every word it will touch against the stock layout:
-identification entries 22/23 (base+0xcb70, base+0xabf8), groups 0x50/0x68
-(names, counts, flags), group 0x52 all zero, the GOT `ipod_cfg_find` and
+then picks the profile by the driver file's size, checks the exports'
+addresses against the profile, and every word it will touch against the stock
+layout: identification entries 22/23 (base+0xcb70, base+0xabf8), groups
+0x50/0x68 (names, counts, flags), group 0x52 all zero, group 0x4E (name,
+messages, count 11, flags of 0x4E01 and 0x4E0A), the GOT `ipod_cfg_find` and
 `memcpy` slots, and mm-ipod's `ipod_cfg_find` at 0x102f10. Any mismatch:
 nothing is patched (logged). Then, each write read back and undone on failure:
 
 | Slot | Patch |
 |---|---|
 | group 0x52 record | a writable 5-entry table: 5201 RouteGuidanceUpdate, 5202 RouteGuidanceManeuverUpdate, 5204 RouteGuidanceLaneGuidance (flags 2, from the device); the count is written last |
+| group 0x4E record (0.8.1) | a writable 15-entry table: the 11 stock records as they are, three empty, 0x4E0E DeviceTransportIdentifierNotification (flags 2, no parameter table); the pointer is written first (with the stock count it reads as the stock table), the count 15 last |
 | `ident_info_funcs[23]` (parameter 0x18) | wrapper: stock builder, then `packet_addparam_blob(0x1E, component)`; the component comes from the shared `rgd_hook.c` patcher, with the first identifier from 0x0010 not used by another component; a failed append leaves the stock parameters as built |
-| driver GOT `ipod_cfg_find` | `[ident] recvmsgs`/`sendmsgs` gain 0x5201,0x5202,0x5204 and 0x5200,0x5203 (the stock custom-message code declares them); iap2.cfg itself is unchanged |
+| driver GOT `ipod_cfg_find` | `[ident] recvmsgs` gains 0x4e0e and 0x5201,0x5202,0x5204, `sendmsgs` 0x5200,0x5203 (the stock custom-message code declares them); iap2.cfg itself is unchanged |
 | driver GOT `memcpy` (last) | receive tap: only the copy returning to `link_get_transport_data`+0x3e0 (base+0x125e8, the received link packet) is parsed; every other copy pays one compare |
 
 The tap parses link packets (control session learned from 0x1D00, duplicate
 sequence numbers and SYN/RST/EAK skipped, multi-packet messages reassembled)
-and queues 0x52xx messages (16 × 8 KB ring, drop-oldest, counted). 0x1D00
-starts a new cycle. A 0x1D03 after an append turns the append off at once, so
-the driver's retry is stock, and writes `rgd.rejected`; the keeper keeps it
-as `iap2-rgd.rejected` (no link at later boots; delete to retry), and the
-align guard does not blame the iap2.cfg overlay for it. A worker thread
+and queues 0x52xx and 0x4E0E messages (16 × 8 KB ring, drop-oldest,
+counted). 0x1D00 starts a new cycle (and removes `usb-phone`). Rejection, in
+two steps, each at once so the driver's retry goes out without it: a 0x1D03
+after an append turns route guidance off and writes `rgd.rejected` (0x4E0E
+stays); a 0x1D03 of an identification whose received-message list (parameter
+7) held 0x4E0E turns that off too and writes `usbid.rejected` (the launcher
+runs stock mm-ipod from the next plug-in). The keeper keeps them as
+`iap2-rgd.rejected` (copied back to `rgd.rejected` at boot, so the preload
+starts without route guidance) and `iap2-usbid.rejected` (no link at later
+boots); delete either to retry. The align guard does not blame the iap2.cfg
+overlay for them. A worker thread
 handles everything else, holding one lock around the shared module and never
 across a message into mm-ipod. It decodes with the wireless hook's
 `rgd_hook.c`/`rgd_tlv.c` (compiled unchanged). After 0x1D02 it opens its own
 `libiap2client` connection, keeping only the `/dev/ipodN` served by its own
 process (`ConnectServerInfo`), and sends 0x5200 (2 s × 5, then every 30 s,
-until the first 0x520x) and 0x5203 at disconnect. EVT_RGD_UPDATE frames go to
+until the first 0x520x) and 0x5203 at disconnect. Route guidance is always
+started: from 0.8.1 the "Turn-by-turn in cluster" switch is applied by
+`ClusterTbt` alone (off: it stops listening, so the add-on's connect is
+refused and frames are dropped; on: the add-on reconnects within 10 s and
+its first frame is the full current state). EVT_RGD_UPDATE frames go to
 `ClusterTbt` exactly as from the wireless hook (connects only during a wired
-session; 500 ms connect, 1 s send timeout, 64-frame queue).
+session; 500 ms connect, 1 s send timeout, 64-frame queue). A 0x4E0E is
+decoded on the worker: 12 hex digits (`:` or `-` between pairs) become
+`usb-phone` (written as `.new`, then renamed); the log says only "USB phone:
+Bluetooth address received", never the address.
 
 `ClusterTbt` (r5) never lets a newer link replace one that has an active
 route: the waiting link is served when that route ends.
@@ -367,8 +398,9 @@ route: the waiting link is served when that route ends.
 Files: `rgd.log` (≤ 128 KB, then `.1`; module formats that quote phone text,
 like roads, destinations and maneuver descriptions, are never written),
 `rgd.state`, `launcher.log`, all in `/ramdisk/var/run/pcm4-iap2`; evidence
-in `cluster-tbt.txt`. Switches: "Turn-by-turn in cluster" (`rgd.on`, next
-plug-in), `iap2-rgd.disabled` (no link).
+in `cluster-tbt.txt` (whether `usb-phone` is present, never its content).
+Switches: "Turn-by-turn in cluster" (applied live by the HMI),
+`iap2-rgd.disabled` (no link).
 
 Tests: `ClusterTbtTest` (parser: malformed TLV lines, truncation, slot
 records, generation reset, route end, bounds; mapper: maneuvers, future
@@ -379,15 +411,20 @@ disconnect, reconnect epochs, newest link wins, bad magic, switch; bounded
 numeric log; r5: an active link is not replaced; 0.7.21: the stock function
 sync order at route start, maneuver change and route end), `Stage7FlagsTest` (fifth
 switch, 12 rows), `test_iap2_align.sh` (keeper `tbt`; r5 launcher link,
-switch, rejection attribution, unknown build, kill switch),
-`wireless-us/iap2/test_pcm4_iap2_rgd.c` (SHA-256 vectors; the plan and patch
-on the real CN and US driver images mapped with their relocations, the other
-region's profile refused, one stock word changed refused, failed write undone;
+two-step rejection attribution, switch independent, unknown size, kill switch),
+`wireless-us/iap2/test_pcm4_iap2_rgd.c` (the plan and patch on each
+firmware's driver image mapped with its relocations, profile by size, the
+other build's profile refused, one stock word changed refused (group 0x50
+and 0x4E), failed write undone at each step, group 0x4E: stock records kept,
+0x4E0E at 14; 0x4E0E decoding (good, short, long, bad separators, zero,
+trailing bytes, no Bluetooth parameter); parameter 7 list check;
 link parsing, duplicates, sessions, reassembly, truncation; `[ident]` merge;
 component identifier choice; bus header; with `-DRGD_INTEGRATION` the shared
 `rgd_hook.c` end to end: 82-byte component equal to edzenis's, 0x5200 frame,
-0x5201 → EVT_RGD_UPDATE on a 19810 listener, no road name in the log,
-rejection turns the append and lists off).
+0x5201 → EVT_RGD_UPDATE on a 19810 listener, no road name in the log;
+0x4E0E → `usb-phone`, no address in the log; listener closed (switch off)
+and reopened: reconnect, first frame is the full state; first rejection
+turns route guidance off and keeps 0x4E0E, second turns 0x4E0E off).
 
 ## Car name (A21 r2 and region builds)
 
@@ -687,6 +724,7 @@ and writes it to `pcm4-wireless/region.conf` (so it is in every evidence
 | 0.7.19 | ON (every profile) | Cluster media page during wireless CarPlay. The stock `TerminalModeBapCombi$ActiveDeviceStateListener.updateActiveDeviceState` (identical in the CN and US stock jars, sha `1edeab43`) sends the cluster `ActiveInfoState 9`, `ActiveSource` 37/39/40, an empty station and position 65535 only when the current device is `ACTIVATING`; a wireless session reaches `ACTIVATING` before it is the current device and is announced only at `ACTIVE`, so the cluster never got source 37. `PatchActivating` (pins the listener sha and the method start `aload 1; connectionState; ACTIVATING; is; ifeq`) inserts `aload 1; invokestatic Pcm4acClusterSource.activation(TMDevice)Z; ifne <stock block>` before it. The helper returns true once per session for a CarPlay device that is `ACTIVE` and was never seen `ACTIVATING`; it resets when the device leaves `ACTIVE`; any Throwable returns false. `package_region.py` checks both classes or neither (`CLUSTER_SOURCE`) and treats the listener as hooked. `Pcm4acSmiProbe` logs `np activation …`. Jars: the shipped 0.7.18 jars + the two classes and the probe rebuilt (0.7.18 probe source reproduces the shipped class byte for byte): CN `a1f5b95d`, US `2c4b8514`. `Pcm4acClusterSourceTest` drives the patched stock listener (wireless, wired, Android Auto, second session) on both families. Daemon `a4eac0fb` (`wireless-us/v0719-daemon.patch`, diff of the 0.7.17 tree, home `pcm4-v0719`, same Dockerfile, which rebuilds `a8fb5e04`): when only the Wi-Fi settle wait holds the phone's offer, the daemon sends SI HELLO + UPSERT (no ACTIVATE) once per RFCOMM generation, so the HMI sees the phone and SI's 3.5 s discovery settle (`SI_HMI_SETTLE_MS`) runs during the wait; the later START keeps the record's first publish time and is admitted at once (US MU1476 0.7.18: START answered SI busy 3.5 s on every boot). Not yet car-tested. r3 (2026-12-27): Russian settings page (PR 14 + the two 0.7.18 rows, `t()` falls back to English for a missing column); the r2 jars (CN `a1f5b95d`, US `2c4b8514`) with only `Pcm4acPage$Text` replaced, after the r2 page rebuilt byte for byte; jars CN `bd614d34`, US `fa33728c`, r2 jars added to `hmi_known_addon_sha256`; universal `75101a93`; Pcm4acPageTest (ru) and Pcm4acSettingsClusterTest pass for both, gem_gate passes, each card differs from r2 only in the jar and the files that list it. |
 | 0.7.20 | ON (MU1022; every other profile: the hook only) | MU1022 profile (see "MU1022 (0.7.20)"). Hook `c862f4a4` (home `pcm4-v0720-hook` = `pcm4-v0715-hook` plus the `dio_symbols.h` MU1022 rows; stamp `2026-12-27_v0720`; the unmodified tree rebuilds `fdb797df`; exported symbols identical): the seven other firmwares resolve exactly as before (`test_dio_symbols` PASS on MU1022, MU1101, MU1394, MU1476 plus the CN family). SI patcher: `PCM4_MU1022_SI_SHA256` takes the MU1101 tables. `derive_relinked_base.py mu1022`, `PatchFactoryFor.java`, `card_parts.PAGE_FACTORY`. Every other card differs from 0.7.19 only in the hook, the version and the files that list them; identity manifests of the seven older profiles unchanged. Tests 130/131 on home (`~/fable0720/runtests0720.sh`; the one failure is the known `ucard-asis`), including combined and bootcard on MU1022, the MU1022/MU1101 refusal swaps and 0.7.19 → 0.7.20 upgrades on the seven older profiles. Universal `32951fb0`. Not yet car-tested. |
 | 0.8.0 (MU1302) | ON (MU1302; every other profile: the hook and the SI adapter only) | MU1302 profile (see "MU1302 (0.8.0)"). Hook `90d810f1` (the 0.8.0 tree, which rebuilds `0d4669dd`, plus the `dio_symbols.h` MU1302 rows; stamp `2026-12-30_v080`). SI adapter `ac874c27` (the rc2 tree, which rebuilds `b202bf8e`, plus the MU1302 header in `si_runtime_guard.c`). Both additions are chosen only on the MU1302 vtable or cave header. Not car-tested. |
+| 0.8.1 | ON (every profile) | Unplug dials the USB phone. Wired add-on `713a1746` and launcher `625bb4e2` (see "Wired add-on: turn-by-turn (r5) and the USB phone address (0.8.1)"): profile by size, group 0x4E patched with 0x4E0E, `usb-phone` record, always preloaded, two-step rejection (`iap2-rgd.rejected`, `iap2-usbid.rejected`); `rgd.on` is gone and the HMI switch applies live. Daemon `cc99f949` (`usb_phone.rs` new, `lib.rs`): at a wired release the recorded phone is dialled first with a pair tag unless declined, refused, unavailable, deleted, denied or auto-connect is off; a wired release that lands mid-pass waits for the next pass. 264 daemon host tests; add-on tests on all nine driver images under ASan/UBSan and TSan; the driver's table users (receive, send, listing, log, disable) checked statically for the 15-entry group. Not yet car-tested. |
 | 0.7.17 (HMI part, repack) | ON (MU0815, MU0816, MU0818) | Cluster skip into CarPlay. The CN-family stock HMI (`TerminalModeBapCombi` `bb21062e`, the same bytes on all three) registers no `CombiBAPServiceTerminalModeListener`, so the cluster audio module's skip never reaches the phone; MU1101 and later register `TerminalModeBAPCombiListener` from `TerminalModeBapCombi.init()`. `wireless-us/hmi/PatchSkip.java` adds one static call before `init()` returns, `Pcm4acCarplaySkip.register(context, this)`; the listener calls `IPlayerModificationListener.skip(count > 0, |count|)` and answers the cluster through the connector's `skipResult` (looked up by reflection, guarded), as the later firmware does. Logged as `np skip ...`. CN jar `3fd8f1dd` (the 0.7.16 jar `a21983b4` + PatchSkip + rebuilt Pcm4acSmiProbe; `Pcm4acCarplaySkipTest`); US jar unchanged. `package_region.py` accepts the two classes only together (CARPLAY_SKIP); `card_parts.HELPERS` gains the listener. |
 | cluster skip tracker (branch `fix-cn-cluster-skip`, planned 0.7.21) | ON (MU0815, MU0816, MU0818) | The 0.7.17 skip never reached the cluster: the CN-family `ServiceManagerAudio.trackServices()` (`18ccd7f3`) opens its ServiceTracker on Tuner, Media, TV and Tone listeners, `SwDiagnosisManager` and `ExternalKeyListener`, without `CombiBAPServiceTerminalModeListener` (MU1476 lists it fifth; `addingService` and `BAPIndicationHandlerAudio` already handle it on both). MU0815 car log: `np skip registered`, no `np skip count=`. `wireless-us/hmi/PatchSkipTrack.java` inserts `Pcm4acCarplaySkip.track(String[])` before the list is stored (`astore_1`); `track` appends the listener name, logs `np skip tracker n=6->7`, returns the stock list on any error. CN jar `68790d59` (shipped 0.7.19 r3 `bd614d34` + `ServiceManagerAudio` + rebuilt `Pcm4acCarplaySkip`; the old class rebuilds byte for byte first); `Pcm4acSkipTrackTest` runs the patched stock `trackServices()` and checks the tracker's seven names; `Pcm4acCarplaySkipTest` still passes. `package_region.py` accepts `ServiceManagerAudio` only with the PatchSkip pair (SKIP_TRACK). Not car-tested. |
 | cluster turn-by-turn function sync (branch `fix-cluster-tbt-route-end`, planned 0.7.21) | ON (all) | Turn-by-turn blank after stopping and restarting a CarPlay route (MU1101 report). Stock `AppConnectorNavi` opens a BAP function sync on every RGStatus change (17, 39, 23, 18, 49) and ManeuverDescriptor change (23, 18, 49; not for main element 6, 9, 10) and closes it when each function is written or after 20 s; the stock `CombiBAPListener` always writes RGStatus+ActiveRGType and ManeuverDescriptor+DistanceToNextManeuver+ExitView together. Ours wrote neither ActiveRGType nor ExitView and skipped unchanged distances. `TbtGate` keeps the last stock ActiveRGType/ExitView, `ClusterTbt.write` repeats them in the stock order, `clearRoute` is the stock route-end set. Jars CN `54de8d7c`, US `9f124b39`, MU1022 `781d2bf8` (old classes rebuild byte for byte; only `ClusterTbt*`, `TbtGate` change). `ClusterTbtTest`: start, maneuver-change and route-end order. Hook (same branch): a route state 0 no longer clears stored maneuvers until it proves to be a real end (MU1101 log: restarted routes had a maneuver list with no maneuver data for 9 min; iOS sends each maneuver once). Second MU1101 log: the real cause is iOS renaming the navigation source between LOADING and PROCEED_TO_ROUTE; the hook took it for a provider switch and dropped the maneuvers. A rename while a route runs now keeps them. Hooks `8008ad64` (0.7.15 tree, `gpl-source`) and `4a2f84e0` (0.7.20 tree); tests `restarted_route` and `source_rename` fail on the old code. Not car-tested. |

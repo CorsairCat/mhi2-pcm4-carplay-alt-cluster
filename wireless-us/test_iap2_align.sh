@@ -317,8 +317,8 @@ grep -q 'Cayenne\|Macan\|1A2B' "$t/out.log" && fail "car name logged"
 PCM4_WIRELESS_ROOT_PREFIX="$t/r" sh "$here/pcm4ac-iap2-align.sh" keep > "$t/second.log" 2>&1 || fail "second keeper"
 [ ! -s "$t/second.log" ] || fail "second keeper ran"
 
-# 10. r5 wired turn-by-turn: mm-ipod launcher link (a fake launcher with the
-# real one's --pcm4-check / --pcm4-same contract).
+# 10. Wired add-on (r5; 0.8.1): mm-ipod launcher link (a fake launcher with
+# the real one's --pcm4-check / --pcm4-same contract).
 rgd_case() {
     setup
     mv "$cfg" "$cfg.file"; ln -s "$cfg.file" "$cfg"
@@ -328,7 +328,7 @@ rgd_case() {
     cat > "$t/r/mnt/app/root/pcm4-wireless/pcm4-mm-ipod" <<'EOF'
 #!/bin/sh
 case "$1" in
---pcm4-check) grep -qx known "$2" && echo mu1476 ;;
+--pcm4-check) grep -qx known "$2" && echo mm-ipod ;;
 --pcm4-same) cmp -s "$2" "$3" ;;
 *) exit 127 ;;
 esac
@@ -341,46 +341,67 @@ rdir=$t/r/ramdisk/var/run/pcm4-iap2
 rgd_case
 run 2
 cmp -s "$mmi" "$t/r/mnt/app/root/pcm4-wireless/pcm4-mm-ipod" || fail "launcher not linked over mm-ipod"
-grep -qx known "$rdir/mm-ipod.stock" && [ -f "$rdir/rgd.on" ] || fail "stock copy / rgd.on"
-grep -q 'mm-ipod launcher active (mu1476, switch on' "$t/out.log" || fail "launcher log"
+grep -qx known "$rdir/mm-ipod.stock" || fail "stock copy"
+[ ! -f "$rdir/rgd.on" ] && [ ! -f "$rdir/rgd.rejected" ] || fail "rgd.on or rgd.rejected at a clean boot"
+grep -q 'mm-ipod launcher active (route guidance on, USB phone address on' "$t/out.log" || fail "launcher log"
 # rejection with the component: the overlay stays, the marker is kept, align not blamed
 echo "msg IdentificationRejected" >> "$t/r/dev/shmem/iap2.log"
 echo "rejected=1 component=0x0010" > "$rdir/rgd.rejected"
 sleep 3
 [ -f "$state/iap2-rgd.rejected" ] || fail "rgd rejection not kept"
+[ ! -f "$state/iap2-usbid.rejected" ] || fail "usbid kept for the rgd rejection"
 [ ! -f "$state/iap2-align.rejected" ] && [ ! -f "$state/iap2-a19.rejected" ] || fail "align blamed for the rgd rejection"
 cmp -s "$cfg" "$overlay" || fail "overlay removed for the rgd rejection"
-grep -q 'route guidance component; the overlay stays' "$t/out.log" || fail "rgd rejection log"
-# a second rejection (without the component) is the overlay's
+grep -q "wired add-on's additions; the overlay stays" "$t/out.log" || fail "rgd rejection log"
+# second rejection with 0x4E0E: kept as well, still not the overlay's
+echo "msg IdentificationRejected" >> "$t/r/dev/shmem/iap2.log"
+echo "rejected=2" > "$rdir/usbid.rejected"
+sleep 3
+[ -f "$state/iap2-usbid.rejected" ] || fail "usbid rejection not kept"
+[ ! -f "$state/iap2-align.rejected" ] && [ ! -f "$state/iap2-a19.rejected" ] || fail "align blamed for the usbid rejection"
+cmp -s "$cfg" "$overlay" || fail "overlay removed for the usbid rejection"
+# a third rejection (nothing of ours left) is the overlay's
 echo "msg IdentificationRejected" >> "$t/r/dev/shmem/iap2.log"
 sleep 3
-[ -f "$state/iap2-a19.rejected" ] || fail "second rejection not the overlay's"
+[ -f "$state/iap2-a19.rejected" ] || fail "third rejection not the overlay's"
 stop
-# next boot after the rejection: no link
+# next boot after the route guidance rejection: link, route guidance off
+rm -f "$state/iap2-a19.rejected" "$state/iap2-usbid.rejected"
+rgd_case
+echo "rejected=1 component=0x0010" > "$state/iap2-rgd.rejected"
+run 2
+cmp -s "$mmi" "$t/r/mnt/app/root/pcm4-wireless/pcm4-mm-ipod" || fail "no link after iap2-rgd.rejected"
+grep -q 'rejected=1' "$rdir/rgd.rejected" || fail "rgd.rejected not copied for the preload"
+grep -q 'route guidance off (iap2-rgd.rejected' "$t/out.log" || fail "route guidance off log"
+# one rejection now is 0x4E0E's: kept, overlay stays
+echo "msg IdentificationRejected" >> "$t/r/dev/shmem/iap2.log"
+echo "rejected=1" > "$rdir/usbid.rejected"
+sleep 3
+[ -f "$state/iap2-usbid.rejected" ] && [ ! -f "$state/iap2-a19.rejected" ] || fail "usbid rejection after the rgd one"
+stop
+# next boot after the 0x4E0E rejection: no link
 rm -f "$state/iap2-a19.rejected"
 rgd_case
-touch "$state/iap2-rgd.rejected"
+touch "$state/iap2-usbid.rejected"
 run 2
-grep -qx known "$mmi" || fail "link despite iap2-rgd.rejected"
-grep -q 'rejected it earlier' "$t/out.log" || fail "rgd rejected log"
+grep -qx known "$mmi" || fail "link despite iap2-usbid.rejected"
+grep -q 'rejected it earlier' "$t/out.log" || fail "usbid rejected log"
 stop
-# switch off at boot: link, no rgd.on; the keeper follows the switch
+# the tbt switch no longer touches the link or the preload
 rgd_case
 touch "$state/cluster-tbt.disabled"
 run 2
 cmp -s "$mmi" "$t/r/mnt/app/root/pcm4-wireless/pcm4-mm-ipod" && [ ! -f "$rdir/rgd.on" ] || fail "switch off at boot"
+grep -q 'route guidance on' "$t/out.log" || fail "switch off changed route guidance"
 stop
 printf 'tbt=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
-[ -f "$rdir/rgd.on" ] || fail "keeper did not turn wired tbt on"
-printf 'tbt=0\n' > "$t/r/tmp/pcm4-flags-request"
-keep
-[ ! -f "$rdir/rgd.on" ] || fail "keeper did not turn wired tbt off"
-# unknown mm-ipod build, kill switch: stock path untouched
+[ ! -f "$rdir/rgd.on" ] || fail "keeper made rgd.on"
+# unknown mm-ipod size, kill switch: stock path untouched
 rgd_case other
 run 2
 grep -qx other "$mmi" && [ ! -f "$rdir/mm-ipod.stock" ] || fail "unknown mm-ipod overlaid"
-grep -q 'not a known build; stock' "$t/out.log" || fail "unknown build log"
+grep -q 'not the known size; stock' "$t/out.log" || fail "unknown size log"
 stop
 rgd_case
 touch "$state/iap2-rgd.disabled"
@@ -394,4 +415,4 @@ if sed -e 's/#.*$//' "$here/pcm4ac-iap2-align.sh" | grep -v "awk\|^ *[A-Z{}]" |
     fail "unavailable command in pcm4ac-iap2-align.sh"
 fi
 
-echo "test_iap2_align: EAP line, motion types, staged rejection (A19 -> A18 -> stock), kill switch, no-[eap] stock, car name (Bluetooth name, factory name - family), unit commands, no secrets logged, A21 keeper (settings, calibration, car name), r5 mm-ipod launcher (link, switch, rejection, unknown build) PASS"
+echo "test_iap2_align: EAP line, motion types, staged rejection (A19 -> A18 -> stock), kill switch, no-[eap] stock, car name (Bluetooth name, factory name - family), unit commands, no secrets logged, A21 keeper (settings, calibration, car name), wired add-on launcher (link, two-step rejection, switch independent, unknown size) PASS"

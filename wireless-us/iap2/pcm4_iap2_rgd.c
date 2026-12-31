@@ -1,11 +1,11 @@
 /*
  * libpcm4-iap2-rgd.so (r5): cluster turn-by-turn for wired CarPlay.
  *
- * Preloaded into stock mm-ipod by pcm4-mm-ipod (only while the "Turn-by-turn
- * in cluster" switch is on). Wired iAP2 is stock ipod-drvr-iap2.so, which has
- * no RouteGuidanceDisplayComponent and an empty message group 0x52. Once that
- * driver is loaded, and only if its sha256 and every word below match a known
- * profile (pcm4_iap2_rgd_core.c), four driver-local slots are patched:
+ * Preloaded into stock mm-ipod by pcm4-mm-ipod. Wired iAP2 is stock
+ * ipod-drvr-iap2.so, which has no RouteGuidanceDisplayComponent and an empty
+ * message group 0x52. Once that driver is loaded, and only if its size names a
+ * known profile and every word below matches it (pcm4_iap2_rgd_core.c), these
+ * driver-local slots are patched (plus group 0x4E, see 0.8.1 below):
  *   1. identification entry 23 (parameter 0x18): our wrapper runs the stock
  *      builder, then appends parameter 0x1E (built by the shared wireless
  *      rgd_hook.c); a failed append leaves the stock message unchanged;
@@ -20,9 +20,20 @@
  * handlers. A worker thread decodes 0x52xx with the shared rgd_hook.c and sends
  * EVT_RGD_UPDATE frames to the HMI (ClusterTbt, 127.0.0.1:19810). RouteGuidance
  * start (0x5200) goes out through libiap2client's raw send on our own
- * /dev/ipodN. IdentificationRejected after an append turns the append off in
- * this process at once and writes rgd.rejected (the launcher then stays stock
- * for the rest of the boot; the keeper keeps iap2-rgd.rejected).
+ * /dev/ipodN.
+ *
+ * 0.8.1: loaded at every plug-in while wireless is installed; the HMI's
+ * "Turn-by-turn in cluster" switch decides whether the cluster shows the
+ * updates (ClusterTbt), so route guidance is always declared and started
+ * here. Group 0x4E also gains 0x4E0E DeviceTransportIdentifierNotification
+ * (declared in [ident] recvmsgs): its Bluetooth address is written to
+ * usb-phone for the wireless daemon, which dials exactly that phone when the
+ * wired session ends. The driver is chosen by its size (the boot identity
+ * check has matched the firmware's files) and every word touched is checked.
+ * IdentificationRejected: with the component appended, route guidance goes
+ * off (rgd.rejected; the keeper keeps iap2-rgd.rejected) and 0x4E0E stays;
+ * a second rejection with 0x4E0E listed turns that off too (usbid.rejected,
+ * kept as iap2-usbid.rejected): the launcher then runs stock mm-ipod.
  *
  * Logs never carry road names, destinations or other phone text.
  */
@@ -63,6 +74,14 @@
 #define RGD_LOG       RGD_DIR "/rgd.log"
 #define RGD_STATE     RGD_DIR "/rgd.state"
 #define RGD_REJECTED  RGD_DIR "/rgd.rejected"
+#define RGD_USBID_REJECTED RGD_DIR "/usbid.rejected"
+#ifndef RGD_USB_PHONE
+#ifdef RGD_HOST_TEST
+#define RGD_USB_PHONE RGD_DIR "/usb-phone"
+#else
+#define RGD_USB_PHONE "/ramdisk/var/run/pcm4-wireless/usb-phone"
+#endif
+#endif
 #define RGD_LOG_MAX   (128 * 1024)
 #define RING_N        16
 #define RING_DATA     8192
@@ -92,6 +111,9 @@ static struct msginfo g_group_msgs[RGD_GROUP_COUNT] = {
     { NULL, 0, NULL },
     { "RouteGuidanceLaneGuidance", 2, NULL },
 };
+/* 0.8.1: group 0x4E, filled by rgd_apply (stock records + 0x4E0E). */
+static char g_transport_name[] = "DeviceTransportIdentifierNotification";
+static struct msginfo g_devn_msgs[RGD_DEVN_COUNT];
 
 static const rgd_profile_t *g_prof;
 static rgd_plan_t g_plan;
@@ -102,6 +124,10 @@ static uintptr_t g_recv_ret;
 static volatile int g_installed;
 static volatile int g_append_on = 1;
 static volatile int g_appended_round;
+static volatile int g_transport_on = 1;
+static volatile int g_transport_round;
+static volatile int g_usb_clear;
+static unsigned long g_usb_ids, g_usb_bad;
 static volatile int g_accepted;
 static volatile unsigned g_gen;
 static unsigned long g_appends, g_rejects, g_accepts, g_route_msgs, g_starts, g_ring_drop;
@@ -680,6 +706,8 @@ static void on_link_msg(void *u, uint16_t id, const uint8_t *msg, size_t len)
         g_ring_count = 0;
         g_accepted = 0;
         g_appended_round = 0;
+        g_transport_round = 0;
+        g_usb_clear = 1;                            /* a new plug-in: no address yet */
         g_reset_pending = 1;
         return;
     }
@@ -689,8 +717,17 @@ static void on_link_msg(void *u, uint16_t id, const uint8_t *msg, size_t len)
         return;
     }
     if (id == RGD_MSG_IDENT_REJECTED) {
-        if (g_appended_round) g_append_on = 0;     /* the driver's retry goes out stock */
-        g_ev_rejected = 1 + (g_appended_round ? 1 : 0);
+        /* The driver's retry goes out without the newest addition: route
+         * guidance first, then 0x4E0E. */
+        if (g_appended_round) {
+            g_append_on = 0;
+            g_ev_rejected = 2;
+        } else if (g_transport_round) {
+            g_transport_on = 0;
+            g_ev_rejected = 3;
+        } else {
+            g_ev_rejected = 1;
+        }
         return;
     }
     if (len > RING_DATA) { g_ring_drop++; return; }
@@ -732,13 +769,17 @@ static int ident_builder(void *ctx, void *pkt)
     size_t plen = 0, nl, vlen = 0;
     uint16_t want;
 
-    if (rc == -1 || !g_append_on || !rgd_module_def.on_identify || !pkt) return rc;
+    if (rc == -1 || !pkt) return rc;
     /* Parameters so far: base at pkt+36 (link header skipped), length at pkt+40. */
     {
         uintptr_t base = *(volatile uint32_t *)((uint8_t *)pkt + 36);
         uint16_t len = *(volatile uint16_t *)((uint8_t *)pkt + 40);
         if (base && len < 4096) { params = (const uint8_t *)base + 6; plen = len; }
     }
+    /* 0.8.1: a rejection of this identification is blamed on 0x4E0E only
+     * when it is really in the received-message list (parameter 7). */
+    g_transport_round = params && rgd_params_list_has(params, plen, 0x0007, RGD_MSG_TRANSPORT_ID);
+    if (!g_append_on || !rgd_module_def.on_identify) return rc;
     want = rgd_free_component_id(params, plen, 0x0010);
     /* A 0x1E carrying only the identifier makes the shared patcher adopt it
      * and replace the parameter with the full component. */
@@ -771,10 +812,15 @@ static int ident_builder(void *ctx, void *pkt)
 static char *cfg_find(void *cfg, const char *section, const char *key)
 {
     char *stock = g_cfg_real(cfg, section, key);
-    if (!g_append_on || !section || !key || strcmp(section, "ident") != 0) return stock;
-    if (strcmp(key, "recvmsgs") == 0)
-        return (char *)rgd_cfg_merge(stock, RGD_RECV_MSGS, g_recv_buf, sizeof(g_recv_buf));
-    if (strcmp(key, "sendmsgs") == 0)
+    if (!section || !key || strcmp(section, "ident") != 0) return stock;
+    if (strcmp(key, "recvmsgs") == 0) {
+        static const char *const lists[4] = {
+            NULL, RGD_RECV_MSGS, RGD_RECV_TRANSPORT, RGD_RECV_TRANSPORT "," RGD_RECV_MSGS,
+        };
+        const char *ours = lists[(g_append_on ? 1 : 0) | (g_transport_on ? 2 : 0)];
+        return ours ? (char *)rgd_cfg_merge(stock, ours, g_recv_buf, sizeof(g_recv_buf)) : stock;
+    }
+    if (g_append_on && strcmp(key, "sendmsgs") == 0)
         return (char *)rgd_cfg_merge(stock, RGD_SEND_MSGS, g_send_buf, sizeof(g_send_buf));
     return stock;
 }
@@ -788,17 +834,51 @@ static void write_state(void)
     if (!f) return;
     fprintf(f, "profile=%s\ninstalled=%d\nappend=%d\ncomponent=0x%04x\nappended=%lu\naccepted=%lu\n"
                "rejected=%lu\nstart_sent=%lu\nroute_messages=%lu\nclient=%s\nbus=%s\nframes_sent=%lu\n"
-               "frames_dropped=%lu\nring_dropped=%lu\nlink_packets=%lu\n",
+               "frames_dropped=%lu\nring_dropped=%lu\nlink_packets=%lu\ntransport=%d\nusb_ids=%lu\n"
+               "usb_ids_bad=%lu\n",
             g_prof ? g_prof->name : "-", g_installed, g_append_on, g_component, g_appends, g_accepts,
             g_rejects, g_starts, g_route_msgs, g_cli ? g_cli_dev : "-", g_bus_fd >= 0 ? "up" : "down",
-            g_frames_sent, g_frames_dropped, g_ring_drop, g_link.packets);
+            g_frames_sent, g_frames_dropped, g_ring_drop, g_link.packets, g_transport_on, g_usb_ids,
+            g_usb_bad);
     fclose(f);
     rename(RGD_STATE ".new", RGD_STATE);
+}
+
+/* 0.8.1: the phone's Bluetooth address for the wireless daemon. The log
+ * never carries the address. */
+static void usb_phone(const uint8_t *msg, size_t len)
+{
+    uint8_t a[6];
+    FILE *f;
+    int r = rgd_transport_bt(msg, len, a);
+    g_state_dirty = 1;
+    if (r != 0) {
+        g_usb_bad++;
+        say("USB phone: 0x4E0E %s", r < 0 ? "without a Bluetooth identifier" : "Bluetooth identifier is not an address");
+        return;
+    }
+    f = fopen(RGD_USB_PHONE ".new", "w");
+    if (!f) {
+        say("USB phone: Bluetooth address received; %s not writable", RGD_USB_PHONE);
+        return;
+    }
+    fprintf(f, "bt:%02X:%02X:%02X:%02X:%02X:%02X\n", a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (fclose(f) != 0 || rename(RGD_USB_PHONE ".new", RGD_USB_PHONE) != 0) {
+        unlink(RGD_USB_PHONE ".new");
+        say("USB phone: Bluetooth address received; could not write %s", RGD_USB_PHONE);
+        return;
+    }
+    g_usb_ids++;
+    say("USB phone: Bluetooth address received (for the wireless daemon)");
 }
 
 static void dispatch(uint16_t id, const uint8_t *msg, size_t len)
 {
     iap2_frame_t fr;
+    if (id == RGD_MSG_TRANSPORT_ID) {
+        usb_phone(msg, len);
+        return;
+    }
     memset(&fr, 0, sizeof(fr));
     if (!rgd_module_def.on_message || !iap2_find_frame(msg, len, &fr) || fr.offset != 0) return;
     g_route_msgs++;
@@ -823,10 +903,11 @@ static void worker_pass(void)
     uint64_t t;
     for (;;) {
         uint16_t id = 0, len = 0;
-        int have = 0, acc, rej;
+        int have = 0, acc, rej, clear;
         pthread_mutex_lock(&g_q);
         acc = g_ev_accepted; g_ev_accepted = 0;
         rej = g_ev_rejected; g_ev_rejected = 0;
+        clear = g_usb_clear; g_usb_clear = 0;
         while (g_ring_count) {
             struct ring_entry *e = &g_ring[g_ring_head];
             g_ring_head = (g_ring_head + 1) % RING_N;
@@ -838,6 +919,7 @@ static void worker_pass(void)
             break;
         }
         pthread_mutex_unlock(&g_q);
+        if (clear) unlink(RGD_USB_PHONE);
         if (acc) {
             g_accepts++;
             g_state_dirty = 1;
@@ -853,7 +935,11 @@ static void worker_pass(void)
             if (rej == 2) {
                 FILE *f = fopen(RGD_REJECTED, "w");
                 if (f) { fprintf(f, "rejected=%lu component=0x%04x\n", g_rejects, g_component); fclose(f); }
-                say("identification rejected with the component: append off for this boot (rgd.rejected)");
+                say("identification rejected with the component: route guidance off (rgd.rejected); 0x4E0E stays");
+            } else if (rej == 3) {
+                FILE *f = fopen(RGD_USBID_REJECTED, "w");
+                if (f) { fprintf(f, "rejected=%lu\n", g_rejects); fclose(f); }
+                say("identification rejected with 0x4E0E: off too (usbid.rejected); stock mm-ipod from the next plug-in");
             } else {
                 say("identification rejected (no component in it)");
             }
@@ -922,27 +1008,13 @@ static void mem_wr(void *u, uint32_t a, uint32_t v)
     __sync_synchronize();
 }
 
-static int file_sha(const char *path, char out[65])
-{
-    rgd_sha256_t s;
-    uint8_t b[4096];
-    int fd = open(path, O_RDONLY);
-    ssize_t r;
-    if (fd < 0) return -1;
-    rgd_sha256_init(&s);
-    while ((r = read(fd, b, sizeof(b))) > 0) rgd_sha256_update(&s, b, (size_t)r);
-    close(fd);
-    if (r < 0) return -1;
-    rgd_sha256_hex(&s, out);
-    return 0;
-}
-
 static int install(void *h)
 {
     Dl_info di;
     void *mod = dlsym(h, "ipod_module");
     void *add = dlsym(h, "packet_addparam_blob");
-    char sha[65], why[96];
+    char why[96];
+    struct stat st;
     uintptr_t base;
     const char *slash;
     rgd_mem_t m = { mem_rd, mem_wr, NULL };
@@ -960,12 +1032,12 @@ static int install(void *h)
         say("unexpected driver object; stock wired iAP2");
         return -1;
     }
-    if (file_sha(di.dli_fname, sha) != 0) {
+    if (stat(di.dli_fname, &st) != 0) {
         say("driver unreadable; stock wired iAP2");
         return -1;
     }
-    if (!(g_prof = rgd_profile_by_driver(sha))) {
-        say("driver %.16s is not a known build; stock wired iAP2", sha);
+    if (!(g_prof = rgd_profile_by_size((uint32_t)st.st_size))) {
+        say("driver of %lu bytes is not a known build; stock wired iAP2", (unsigned long)st.st_size);
         return -1;
     }
     if ((uintptr_t)mod != base + g_prof->ipod_module || (uintptr_t)add != base + RGD_DRV_ADDPARAM_BLOB) {
@@ -1005,14 +1077,17 @@ static int install(void *h)
     hk.memcpy_tap = (uint32_t)(uintptr_t)tap_memcpy;
     hk.group_name = (uint32_t)(uintptr_t)g_group_name;
     hk.group_msgs = (uint32_t)(uintptr_t)g_group_msgs;
+    hk.devn_msgs = (uint32_t)(uintptr_t)g_devn_msgs;
+    hk.transport_name = (uint32_t)(uintptr_t)g_transport_name;
     g_installed = 1;                                  /* before the tap can run */
-    if (rgd_apply(&m, &g_plan, &hk) != 4) {
+    if (rgd_apply(&m, &g_plan, &hk) != 5) {
         g_installed = 0;
         say("patch did not read back; stock wired iAP2");
         return -1;
     }
     g_state_dirty = 1;
-    say("installed for %s: identification, group 0x52, [ident] lists, receive tap", g_prof->name);
+    say("installed for %s: identification, groups 0x52 and 0x4E, [ident] lists, receive tap (route guidance %s)",
+        g_prof->name, g_append_on ? "on" : "off: rgd.rejected");
     return 0;
 }
 
@@ -1060,7 +1135,9 @@ __attribute__((constructor)) static void rgd_start(void)
     pthread_attr_t at;
     /* Only in the launcher's mm-ipod; a child that inherits LD_PRELOAD does nothing. */
     if (!running_stock_copy()) return;
-    if (access(RGD_REJECTED, F_OK) == 0) return;
+    if (access(RGD_USBID_REJECTED, F_OK) == 0) return;
+    /* Route guidance rejected earlier: 0x4E0E alone. */
+    if (access(RGD_REJECTED, F_OK) == 0) g_append_on = 0;
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&th, &at, finder, NULL) == 0) say("loaded (pid %d)", (int)getpid());
@@ -1073,6 +1150,7 @@ void rgd_test_reset(void)
     rgd_link_init(&g_link);
     g_installed = 1; g_accepted = 0; g_append_on = 1; g_appended_round = 0; g_gen = 0;
     g_ring_count = 0; g_ring_head = 0;
+    g_transport_on = 1; g_transport_round = 0; g_usb_clear = 0; g_usb_ids = 0; g_usb_bad = 0;
 }
 void rgd_test_feed(const uint8_t *buf, size_t n) { tap_feed(buf, n); }
 void rgd_test_pass(void) { worker_pass(); }
@@ -1091,6 +1169,12 @@ void rgd_test_client(cli_connect_fn c, cli_disconnect_fn d, cli_raw_fn r)
 {
     g_cli_connect = c; g_cli_disconnect = d; g_cli_raw = r;
 }
+int rgd_test_transport(int *on, int *round, unsigned long *ids, unsigned long *bad)
+{
+    *on = g_transport_on; *round = g_transport_round; *ids = g_usb_ids; *bad = g_usb_bad;
+    return g_ev_rejected;
+}
+void rgd_test_set_transport_round(int on) { g_transport_round = on; }
 int rgd_test_flags(int *accepted, int *append_on, unsigned long *starts, unsigned long *route_msgs)
 {
     *accepted = g_accepted; *append_on = g_append_on; *starts = g_starts; *route_msgs = g_route_msgs;

@@ -678,13 +678,15 @@ fi
     # r5 wired: mm-ipod launcher and preload (libpcm4-iap2-rgd.so). Its log
     # never holds phone text; lines of another shape are dropped anyway.
     rgd_dir=$prefix/ramdisk/var/run/pcm4-iap2
-    echo "== wired turn-by-turn (mm-ipod launcher) =="
-    for flag in iap2-rgd.disabled iap2-rgd.rejected; do
+    echo "== wired add-on (mm-ipod launcher) =="
+    for flag in iap2-rgd.disabled iap2-rgd.rejected iap2-usbid.rejected; do
         [ ! -f "$state/$flag" ] || echo "present: $flag"
     done
-    for f in mm-ipod.stock rgd.on rgd.rejected; do
+    for f in mm-ipod.stock rgd.rejected usbid.rejected; do
         [ ! -f "$rgd_dir/$f" ] || echo "present: $f"
     done
+    # 0.8.1: the USB phone's address is never copied, only whether it is there.
+    [ ! -f "$prefix/ramdisk/var/run/pcm4-wireless/usb-phone" ] || echo "present: usb-phone"
     for f in rgd.state launcher.log rgd.log; do
         echo "-- $f"
         if [ -f "$rgd_dir/$f" ] && [ ! -L "$rgd_dir/$f" ]; then
@@ -696,7 +698,7 @@ fi
     done
     echo "== mm-ipod driver log: identification and route guidance =="
     if [ -f "$prefix/dev/shmem/iap2.log" ] && [ ! -L "$prefix/dev/shmem/iap2.log" ]; then
-        grep -E 'Identification|Exhausted Identify|custom messages|RouteGuidance|Route Guidance|msgid=0x52|0x52[0-9a-fA-F][0-9a-fA-F]|Invalid packet' \
+        grep -E 'Identification|Exhausted Identify|custom messages|RouteGuidance|Route Guidance|DeviceTransport|0x4[eE]0[eE]|msgid=0x52|0x52[0-9a-fA-F][0-9a-fA-F]|Invalid packet' \
             "$prefix/dev/shmem/iap2.log" | grep -v -E '[Ss]erial|[Nn]ame|([0-9A-Fa-f][0-9A-Fa-f]:){5}' |
             grep -E '^[A-Za-z0-9 ._=:,()/<>\[\]#+*-]*$' | tail -n 120 | cut -c 1-200
     else

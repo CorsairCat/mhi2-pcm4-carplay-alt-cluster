@@ -23,25 +23,6 @@ static int fails;
 
 /* ------------------------------------------------------------------------ */
 
-static void test_sha(void)
-{
-    rgd_sha256_t s;
-    char hex[65];
-    rgd_sha256_init(&s);
-    rgd_sha256_update(&s, "abc", 3);
-    rgd_sha256_hex(&s, hex);
-    CHECK(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
-    rgd_sha256_init(&s);
-    {
-        char a[1000];
-        int i;
-        memset(a, 'a', sizeof(a));
-        for (i = 0; i < 1000; i++) rgd_sha256_update(&s, a, sizeof(a));
-    }
-    rgd_sha256_hex(&s, hex);
-    CHECK(strcmp(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0") == 0);
-}
-
 /* ------------------------------------------------------------------------ */
 /* A driver image mapped at a fake base. */
 
@@ -90,17 +71,16 @@ static uint8_t *slurp(const char *path, size_t *n)
 }
 
 /* PT_LOAD segments, then R_ARM_RELATIVE and R_ARM_JUMP_SLOT (lazy: PLT0+base). */
-static int map_image(const char *path, uint32_t base, image_t *im, char sha[65])
+/* SCRATCH bytes past the image stand in for the add-on's own writable data. */
+#define SCRATCH 0x1000u
+static int map_image(const char *path, uint32_t base, image_t *im, uint32_t *file_size)
 {
     size_t n = 0, i;
     uint8_t *f = slurp(path, &n);
     uint32_t phoff, top = 0, dyn = 0, dynsz = 0, rel = 0, relsz = 0, jmprel = 0, pltrelsz = 0;
     uint16_t phnum;
-    rgd_sha256_t s;
     if (!f) return -1;
-    rgd_sha256_init(&s);
-    rgd_sha256_update(&s, f, n);
-    rgd_sha256_hex(&s, sha);
+    *file_size = (uint32_t)n;
     phoff = le32(f + 28);
     phnum = le16(f + 44);
     for (i = 0; i < phnum; i++) {
@@ -108,9 +88,11 @@ static int map_image(const char *path, uint32_t base, image_t *im, char sha[65])
         if (le32(p) == 1 && le32(p + 8) + le32(p + 20) > top) top = le32(p + 8) + le32(p + 20);
         if (le32(p) == 2) { dyn = le32(p + 8); dynsz = le32(p + 16); }
     }
+    top = (top + 3u) & ~3u;
     im->base = base;
-    im->size = top;
-    im->mem = (uint8_t *)calloc(1, top);
+    im->size = top + SCRATCH;
+    im->mem = (uint8_t *)calloc(1, top + SCRATCH);
+    memset(im->mem + top, 0xa5, SCRATCH);          /* a failed write never reads back as written */
     for (i = 0; i < phnum; i++) {
         const uint8_t *p = f + phoff + 32 * i;
         if (le32(p) == 1) memcpy(im->mem + le32(p + 8), f + le32(p + 4), le32(p + 16));
@@ -138,37 +120,35 @@ static int map_image(const char *path, uint32_t base, image_t *im, char sha[65])
 
 static void test_image(const char *dir, const char *region)
 {
-    char path[512], dpath[512], sha[65], why[96];
+    char path[512], why[96];
     image_t im;
     const rgd_profile_t *p;
     rgd_plan_t pl;
     rgd_mem_t m;
-    rgd_hooks_t h = { 0x70001000u, 0x70002000u, 0x70003000u, 0x70004000u, 0x70005000u };
-    uint32_t base = 0x78100000u;
+    rgd_hooks_t h = { 0x70001000u, 0x70002000u, 0x70003000u, 0x70004000u, 0x70005000u, 0, 0 };
+    uint32_t base = 0x78100000u, fsize = 0, scratch, i;
 
     memset(&im, 0, sizeof(im));
     snprintf(path, sizeof(path), "%s/%s/ipod-drvr-iap2.so", dir, region);
-    snprintf(dpath, sizeof(dpath), "%s", path);
-    if (map_image(path, base, &im, sha) != 0) { fprintf(stderr, "skip %s (no image)\n", path); return; }
-    p = rgd_profile_by_driver(sha);
+    if (map_image(path, base, &im, &fsize) != 0) { fprintf(stderr, "skip %s (no image)\n", path); return; }
+    p = rgd_profile_by_size(fsize);
     CHECK(p != NULL);
     if (!p) return;
     CHECK(strcmp(p->name, strcmp(region, "cn") == 0 ? "mu0815" : "mu1476") == 0);
     {
-        char esha[65];
-        size_t n;
+        size_t n = 0;
         uint8_t *e;
-        rgd_sha256_t s;
         snprintf(path, sizeof(path), "%s/%s/mm-ipod", dir, region);
         e = slurp(path, &n);
         if (e) {
-            rgd_sha256_init(&s);
-            rgd_sha256_update(&s, e, n);
-            rgd_sha256_hex(&s, esha);
-            CHECK(rgd_profile_by_exe(esha) == p);
+            CHECK(n == RGD_EXE_SIZE);
             free(e);
         }
+        snprintf(path, sizeof(path), "%s/%s/ipod-drvr-iap2.so", dir, region);
     }
+    scratch = base + im.size - SCRATCH;
+    h.devn_msgs = scratch;
+    h.transport_name = scratch + 0x800u;
     m.rd = rd; m.wr = wr; m.u = &im;
 
     CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) == 0);
@@ -176,12 +156,13 @@ static void test_image(const char *dir, const char *region)
     CHECK(pl.orig_builder == base + RGD_DRV_BUILDER_LAST);
     CHECK(pl.recv_ret == base + 0x125e8u);
     CHECK(pl.orig_cfg >= base + RGD_DRV_PLT_START && pl.orig_cfg < base + RGD_DRV_PLT_END);
+    CHECK(pl.devn == base + p->ctrl_table + 12u * 0x4eu && pl.devn_msgs == base + p->g4e_msgs);
 
-    /* A profile for the other region must not pass on this image. */
+    /* A profile for the other build must not pass on this image. */
     {
-        size_t i;
-        for (i = 0; i < rgd_profile_count(); i++) {
-            const rgd_profile_t *o = rgd_profile_at(i);
+        size_t k;
+        for (k = 0; k < rgd_profile_count(); k++) {
+            const rgd_profile_t *o = rgd_profile_at(k);
             if (o != p) CHECK(rgd_plan(&m, base, o, &pl, why, sizeof(why)) != 0);
         }
         CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) == 0);
@@ -191,29 +172,52 @@ static void test_image(const char *dir, const char *region)
     wr(&im, base + p->got_memcpy, 0x101c78u);
     CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) == 0);
 
-    /* Failed write: everything changed is restored. */
-    im.writes = 0;
-    im.fail_writes_at = 5;                         /* the ipod_cfg_find slot */
-    CHECK(rgd_apply(&m, &pl, &h) == -1);
-    im.fail_writes_at = 0;
-    CHECK(rd(&im, pl.group) == 0 && rd(&im, pl.group + 4) == 0 && rd(&im, pl.group + 8) == 0);
-    CHECK(rd(&im, pl.ident_slot) == pl.orig_builder);
-    CHECK(rd(&im, pl.got_cfg) == pl.orig_cfg);
+    /* Failed writes: everything changed is restored. Writes: group 0x52 (3),
+     * the 0x4E copy (45), its pointer (49), its count (50), identification
+     * (51), ipod_cfg_find (52), memcpy (53). */
+    {
+        static const int at[] = { 2, 30, 49, 50, 52, 53 };
+        size_t k;
+        for (k = 0; k < sizeof(at) / sizeof(at[0]); k++) {
+            im.writes = 0;
+            im.fail_writes_at = at[k];
+            CHECK(rgd_apply(&m, &pl, &h) == -1);
+            im.fail_writes_at = 0;
+            CHECK(rd(&im, pl.group) == 0 && rd(&im, pl.group + 4) == 0 && rd(&im, pl.group + 8) == 0);
+            CHECK(rd(&im, pl.devn + 4) == pl.devn_msgs && rd(&im, pl.devn + 8) == RGD_DEVN_STOCK_COUNT);
+            CHECK(rd(&im, pl.ident_slot) == pl.orig_builder);
+            CHECK(rd(&im, pl.got_cfg) == pl.orig_cfg);
+        }
+    }
 
-    CHECK(rgd_apply(&m, &pl, &h) == 4);
+    CHECK(rgd_apply(&m, &pl, &h) == 5);
     CHECK(rd(&im, pl.group) == h.group_name && rd(&im, pl.group + 4) == h.group_msgs &&
           rd(&im, pl.group + 8) == RGD_GROUP_COUNT);
     CHECK(rd(&im, pl.ident_slot) == h.ident_builder);
     CHECK(rd(&im, pl.got_cfg) == h.cfg_find);
     CHECK(rd(&im, pl.got_memcpy) == h.memcpy_tap);
+    /* Group 0x4E: stock records unchanged at their index, 0x4E0E at 14. */
+    CHECK(rd(&im, pl.devn + 4) == h.devn_msgs && rd(&im, pl.devn + 8) == RGD_DEVN_COUNT);
+    for (i = 0; i < 3u * RGD_DEVN_STOCK_COUNT; i++) CHECK(rd(&im, h.devn_msgs + 4u * i) == rd(&im, pl.devn_msgs + 4u * i));
+    for (; i < 3u * 14u; i++) CHECK(rd(&im, h.devn_msgs + 4u * i) == 0u);
+    CHECK(rd(&im, h.devn_msgs + 12u * 14u) == h.transport_name && rd(&im, h.devn_msgs + 12u * 14u + 4u) == 2u &&
+          rd(&im, h.devn_msgs + 12u * 14u + 8u) == 0u);
+    CHECK(rd(&im, h.devn_msgs + 12u * 1u + 4u) == 17u && rd(&im, h.devn_msgs + 12u * 10u + 4u) == 10u);
     /* Patched once: a second plan refuses (group 0x52 is taken). */
     CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) != 0);
-    /* One stock word off: refused. */
+    /* One stock word off: refused (group 0x50 count; group 0x4E count). */
     free(im.mem);
-    map_image(dpath, base, &im, sha);
+    map_image(path, base, &im, &fsize);
     wr(&im, base + p->ctrl_table + 12u * 0x50u + 8, 5);
     CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) != 0);
     free(im.mem);
+    map_image(path, base, &im, &fsize);
+    wr(&im, base + p->ctrl_table + 12u * 0x4eu + 8, 12);
+    CHECK(rgd_plan(&m, base, p, &pl, why, sizeof(why)) != 0);
+    CHECK(strstr(why, "0x4e") != NULL);
+    free(im.mem);
+    /* Unknown size: no profile. */
+    CHECK(rgd_profile_by_size(fsize + 1) == NULL);
     printf("image %s: ok (%s)\n", region, p->name);
 }
 
@@ -300,6 +304,7 @@ static void test_link(void)
     CHECK(s.n == 4);
     /* 0x1D02 / 0x1D03 are wanted. */
     CHECK(rgd_wanted(0x1d02) && rgd_wanted(0x1d03) && !rgd_wanted(0x1d01) && !rgd_wanted(0x5300));
+    CHECK(rgd_wanted(0x4e0e) && !rgd_wanted(0x4e0a) && !rgd_wanted(0x4e0d));
     printf("link: ok\n");
 }
 
@@ -340,6 +345,41 @@ static void test_misc(void)
         CHECK(memcmp(h, "CPHB", 4) == 0 && h[7] == 7 && h[8] == 0 && h[9] == 0x20 && h[10] == 1 &&
               h[11] == 0 && h[14] == 1 && h[15] == 44);
     }
+    /* 0x4E0E: parameter 0 is the Bluetooth address text. */
+    {
+        static const struct { const char *s; size_t n; int r; } cases[] = {
+            { "AA:BB:CC:DD:EE:0F", 17, 0 }, { "aa:bb:cc:dd:ee:0f", 18, 0 },   /* with its NUL */
+            { "AABBCCDDEE0F", 12, 0 }, { "aa-bb-cc-dd-ee-0f", 17, 0 },
+            { "AA:BB:CC:DD:EE", 14, 1 }, { "AA:BB:CC:DD:EE:0F:11", 20, 1 }, { "AA::BB:CC:DD:EE:0F", 18, 1 },
+            { "A:ABB:CC:DD:EE:0F", 17, 1 }, { "AA:BB:CC:DD:EE:0G", 17, 1 }, { "00:00:00:00:00:00", 17, 1 },
+            { "AA:BB:CC:DD:EE:0F:", 18, 1 }, { "", 0, 1 }, { "AA:BB:CC:DD:EE:0F\0x", 19, 1 },
+        };
+        size_t k;
+        for (k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+            uint8_t mm[64], a[6] = { 0 };
+            size_t pl = 4 + cases[k].n, total = 6 + pl;
+            mm[0] = 0x40; mm[1] = 0x40; mm[2] = (uint8_t)(total >> 8); mm[3] = (uint8_t)total; mm[4] = 0x4e; mm[5] = 0x0e;
+            mm[6] = (uint8_t)(pl >> 8); mm[7] = (uint8_t)pl; mm[8] = 0; mm[9] = 0;
+            memcpy(mm + 10, cases[k].s, cases[k].n);
+            CHECK(rgd_transport_bt(mm, total, a) == cases[k].r);
+            if (cases[k].r == 0) CHECK(a[0] == 0xaa && a[1] == 0xbb && a[4] == 0xee && a[5] == 0x0f);
+        }
+        {
+            /* Only the USB identifier (parameter 1): no address. */
+            uint8_t mm[] = { 0x40,0x40,0x00,0x0c,0x4e,0x0e, 0x00,0x06,0x00,0x01,'1','2' };
+            uint8_t a[6];
+            CHECK(rgd_transport_bt(mm, sizeof(mm), a) == -1);
+            CHECK(rgd_transport_bt(mm, 5, a) == -1);
+        }
+    }
+    /* Received-message list (parameter 7) carries 0x4E0E. */
+    {
+        const uint8_t p7[] = { 0x00,0x08,0x00,0x06, 0x4e,0x0e,0x52,0x00, 0x00,0x0a,0x00,0x07, 0x4e,0x0a,0x4e,0x0e,0x52,0x01 };
+        CHECK(rgd_params_list_has(p7, sizeof(p7), 7, 0x4e0e));
+        CHECK(!rgd_params_list_has(p7, 8, 7, 0x4e0e));        /* only in parameter 6 */
+        CHECK(!rgd_params_list_has(p7, sizeof(p7), 7, 0x5200));
+        CHECK(!rgd_params_list_has(p7, sizeof(p7) - 1, 7, 0x4e0e));  /* truncated */
+    }
     printf("misc: ok\n");
 }
 
@@ -363,6 +403,29 @@ int rgd_test_ident(builder_fn orig, addparam_fn add, void *ctx, void *pkt);
 char *rgd_test_cfg(cfg_find_fn real, const char *section, const char *key);
 void rgd_test_client(cli_connect_fn c, cli_disconnect_fn d, cli_raw_fn r);
 int rgd_test_flags(int *accepted, int *append_on, unsigned long *starts, unsigned long *route_msgs);
+int rgd_test_transport(int *on, int *round, unsigned long *ids, unsigned long *bad);
+void rgd_test_set_transport_round(int on);
+
+static int exists_in_dir(const char *name)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/%s", RGD_DIR, name);
+    return access(path, F_OK) == 0;
+}
+
+static size_t read_in_dir(const char *name, char *buf, size_t cap)
+{
+    char path[256];
+    FILE *f;
+    size_t got = 0;
+    snprintf(path, sizeof(path), "%s/%s", RGD_DIR, name);
+    buf[0] = 0;
+    if (!(f = fopen(path, "r"))) return 0;
+    got = fread(buf, 1, cap - 1, f);
+    buf[got] = 0;
+    fclose(f);
+    return got;
+}
 
 /* The driver packet: params base at +36 (u32), param length at +40 (u16). */
 static uint8_t pkt_buf[1024];
@@ -421,6 +484,16 @@ static size_t tlv(uint8_t *o, uint16_t id, const void *v, size_t n)
     return n + 4;
 }
 
+/* 0x4E0E with parameter 0 (Bluetooth) and 1 (USB). */
+static size_t transport_msg(uint8_t *m, const char *bt)
+{
+    size_t b = 6;
+    b += tlv(m + b, 0x0000, bt, strlen(bt) + 1);
+    b += tlv(m + b, 0x0001, "00008101-000A1234", 18);
+    m[0] = 0x40; m[1] = 0x40; m[2] = (uint8_t)(b >> 8); m[3] = (uint8_t)b; m[4] = 0x4e; m[5] = 0x0e;
+    return b;
+}
+
 static int read_frame(int fd, uint16_t *type, char *payload, size_t cap)
 {
     uint8_t h[16];
@@ -476,12 +549,13 @@ static void test_integration(void)
 
     /* [ident] lists */
     cfg_stock_value[0] = 0;
-    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "recvmsgs"), "0x5201,0x5202,0x5204") == 0);
+    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "recvmsgs"), "0x4e0e,0x5201,0x5202,0x5204") == 0);
     CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "sendmsgs"), "0x5200,0x5203") == 0);
     CHECK(rgd_test_cfg(fake_cfg, "ident", "other") == NULL);
     CHECK(rgd_test_cfg(fake_cfg, "location", "recvmsgs") == NULL);
     strcpy(cfg_stock_value, "0x4e0a");
     CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "sendmsgs"), "0x4e0a,0x5200,0x5203") == 0);
+    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "recvmsgs"), "0x4e0a,0x4e0e,0x5201,0x5202,0x5204") == 0);
     cfg_stock_value[0] = 0;
 
     /* StartIdentification, then the builder appends the component. */
@@ -583,7 +657,92 @@ static void test_integration(void)
         }
     }
 
-    /* New identification cycle, rejected with the component: append off. */
+    /* 0x4E0E: the address goes to usb-phone; never to the log. */
+    {
+        char buf[256];
+        unsigned long ids, bad;
+        int on, round;
+        feed_msg(6, m, transport_msg(m, "aa:bb:cc:dd:ee:0f"));
+        for (i = 0; i < 10 && !exists_in_dir("usb-phone"); i++) { rgd_test_pass(); usleep(20000); }
+        read_in_dir("usb-phone", buf, sizeof(buf));
+        CHECK(strcmp(buf, "bt:AA:BB:CC:DD:EE:0F\n") == 0);
+        CHECK(!exists_in_dir("usb-phone.new"));
+        rgd_test_transport(&on, &round, &ids, &bad);
+        CHECK(on == 1 && ids == 1 && bad == 0);
+        /* Malformed: counted, the file is left as it is. */
+        feed_msg(7, m, transport_msg(m, "not an address"));
+        for (i = 0; i < 5; i++) { rgd_test_pass(); usleep(20000); }
+        rgd_test_transport(&on, &round, &ids, &bad);
+        CHECK(ids == 1 && bad == 1);
+        read_in_dir("usb-phone", buf, sizeof(buf));
+        CHECK(strcmp(buf, "bt:AA:BB:CC:DD:EE:0F\n") == 0);
+        {
+            char log[65536];
+            read_in_dir("rgd.log", log, sizeof(log));
+            CHECK(strstr(log, "USB phone: Bluetooth address received") != NULL);
+            CHECK(strstr(log, "AA:BB") == NULL && strstr(log, "aa:bb") == NULL && strstr(log, "8101") == NULL);
+        }
+    }
+
+    /* Switch off (the HMI closes its socket and stops listening), a new
+     * maneuver meanwhile, switch on: the add-on reconnects by itself and the
+     * first update frame holds the whole current state. */
+    {
+        int got = 0, saw_hello = 0;
+        close(cfd);
+        cfd = -1;
+        close(lfd);
+        for (i = 0; i < 10; i++) { rgd_test_pass(); usleep(20000); }
+        {
+            uint8_t body[256];
+            size_t b = 0;
+            uint16_t comp = (uint16_t)((added[4] << 8) | added[5]);
+            uint8_t cid[2] = { (uint8_t)(comp >> 8), (uint8_t)comp }, st = 1, ms = 1;
+            uint8_t dist[4] = { 0, 0, 0x07, 0xd0 }, units = 1;
+            uint8_t list[2] = { 0, 0 };
+            b += tlv(body + b, 0x0000, cid, 2);
+            b += tlv(body + b, 0x0001, &st, 1);
+            b += tlv(body + b, 0x0002, &ms, 1);
+            b += tlv(body + b, 0x0007, dist, 4);
+            b += tlv(body + b, 0x0009, &units, 1);
+            b += tlv(body + b, 0x000D, list, 2);
+            n = 6 + b;
+            m[0] = 0x40; m[1] = 0x40; m[2] = (uint8_t)(n >> 8); m[3] = (uint8_t)n; m[4] = 0x52; m[5] = 0x01;
+            memcpy(m + 6, body, b);
+            feed_msg(8, m, n);
+        }
+        for (i = 0; i < 10; i++) { rgd_test_pass(); usleep(50000); }   /* refused: dropped, no crash */
+        lfd = socket(AF_INET, SOCK_STREAM, 0);
+        setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        CHECK(bind(lfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+        listen(lfd, 1);
+        for (i = 0; i < 150 && !got; i++) {               /* backoff is at most 10 s */
+            rgd_test_pass();
+            if (cfd < 0) {
+                struct timeval tv = { 0, 100000 };
+                fd_set r;
+                FD_ZERO(&r); FD_SET(lfd, &r);
+                if (select(lfd + 1, &r, NULL, NULL, &tv) == 1) cfd = accept(lfd, NULL, NULL);
+            } else {
+                struct timeval tv = { 0, 200000 };
+                setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                while (read_frame(cfd, &type, payload, sizeof(payload)) == 0) {
+                    if (type == 0x0001) saw_hello = 1;
+                    if (type == 0x0020) {
+                        CHECK(saw_hello);
+                        CHECK(strstr(payload, "route_state:n:1") != NULL);
+                        CHECK(strstr(payload, "maneuver_list") != NULL);
+                        got = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        CHECK(got);
+    }
+
+    /* New identification cycle, rejected with the component: route guidance
+     * off, 0x4E0E stays. */
     feed_msg(4, m, msg(m, 0x1d00, 0));
     CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0);
     feed_msg(5, m, msg(m, 0x1d03, 0));
@@ -594,10 +753,40 @@ static void test_integration(void)
         snprintf(path, sizeof(path), "%s/rgd.rejected", RGD_DIR);
         CHECK(access(path, F_OK) == 0);
     }
+    CHECK(!exists_in_dir("usb-phone"));                 /* a new plug-in drops the old address */
     added_len = 0;
     CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0 && added_len == 0);
     cfg_stock_value[0] = 0;
+    CHECK(strcmp(rgd_test_cfg(fake_cfg, "ident", "recvmsgs"), "0x4e0e") == 0);
+    CHECK(rgd_test_cfg(fake_cfg, "ident", "sendmsgs") == NULL);
+    CHECK(!exists_in_dir("usbid.rejected"));
+
+    /* Accepted without route guidance: 0x4E0E still works. */
+    feed_msg(9, m, msg(m, 0x1d02, 0));
+    feed_msg(10, m, transport_msg(m, "11:22:33:44:55:66"));
+    for (i = 0; i < 10 && !exists_in_dir("usb-phone"); i++) { rgd_test_pass(); usleep(20000); }
+    {
+        char buf[64];
+        read_in_dir("usb-phone", buf, sizeof(buf));
+        CHECK(strcmp(buf, "bt:11:22:33:44:55:66\n") == 0);
+    }
+
+    /* Rejected again with 0x4E0E in the list: fully stock. */
+    feed_msg(11, m, msg(m, 0x1d00, 0));
+    CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0);
+    rgd_test_set_transport_round(1);   /* parameter 7 is not visible to a 64-bit host */
+    feed_msg(12, m, msg(m, 0x1d03, 0));
+    for (i = 0; i < 5; i++) { rgd_test_pass(); usleep(20000); }
+    {
+        int on, round;
+        unsigned long ids, bad;
+        rgd_test_transport(&on, &round, &ids, &bad);
+        CHECK(on == 0);
+    }
+    CHECK(exists_in_dir("usbid.rejected"));
+    CHECK(!exists_in_dir("usb-phone"));
     CHECK(rgd_test_cfg(fake_cfg, "ident", "recvmsgs") == NULL);
+    CHECK(rgd_test_cfg(fake_cfg, "ident", "sendmsgs") == NULL);
 
     if (cfd >= 0) close(cfd);
     close(lfd);
@@ -608,7 +797,6 @@ static void test_integration(void)
 int main(int argc, char **argv)
 {
     const char *re = argc > 1 ? argv[1] : NULL;
-    test_sha();
     test_link();
     test_misc();
     if (re) {

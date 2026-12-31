@@ -80,16 +80,17 @@
 #     External Accessory sessions (iap2-eap-wireless.enabled) and serves the
 #     web dashboard on its TCP port.
 #
-# r5 wired turn-by-turn (docs/REGION_PORTING.md): "start" lays a second
+# r5 wired add-on (docs/REGION_PORTING.md): "start" lays a second
 # process-manager link, from /mnt/app/armle/usr/sbin/mm-ipod to
 # $root/pcm4-mm-ipod, over a RAM copy of the stock mm-ipod (mm-ipod.stock,
-# a known CN or US build). At each plug-in the launcher execs that copy with
-# the same arguments, preloading libpcm4-iap2-rgd.so only while $dir/rgd.on
-# exists (the keeper keeps it in step with the tbt switch) and rgd.rejected
-# does not. Anything unexpected: stock mm-ipod. Kill switches: iap2-rgd.disabled
-# (no link), cluster-tbt.disabled (link, no preload); iap2-rgd.rejected (kept
-# by the keeper when the iPhone rejected the identification with the route
-# guidance component) skips the link at later boots: delete it to retry.
+# the known size). At each plug-in the launcher execs that copy with the same
+# arguments, preloading libpcm4-iap2-rgd.so: wired route guidance (always
+# forwarded; the HMI applies the tbt switch) and, from 0.8.1, 0x4E0E (the
+# phone's Bluetooth address to $ram/usb-phone for the daemon's unplug dial).
+# Anything unexpected: stock mm-ipod. Rejections, two steps, kept by the
+# keeper: iap2-rgd.rejected (route guidance off; copied to $dir/rgd.rejected
+# at boot so the preload starts without it), iap2-usbid.rejected (no preload,
+# no link). Delete either to retry. Kill switch: iap2-rgd.disabled (no link).
 set -u
 umask 022
 export PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/bin:/mnt/app/armle/usr/sbin:${PATH:-}
@@ -413,7 +414,7 @@ log_size() {
 
 # ---------------- r5 wired turn-by-turn ----------------
 
-# True only while the mm-ipod path reads as our launcher (sha256 by the launcher).
+# True only while the mm-ipod path reads as our launcher (byte compare by the launcher).
 rgd_overlaid() { [ -x "$launcher" ] && "$launcher" --pcm4-same "$mm_ipod" "$launcher" 2>/dev/null; }
 
 rgd_remove() {
@@ -425,46 +426,60 @@ rgd_remove() {
     return 0
 }
 
+rgd_live=0
 rgd_setup() {
     [ -x "$launcher" ] && [ -f "$rgd_lib" ] || return 0
     if [ -f "$state/iap2-rgd.disabled" ]; then
-        say "wired turn-by-turn: disabled by iap2-rgd.disabled"; return 0
+        say "wired add-on: disabled by iap2-rgd.disabled"; return 0
     fi
-    if [ -f "$state/iap2-rgd.rejected" ]; then
-        say "wired turn-by-turn: skipped, the iPhone rejected it earlier (delete iap2-rgd.rejected to retry)"; return 0
+    if [ -f "$state/iap2-usbid.rejected" ]; then
+        say "wired add-on: skipped, the iPhone rejected it earlier (delete iap2-usbid.rejected to retry)"; return 0
     fi
     if ! rgd_overlaid; then
-        [ -f "$mm_ipod" ] || { say "wired turn-by-turn: no $mm_ipod"; return 0; }
+        [ -f "$mm_ipod" ] || { say "wired add-on: no $mm_ipod"; return 0; }
         { cp "$mm_ipod" "$dir/mm-ipod.stock.new" && chmod 755 "$dir/mm-ipod.stock.new" &&
             mv -f "$dir/mm-ipod.stock.new" "$dir/mm-ipod.stock"; } 2>/dev/null ||
-            { rm -f "$dir/mm-ipod.stock.new" 2>/dev/null; say "wired turn-by-turn: cannot copy mm-ipod"; return 0; }
+            { rm -f "$dir/mm-ipod.stock.new" 2>/dev/null; say "wired add-on: cannot copy mm-ipod"; return 0; }
     fi
-    profile=$("$launcher" --pcm4-check "$dir/mm-ipod.stock" 2>/dev/null) || {
-        say "wired turn-by-turn: mm-ipod is not a known build; stock"
+    "$launcher" --pcm4-check "$dir/mm-ipod.stock" >/dev/null 2>&1 || {
+        say "wired add-on: mm-ipod is not the known size; stock"
         rgd_remove
         rm -f "$dir/mm-ipod.stock" 2>/dev/null
         return 0
     }
-    if [ -f "$state/cluster-tbt.disabled" ]; then rm -f "$dir/rgd.on"; else : > "$dir/rgd.on"; fi
-    if ! rgd_overlaid; then
-        $link_cmd "$launcher" "$mm_ipod" 2>/dev/null || { say "wired turn-by-turn: link over $mm_ipod failed"; return 0; }
+    mkdir -p "$ram" 2>/dev/null
+    route=on
+    if [ -f "$state/iap2-rgd.rejected" ]; then
+        cat "$state/iap2-rgd.rejected" > "$dir/rgd.rejected" 2>/dev/null
+        route="off (iap2-rgd.rejected; delete it to retry)"
     fi
-    rgd_overlaid || { say "wired turn-by-turn: link made but $mm_ipod does not read back as the launcher"; rgd_remove; return 0; }
-    say "wired turn-by-turn: mm-ipod launcher active ($profile, switch $([ -f "$dir/rgd.on" ] && echo on || echo off), next plug-in)"
+    if ! rgd_overlaid; then
+        $link_cmd "$launcher" "$mm_ipod" 2>/dev/null || { say "wired add-on: link over $mm_ipod failed"; return 0; }
+    fi
+    rgd_overlaid || { say "wired add-on: link made but $mm_ipod does not read back as the launcher"; rgd_remove; return 0; }
+    rgd_live=1
+    say "wired add-on: mm-ipod launcher active (route guidance $route, USB phone address on, next plug-in)"
 }
 
-# Keeper: rgd.on follows the switch; a rejection is kept for later boots.
+# Keeper: a rejection is kept for later boots.
 rgd_keep() {
     [ -f "$dir/mm-ipod.stock" ] || return 0
-    if [ -f "$state/cluster-tbt.disabled" ]; then
-        [ ! -f "$dir/rgd.on" ] || { rm -f "$dir/rgd.on" 2>/dev/null && say "wired turn-by-turn off (next plug-in)"; }
-    else
-        [ -f "$dir/rgd.on" ] || { : > "$dir/rgd.on" 2>/dev/null && say "wired turn-by-turn on (next plug-in)"; }
-    fi
     if [ -f "$dir/rgd.rejected" ] && [ ! -f "$state/iap2-rgd.rejected" ]; then
         cat "$dir/rgd.rejected" > "$state/iap2-rgd.rejected" 2>/dev/null &&
-            say "wired turn-by-turn: the iPhone rejected the route guidance component; off from now on (iap2-rgd.rejected)"
+            say "wired add-on: the iPhone rejected the route guidance component; off from now on (iap2-rgd.rejected)"
     fi
+    if [ -f "$dir/usbid.rejected" ] && [ ! -f "$state/iap2-usbid.rejected" ]; then
+        cat "$dir/usbid.rejected" > "$state/iap2-usbid.rejected" 2>/dev/null &&
+            say "wired add-on: the iPhone rejected 0x4E0E too; stock mm-ipod from now on (iap2-usbid.rejected)"
+    fi
+}
+
+# Rejection markers the preload has written so far.
+rgd_marks() {
+    _m=0
+    [ ! -f "$dir/rgd.rejected" ] || _m=$((_m + 1))
+    [ ! -f "$dir/usbid.rejected" ] || _m=$((_m + 1))
+    echo $_m
 }
 
 # ---------------- A21 keeper ----------------
@@ -654,7 +669,7 @@ fi
 baseline=$(rejections)
 last_size=$(log_size)
 waited=0
-rgd_blamed=0
+rgd_seen=$(rgd_marks)
 while overlaid; do
     if [ "$offered" = 0 ] && [ "$waited" -le "$offer_wait" ]; then
         if [ -f "$state/iap2-wireless-offer.disabled" ]; then
@@ -693,13 +708,15 @@ while overlaid; do
     fi
     last_size=$size
     count=$(rejections)
-    if [ "$count" -gt "$baseline" ] && [ "$rgd_blamed" = 0 ] && [ -f "$dir/rgd.on" ]; then
-        # r5: the preload writes rgd.rejected at once when the rejected
-        # identification carried its component; the retry goes out without it.
-        [ -f "$dir/rgd.rejected" ] || sleep 2
-        if [ -f "$dir/rgd.rejected" ]; then
-            rgd_blamed=1
-            say "identification rejected with the route guidance component; the overlay stays"
+    if [ "$count" -gt "$baseline" ] && [ "$rgd_live" = 1 ]; then
+        # The preload writes rgd.rejected (then usbid.rejected) at once when
+        # the rejected identification carried its additions; the retry goes
+        # out without them.
+        marks=$(rgd_marks)
+        [ "$marks" -gt "$rgd_seen" ] || { sleep 2; marks=$(rgd_marks); }
+        if [ "$marks" -gt "$rgd_seen" ]; then
+            rgd_seen=$marks
+            say "identification rejected with the wired add-on's additions; the overlay stays"
             rgd_keep
             baseline=$count
         fi

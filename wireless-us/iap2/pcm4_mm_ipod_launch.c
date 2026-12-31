@@ -1,18 +1,21 @@
 /*
- * pcm4-mm-ipod (r5): what usblauncher starts as mm-ipod while wired
- * turn-by-turn is set up for this boot.
+ * pcm4-mm-ipod (r5; 0.8.1): what usblauncher starts as mm-ipod while
+ * wireless is installed.
  *
  * pcm4ac-iap2-align.sh copies the stock /mnt/app/armle/usr/sbin/mm-ipod to RAM
- * (mm-ipod.stock, checked here against the known CN/US builds) and lays a
- * process-manager link (ln -sP) from that path to this program. At each phone
- * plug-in this program execs the RAM copy with the same arguments, adding
- * libpcm4-iap2-rgd.so to LD_PRELOAD only while rgd.on exists (the keeper keeps
- * it in step with the "Turn-by-turn in cluster" switch) and rgd.rejected does
- * not. If the copy is missing or not a known build, it removes its own link
- * and execs the stock path, so the phone still gets stock wired CarPlay.
+ * (mm-ipod.stock) and lays a process-manager link (ln -sP) from that path to
+ * this program. At each phone plug-in this program execs the RAM copy with
+ * the same arguments, adding libpcm4-iap2-rgd.so to LD_PRELOAD unless
+ * usbid.rejected exists (the phone refused even the 0x4E0E-only
+ * identification). Route guidance itself is always on in the add-on; the
+ * "Turn-by-turn in cluster" switch is applied by the HMI. If the copy is
+ * missing or not the known size (the boot identity check has matched
+ * mm-ipod itself; the add-on checks every driver word it touches), it
+ * removes its own link and execs the stock path, so the phone still gets
+ * stock wired CarPlay.
  *
- * Tool modes for the script: --pcm4-check FILE (known mm-ipod build; prints
- * the profile), --pcm4-same A B (identical contents).
+ * Tool modes for the script: --pcm4-check FILE (known mm-ipod size; prints
+ * "mm-ipod"), --pcm4-same A B (identical contents, byte by byte).
  */
 #include "pcm4_iap2_rgd_core.h"
 
@@ -34,8 +37,8 @@
 #define LAUNCH_ROOT  "/mnt/app/root/pcm4-wireless"
 #endif
 #define STOCK        LAUNCH_DIR "/mm-ipod.stock"
-#define GATE         LAUNCH_DIR "/rgd.on"
-#define REJECTED     LAUNCH_DIR "/rgd.rejected"
+#define REJECTED     LAUNCH_DIR "/usbid.rejected"
+#define ROUTE_OFF    LAUNCH_DIR "/rgd.rejected"
 #define LOGFILE      LAUNCH_DIR "/launcher.log"
 #define LIB          LAUNCH_ROOT "/libpcm4-iap2-rgd.so"
 #define SELF         LAUNCH_ROOT "/pcm4-mm-ipod"
@@ -51,31 +54,36 @@ static void note(const char *what, const char *detail)
     fclose(f);
 }
 
-static int sha_file(const char *path, char out[65])
-{
-    rgd_sha256_t s;
-    unsigned char b[4096];
-    ssize_t r;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
-    rgd_sha256_init(&s);
-    while ((r = read(fd, b, sizeof(b))) > 0) rgd_sha256_update(&s, b, (size_t)r);
-    close(fd);
-    if (r < 0) return -1;
-    rgd_sha256_hex(&s, out);
-    return 0;
-}
-
+/* Byte compare: 1 when both files open and hold the same bytes. */
 static int same_file(const char *a, const char *b)
 {
-    char x[65], y[65];
-    return sha_file(a, x) == 0 && sha_file(b, y) == 0 && strcmp(x, y) == 0;
+    unsigned char x[4096], y[4096];
+    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), same = 0;
+    if (fa >= 0 && fb >= 0) {
+        for (;;) {
+            ssize_t ra = read(fa, x, sizeof(x)), rb = 0, got;
+            if (ra < 0) break;
+            for (got = 0; got < ra; got += rb) {
+                rb = read(fb, y + got, (size_t)(ra - got));
+                if (rb <= 0) break;
+            }
+            if (rb < 0 || got != ra) break;
+            if (ra == 0) {
+                same = read(fb, y, 1) == 0;
+                break;
+            }
+            if (memcmp(x, y, (size_t)ra) != 0) break;
+        }
+    }
+    if (fa >= 0) close(fa);
+    if (fb >= 0) close(fb);
+    return same;
 }
 
-static const rgd_profile_t *known_exe(const char *path)
+static int known_exe(const char *path)
 {
-    char sha[65];
-    return sha_file(path, sha) == 0 ? rgd_profile_by_exe(sha) : NULL;
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == (off_t)RGD_EXE_SIZE;
 }
 
 /* Our own link is in the way: remove it and run the stock path. */
@@ -114,22 +122,20 @@ static void add_preload(void)
 
 int main(int argc, char **argv)
 {
-    const rgd_profile_t *p;
     int preload;
 
     if (argc == 3 && strcmp(argv[1], "--pcm4-check") == 0) {
-        p = known_exe(argv[2]);
-        if (!p) return 1;
-        printf("%s\n", p->name);
+        if (!known_exe(argv[2])) return 1;
+        printf("mm-ipod\n");
         return 0;
     }
     if (argc == 4 && strcmp(argv[1], "--pcm4-same") == 0) return same_file(argv[2], argv[3]) ? 0 : 1;
 
-    p = known_exe(STOCK);
-    if (!p) stock_path(argv, "mm-ipod.stock missing or not a known build");
-    preload = access(GATE, F_OK) == 0 && access(REJECTED, F_OK) != 0 && access(LIB, R_OK) == 0;
+    if (!known_exe(STOCK)) stock_path(argv, "mm-ipod.stock missing or not the known size");
+    preload = access(REJECTED, F_OK) != 0 && access(LIB, R_OK) == 0;
     if (preload) add_preload();
-    note(preload ? "start: route guidance" : "start: stock", p->name);
+    note(!preload ? "start: stock" :
+         access(ROUTE_OFF, F_OK) == 0 ? "start: add-on (USB phone address only)" : "start: add-on", NULL);
     execv(STOCK, argv);
     stock_path(argv, strerror(errno));
     return 127;

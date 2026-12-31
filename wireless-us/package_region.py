@@ -486,13 +486,16 @@ def package(region, output):
         if f":{shared[f'uaputl_{build}_sha256']}".encode() not in manage:
             raise ValueError(f"manage.sh does not know the patched uaputl {build}.")
     if conf["iap2_align"] == "on":
-        # r5 wired turn-by-turn: one build for every region, profiles by exact sha256.
+        # Wired add-on (r5; 0.8.1): one build for every region; the driver profile
+        # by size (the boot identity check has matched the files), every word it
+        # touches checked; route guidance and 0x4E0E (USB phone address).
         binaries[PREFIX + "libpcm4-iap2-rgd.so"] = arm_elf(pinned(shared, "iap2_rgd"), "libpcm4-iap2-rgd.so", (
             b"ipod-drvr-iap2.so", b"mm-ipod.stock", b"RouteGuidanceDisplayComponent",
-            conf["iap2_driver_sha256"].encode(), conf["identity_mm_ipod_sha256"].encode()))
+            b"DeviceTransportIdentifierNotification", b"/ramdisk/var/run/pcm4-wireless/usb-phone",
+            b"usbid.rejected"))
         binaries[PREFIX + "pcm4-mm-ipod"] = arm_elf(pinned(shared, "mm_ipod_launcher"), "pcm4-mm-ipod", (
             b"--pcm4-check", b"/mnt/app/armle/usr/sbin/mm-ipod", b"libpcm4-iap2-rgd.so",
-            conf["identity_mm_ipod_sha256"].encode()))
+            b"usbid.rejected"))
     alt = PREFIX + "libpcm4-carplay.so"
     if conf["alt_screen_wireless"] == "on":
         # One build for every region: it must carry the profile row of each.

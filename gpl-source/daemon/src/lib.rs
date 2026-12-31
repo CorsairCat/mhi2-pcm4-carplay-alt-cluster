@@ -9,6 +9,7 @@ mod wifi_settle;
 mod np_keepalive;
 mod location_link;
 mod first_pair;
+mod usb_phone;
 /// 0.6.12: NowPlaying frames seen on the RFCOMM link (log rate only).
 static NP_RFCOMM_RX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub mod carplay_control;
@@ -1272,6 +1273,12 @@ fn handle_phase_without_rfcomm_detail(
 /// release stays queued for one pass, until the car has stepped to its new
 /// state. With the cable still in (live flag set), it is drained and ignored
 /// as superseded, as before.
+// Loop tests run in parallel: each names its own USB phone record.
+#[cfg(test)]
+thread_local! {
+    static TEST_USB_PHONE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 fn wired_release_waits(car: coordinator::Car, wired_live: bool) -> bool {
     car == coordinator::Car::InUse(coordinator::Mode::Wired) && !wired_live
 }
@@ -1807,6 +1814,19 @@ fn serve_stream_inner<
     // watchdog reads it (no stall probe or redial); the dialler and a phone offer
     // are not affected.
     let mut stall_unavailable: Vec<[u8; 6]> = Vec::new();
+    // 0.8.1: the phone of the wired session (usb_phone.rs): read at the wired
+    // release, dialled first in the bt section of the same pass.
+    #[cfg(not(test))]
+    let usb_phone = usb_phone::UsbPhone::new(usb_phone::USB_PHONE_PATH);
+    #[cfg(test)]
+    let usb_phone = usb_phone::UsbPhone::new(TEST_USB_PHONE.with(|p| p.borrow().clone()).unwrap_or_else(|| {
+        std::env::temp_dir().join(format!(
+            "pcm4-usb-phone-none-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ))
+    }));
+    let mut usb_dial: Option<[u8; 6]> = None;
     let mut policy_check_at: u64 = 0;
     // 0.8.0-rc2: the HMI's popup marker (Awaiting user).
     let mut popup = coordinator::PopupMarker::new(coordinator::POPUP_MARKER);
@@ -1852,6 +1872,9 @@ fn serve_stream_inner<
     // socket is history; advance the session epoch so even a slow in-flight
     // Start(1) from the prior graft socket can never collide with a fresh gen 1.
     while receiver.try_wired_release().is_some() {}
+    if usb_phone.discard() {
+        eprintln!("[wireless-bt] USB phone record from before this start dropped");
+    }
     while receiver.try_manual_connect().is_some() {}
     while receiver.try_wake() {}
     receiver.begin_stream_session()?;
@@ -2803,6 +2826,8 @@ fn serve_stream_inner<
         // pass, so its dial meets an Available car instead of being dropped.
         let release_waits = wired_release_waits(car.state(), receiver.is_wired_active());
         while !release_waits && let Some(release) = receiver.try_wired_release() {
+            // 0.8.1: the record is read once per release, used or not.
+            let usb = usb_phone.take();
             /* Re-read live wired/media/tunnel state (published before wired_tx.send in
              * ReceiverWorker) so a normal unplug release is never discarded against an
              * older loop snapshot, and a delayed release never preempts an active session. */
@@ -2815,6 +2840,19 @@ fn serve_stream_inner<
                     "[wireless-recovery] wired release #{release}: superseded by active session; ignoring"
                 );
                 continue;
+            }
+            if let Some(peer) = usb {
+                let key = receiver_control::PeerIdentity::from_sdk_address(peer).key;
+                match usb_phone::refusal(
+                    &policy_path,
+                    peer,
+                    rejects.contains(peer),
+                    stall_unavailable.contains(&peer),
+                    deleted_this_trip.contains(&peer),
+                ) {
+                    Some(why) => eprintln!("[wireless-bt] wired release #{release}: not dialling the USB phone {key}: {why}"),
+                    None => usb_dial = Some(peer),
+                }
             }
             if link.generation().is_none() {
                 bt_reconnect.arm(now_ms);
@@ -3036,6 +3074,8 @@ fn serve_stream_inner<
                 stream.write_all(&cancel.encode()?)?;
             }
             let new_probe = new_probe.and_then(|w| w.peer.map(|peer| (peer, w.pair)));
+            // 0.8.1: the USB phone waits a pass while the HMI's own probe is handled.
+            let usb_probe = if new_probe.is_none() { usb_dial.take() } else { None };
             // 0.6.16: a phone that is not yet a CarPlay phone is dialled only when it
             // bonded inside the pairing window (voice key long press or the settings
             // page); known phones keep reconnecting on their own.
@@ -3071,6 +3111,19 @@ fn serve_stream_inner<
                 }
                 None => None,
             };
+            // 0.8.1: the phone that was just unplugged is dialled like a first-pairing
+            // call (pair-tagged: the 45 s new-phone hold, deferred while the car is
+            // busy, takes over its own idle link), but a reject is never lifted here.
+            let new_probe = new_probe.or_else(|| {
+                let peer = usb_probe?;
+                pair_tagged.retain(|(p, _)| *p != peer);
+                pair_tagged.push((peer, now_ms));
+                eprintln!(
+                    "[wireless-bt] dialling the phone from the wired session (Bluetooth address from USB) {}",
+                    receiver_control::PeerIdentity::from_sdk_address(peer).key
+                );
+                Some((peer, true))
+            });
             if let Some((peer, pair)) = new_probe {
                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
                 // Deleted earlier this trip and back in the bonded list: paired again.
@@ -3937,6 +3990,161 @@ mod tests {
         assert_eq!(dial.kind, TYPE_CONNECT_REQUEST);
         assert_eq!(dial.data, [1, 2, 3, 4, 5, 6]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// 0.8.1: at the unplug the car dials the phone that was plugged in (its
+    /// Bluetooth address came over USB), before the known phones; a denied
+    /// phone is not dialled and the known phone goes first as in 0.8.0.
+    fn unplug_first_dial(policy: &str, tag: &str) -> Vec<Vec<u8>> {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct Cable {
+            wired: Arc<AtomicBool>,
+            release: Arc<AtomicU32>,
+        }
+        impl receiver_control::ReceiverControl for Cable {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn take_wired_release(&mut self) -> Option<u32> {
+                match self.release.swap(0, Ordering::AcqRel) {
+                    0 => None,
+                    n => Some(n),
+                }
+            }
+            fn wired_active(&self) -> bool {
+                self.wired.load(Ordering::Acquire)
+            }
+        }
+        struct Bridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            dials: Arc<Mutex<Vec<Vec<u8>>>>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for Bridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"))
+            }
+        }
+        impl Write for Bridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if buf.first() == Some(&TYPE_CONNECT_REQUEST) && buf.len() >= HEADER_LEN + 6 {
+                    self.dials.lock().unwrap().push(buf[HEADER_LEN..HEADER_LEN + 6].to_vec());
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!("cp_usb_phone_{tag}_{}.conf", std::process::id()));
+        std::fs::write(&policy_path, policy).unwrap();
+        let record = std::env::temp_dir().join(format!("cp_usb_phone_{tag}_{}.rec", std::process::id()));
+        // Left from before the daemon started: dropped at start.
+        std::fs::write(&record, "bt:11:22:33:44:55:66\n").unwrap();
+        TEST_USB_PHONE.with(|p| *p.borrow_mut() = Some(record.clone()));
+
+        let wired = Arc::new(AtomicBool::new(true));
+        let release = Arc::new(AtomicU32::new(0));
+        let receiver = receiver_control::ReceiverWorker::new(Cable {
+            wired: Arc::clone(&wired),
+            release: Arc::clone(&release),
+        });
+        let ready = BridgeFrame { kind: TYPE_CONNECT_READY, generation: 0, data: vec![] }.encode().unwrap();
+        let inbound = Arc::new(Mutex::new(VecDeque::from(ready)));
+        let dials = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let (wired_bg, release_bg, dials_bg, stop_bg, record_bg) =
+            (Arc::clone(&wired), Arc::clone(&release), Arc::clone(&dials), Arc::clone(&stop), record.clone());
+        let driver = std::thread::spawn(move || {
+            // The loop ends even if this thread panics.
+            struct Stop(Arc<AtomicBool>);
+            impl Drop for Stop {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _stop = Stop(stop_bg);
+            // The 2 s heartbeat publishes the cable: the car is In-Use (wired).
+            // (A cold-start dial of the known phone may go out before that.)
+            std::thread::sleep(Duration::from_millis(2600));
+            // The add-on wrote the phone's address during the wired session.
+            std::fs::write(&record_bg, "bt:AA:BB:CC:DD:EE:0F\n").unwrap();
+            // Unplug: the next heartbeat clears the flag and sends the release.
+            let before = dials_bg.lock().unwrap().len();
+            wired_bg.store(false, Ordering::Release);
+            release_bg.store(1, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while dials_bg.lock().unwrap().len() == before && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            before
+        });
+
+        let mut bridge = Bridge { inbound, dials: Arc::clone(&dials), stop: Arc::clone(&stop) };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        )
+        .unwrap();
+        let before = driver.join().unwrap();
+        TEST_USB_PHONE.with(|p| *p.borrow_mut() = None);
+        assert!(!record.exists(), "the record is read once and removed");
+        let _ = std::fs::remove_file(&policy_path);
+        let all = dials.lock().unwrap().clone();
+        // The dials after the unplug.
+        all[before..].to_vec()
+    }
+
+    #[test]
+    fn unplug_dials_the_usb_phone_before_the_known_phone() {
+        // The USB phone is not a CarPlay phone yet: dialled first all the same.
+        let dials = unplug_first_dial(
+            "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\nknown=bt:54:D4:A9:52:E2:F8\n",
+            "new",
+        );
+        assert_eq!(dials.first().map(Vec::as_slice), Some(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x0F][..]), "{dials:02X?}");
+        assert!(!dials.iter().any(|d| d.as_slice() == [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]), "stale record dialled");
+    }
+
+    #[test]
+    fn unplug_never_dials_a_denied_usb_phone() {
+        let dials = unplug_first_dial(
+            "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\nknown=bt:54:D4:A9:52:E2:F8\ndenied=bt:AA:BB:CC:DD:EE:0F\n",
+            "denied",
+        );
+        assert_eq!(dials.first().map(Vec::as_slice), Some(&[0x54, 0xD4, 0xA9, 0x52, 0xE2, 0xF8][..]), "{dials:02X?}");
+        assert!(!dials.iter().any(|d| d.as_slice() == [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x0F]), "denied phone dialled");
     }
 
     #[test]
