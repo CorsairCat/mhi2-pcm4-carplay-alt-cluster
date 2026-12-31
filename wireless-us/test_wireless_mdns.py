@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0.8.3 wireless mDNS responder (pcm4ac-mdnsd), run with sh.
+"""0.8.4-rc1 wireless mDNS responder (pcm4ac-mdnsd), run with sh.
 
 - runtime.sh: with pcm4ac-mdnsd installed it makes /var/run/mdnsw (0755 even
   under umask 077) and exports CP_MDNS_BINARY, CP_MDNS_RUN_DIR and

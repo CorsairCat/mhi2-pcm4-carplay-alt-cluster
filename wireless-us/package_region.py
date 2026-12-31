@@ -496,7 +496,7 @@ def package(region, output):
         binaries[PREFIX + "pcm4-mm-ipod"] = arm_elf(pinned(shared, "mm_ipod_launcher"), "pcm4-mm-ipod", (
             b"--pcm4-check", b"/mnt/app/armle/usr/sbin/mm-ipod", b"libpcm4-iap2-rgd.so",
             b"usbid.rejected"))
-    # 0.8.3: the wireless runtime's own mDNS responder (runtime.sh): stock mdnsd
+    # 0.8.4-rc1: the wireless runtime's own mDNS responder (runtime.sh): stock mdnsd
     # patched by gpl-source/patchers/mdnsd_wireless_patcher.py (/var/run/mdnsw,
     # uap0 only). Replaces 0.8.2's wired mdns guard.
     binaries[PREFIX + "pcm4ac-mdnsd"] = arm_elf(pinned(shared, "mdnsd_wireless"), "pcm4ac-mdnsd", (

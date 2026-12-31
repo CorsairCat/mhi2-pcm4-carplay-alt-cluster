@@ -27,7 +27,7 @@ esac
 . /mnt/persist/pcm4-wireless/unit.env
 
 export CP_MDNS_MANAGED=1
-# 0.8.3: the wireless receiver registers with the wireless runtime's own
+# 0.8.4-rc1: the wireless receiver registers with the wireless runtime's own
 # responder (pcm4ac-mdnsd, uap0 only), not the stock one wired dio starts.
 [ ! -f "$root/pcm4ac-mdnsd" ] || export DNSSD_UDS_PATH=/var/run/mdnsw/mdnsd
 export LD_PRELOAD="$root/libcarplay_hook.so"

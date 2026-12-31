@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""pcm4ac 0.8.3: a second mDNS responder for wireless CarPlay only.
+"""pcm4ac 0.8.4-rc1: a second mDNS responder for wireless CarPlay only.
 
 The stock responder (/mnt/app/armle/usr/sbin/mdnsd, Apple mDNSResponder,
 POSIX build) hard-codes its client socket and pid file under /var/run/mdnsd.

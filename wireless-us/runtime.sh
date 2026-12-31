@@ -216,7 +216,7 @@ IDENTITY
     echo "$label CarPlay fallback accessory identity verified."
 fi
 running || exit 0
-# 0.8.3: wireless has its own mDNS responder, pcm4ac-mdnsd (stock mdnsd with
+# 0.8.4-rc1: wireless has its own mDNS responder, pcm4ac-mdnsd (stock mdnsd with
 # its socket and pid file in /var/run/mdnsw, answering on uap0 only). The
 # stock wired receiver starts and stops the stock mdnsd in /var/run/mdnsd and
 # SI's cleanup slays processes named mdnsd; neither touches this one. The
