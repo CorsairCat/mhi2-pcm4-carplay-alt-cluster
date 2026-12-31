@@ -81,6 +81,113 @@ pub enum ProbeOutcome {
     Failed(u32),
 }
 
+/// 0.8.4-rc2: one start request per receiver attempt. The car can ask the
+/// phone to start a session two ways: StartSession (0x4301) over the Bluetooth
+/// iAP2 link, or GET /ctrl-int/1/connect over the car Wi-Fi. Until 0.8.4-rc1
+/// the Wi-Fi request never found the phone (no mDNS on uap0), so every field
+/// session used Bluetooth only. With rc1's own mDNS responder both reached the
+/// phone 70 ms apart (MU0815 cable->wireless handover) and the phone never
+/// connected to the receiver. One atomic word holds the attempt's generation
+/// and its owner; the Wi-Fi worker claims it immediately before it writes its
+/// request, so a request the loop has handed to Bluetooth can no longer leave.
+#[derive(Clone, Debug, Default)]
+pub struct StartClaim(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartOwner {
+    Free,
+    Bluetooth,
+    WiFi,
+}
+
+const CLAIM_FREE: u64 = 0;
+const CLAIM_BLUETOOTH: u64 = 1;
+const CLAIM_WIFI: u64 = 2;
+
+fn claim_word(generation: u32, owner: u64) -> u64 {
+    (u64::from(generation) << 2) | owner
+}
+
+fn claim_parts(word: u64) -> (u32, StartOwner) {
+    let owner = match word & 3 {
+        CLAIM_BLUETOOTH => StartOwner::Bluetooth,
+        CLAIM_WIFI => StartOwner::WiFi,
+        _ => StartOwner::Free,
+    };
+    ((word >> 2) as u32, owner)
+}
+
+impl StartClaim {
+    /// Current generation and owner.
+    pub fn get(&self) -> (u32, StartOwner) {
+        claim_parts(self.0.load(std::sync::atomic::Ordering::Acquire))
+    }
+    /// The loop sends StartSession over Bluetooth for `generation`. Bluetooth
+    /// always takes the claim: the loop only gets here once the RFCOMM offer
+    /// has superseded any Wi-Fi attempt. Returns the Wi-Fi generation it took
+    /// over from, if a Wi-Fi request had already been sent.
+    pub fn bluetooth(&self, generation: u32) -> Option<u32> {
+        let previous = self.0.swap(
+            claim_word(generation, CLAIM_BLUETOOTH),
+            std::sync::atomic::Ordering::AcqRel,
+        );
+        match claim_parts(previous) {
+            (wifi, StartOwner::WiFi) => Some(wifi),
+            _ => None,
+        }
+    }
+    /// The loop queues a Wi-Fi start request for `generation`. Refused while
+    /// a Bluetooth start owns the claim (returns that Bluetooth generation).
+    pub fn arm_wifi(&self, generation: u32) -> Result<(), u32> {
+        use std::sync::atomic::Ordering;
+        let mut current = self.0.load(Ordering::Acquire);
+        loop {
+            if let (owner_gen, StartOwner::Bluetooth) = claim_parts(current) {
+                return Err(owner_gen);
+            }
+            if current == claim_word(generation, CLAIM_WIFI) {
+                return Ok(()); // A retry of the request that already won.
+            }
+            match self.0.compare_exchange(
+                current,
+                claim_word(generation, CLAIM_FREE),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(now) => current = now,
+            }
+        }
+    }
+    /// The Wi-Fi worker, immediately before it writes its request: true only
+    /// if this generation's claim is still free (or already its own).
+    pub fn wifi(&self, generation: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        let mine = claim_word(generation, CLAIM_WIFI);
+        self.0.load(Ordering::Acquire) == mine
+            || self
+                .0
+                .compare_exchange(
+                    claim_word(generation, CLAIM_FREE),
+                    mine,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+    }
+    /// The Bluetooth link of `generation` is gone: free the claim.
+    pub fn release_bluetooth(&self, generation: u32) -> bool {
+        self.0
+            .compare_exchange(
+                claim_word(generation, CLAIM_BLUETOOTH),
+                CLAIM_FREE,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
 /// A probe is one 15 s DNS-SD browse plus one 2 s TCP check. Past this the
 /// slot reports `Failed` itself rather than leave recovery waiting forever.
 #[cfg(any(test, target_os = "nto"))]
@@ -106,12 +213,15 @@ pub trait ConnectorOps: Send + Sync + 'static {
             .map(|controller| (first.clone(), controller))
     }
     fn reach(&self, controller: &Controller) -> io::Result<()>;
+    /// `claim` runs immediately before the request is written; false means
+    /// another path owns this attempt's start (ErrorKind::AlreadyExists).
     fn connect(
         &self,
         controller: &Controller,
         receiver_id: u64,
         source_version: &str,
         permission: &std::sync::atomic::AtomicBool,
+        claim: &dyn Fn() -> bool,
     ) -> io::Result<u16>;
     /// Pause between Connect-mode attempts; false once cancelled.
     fn pause(&self, permission: &std::sync::atomic::AtomicBool) -> bool {
@@ -165,8 +275,9 @@ impl ConnectorOps for QnxOps {
         receiver_id: u64,
         source_version: &str,
         permission: &std::sync::atomic::AtomicBool,
+        claim: &dyn Fn() -> bool,
     ) -> io::Result<u16> {
-        connect_cancellable(controller, receiver_id, source_version, permission)
+        connect_cancellable(controller, receiver_id, source_version, permission, claim)
     }
 }
 
@@ -183,6 +294,7 @@ struct TaskSpec {
     peers: Vec<String>,
     generation: u32,
     mode: TaskMode,
+    claim: StartClaim,
 }
 #[cfg(any(test, target_os = "nto"))]
 struct Task {
@@ -202,6 +314,7 @@ pub struct ConnectorSlot<O: ConnectorOps> {
     /// it was given when `tick` first saw it blocked.
     pending: Option<(TaskSpec, Option<u64>)>,
     last_matched_peer: Option<String>,
+    claim: StartClaim,
 }
 #[cfg(target_os = "nto")]
 impl Default for ConnectorSlot<QnxOps> {
@@ -240,11 +353,13 @@ fn run_task<O: ConnectorOps>(
                 let result = if probe {
                     ops.reach(&controller).map(|()| 200)
                 } else {
+                    let claim = || spec.claim.wifi(spec.generation);
                     ops.connect(
                         &controller,
                         device_id,
                         &spec.config.source_version,
                         permission,
+                        &claim,
                     )
                 };
                 match result {
@@ -256,10 +371,19 @@ fn run_task<O: ConnectorOps>(
                             eprintln!("[carplay-control] peer {peer_key} reachability accepted");
                         } else {
                             eprintln!(
-                                "[carplay-control] connect accepted: HTTP {status} (peer {peer_key})"
+                                "[carplay-control] connect accepted: HTTP {status} (peer {peer_key}, start claim Wi-Fi generation {:#x})",
+                                spec.generation
                             );
                         }
                         return true;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        let (owner_gen, owner) = spec.claim.get();
+                        eprintln!(
+                            "[start-claim] generation {:#x}: Wi-Fi start request not sent; {owner:?} owns generation {owner_gen:#x}",
+                            spec.generation
+                        );
+                        return false;
                     }
                     Err(error) => {
                         eprintln!("[carplay-control] attempt: {error}");
@@ -293,7 +417,12 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             task: None,
             pending: None,
             last_matched_peer: None,
+            claim: StartClaim::default(),
         }
+    }
+    /// The start claim shared with every Wi-Fi worker of this slot.
+    pub fn start_claim(&self) -> StartClaim {
+        self.claim.clone()
     }
     fn request(
         &mut self,
@@ -310,6 +439,14 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
         }) {
             return;
         }
+        if mode == TaskMode::Connect
+            && let Err(owner_gen) = self.claim.arm_wifi(generation)
+        {
+            eprintln!(
+                "[start-claim] generation {generation:#x}: Wi-Fi start request held; Bluetooth start owns generation {owner_gen:#x}"
+            );
+            return;
+        }
         self.reset();
         self.pending = Some((
             TaskSpec {
@@ -317,6 +454,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 peers,
                 generation,
                 mode,
+                claim: self.claim.clone(),
             },
             None,
         ));
@@ -462,6 +600,7 @@ fn connect_cancellable(
     id: u64,
     version: &str,
     permission: &std::sync::atomic::AtomicBool,
+    claim: &dyn Fn() -> bool,
 ) -> io::Result<u16> {
     use std::sync::atomic::Ordering;
     let mut stream = TcpStream::connect_timeout(&controller.address, Duration::from_secs(2))?;
@@ -471,6 +610,13 @@ fn connect_cancellable(
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "cancelled CarPlay connect",
+        ));
+    }
+    // 0.8.4-rc2: last check before the request leaves.
+    if !claim() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "start claim held by another path",
         ));
     }
     send_connect(&mut stream, &controller.host_name, id, version)
@@ -500,6 +646,9 @@ pub(crate) mod testing {
     pub struct Script {
         pub steps: Mutex<VecDeque<Step>>,
         pub discoveries: AtomicUsize,
+        /// Wi-Fi start requests attempted, and those that won the claim.
+        pub connects: AtomicUsize,
+        pub sent: AtomicUsize,
         pub release: AtomicBool,
         current: Mutex<Option<Step>>,
     }
@@ -544,7 +693,19 @@ pub(crate) mod testing {
                 _ => Err(io::Error::from(io::ErrorKind::ConnectionRefused)),
             }
         }
-        fn connect(&self, _: &Controller, _: u64, _: &str, _: &AtomicBool) -> io::Result<u16> {
+        fn connect(
+            &self,
+            _: &Controller,
+            _: u64,
+            _: &str,
+            _: &AtomicBool,
+            claim: &dyn Fn() -> bool,
+        ) -> io::Result<u16> {
+            self.0.connects.fetch_add(1, Ordering::AcqRel);
+            if !claim() {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            self.0.sent.fetch_add(1, Ordering::AcqRel);
             Ok(200)
         }
         fn pause(&self, permission: &AtomicBool) -> bool {
@@ -685,6 +846,101 @@ pub fn send_connect<S: Read + Write>(
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    // 0.8.4-rc2: one start request per attempt.
+    #[test]
+    fn start_claim_gives_each_attempt_one_owner() {
+        let claim = StartClaim::default();
+        // Wi-Fi first: armed, then wins at send time; its own retry still passes.
+        assert!(claim.arm_wifi(0x8000_0001).is_ok());
+        assert!(claim.wifi(0x8000_0001));
+        assert!(claim.wifi(0x8000_0001));
+        assert!(claim.arm_wifi(0x8000_0001).is_ok());
+        // Bluetooth takes over and reports the Wi-Fi request it replaced.
+        assert_eq!(claim.bluetooth(1), Some(0x8000_0001));
+        // While Bluetooth owns it, no Wi-Fi request is armed or sent.
+        assert_eq!(claim.arm_wifi(0x8000_0002), Err(1));
+        assert!(!claim.wifi(0x8000_0001));
+        assert!(!claim.wifi(1));
+        // A StartSession retry on the same link keeps the claim.
+        assert_eq!(claim.bluetooth(1), None);
+        // Another link's release does nothing; its own frees the claim.
+        assert!(!claim.release_bluetooth(2));
+        assert!(claim.release_bluetooth(1));
+        assert_eq!(claim.get().1, StartOwner::Free);
+        // A worker of an older Wi-Fi attempt cannot send for the new one.
+        assert!(claim.arm_wifi(0x8000_0002).is_ok());
+        assert!(!claim.wifi(0x8000_0001));
+        assert!(claim.wifi(0x8000_0002));
+    }
+
+    #[test]
+    fn start_claim_race_reports_every_wifi_request_that_left() {
+        use std::sync::{Arc, Barrier};
+        for round in 0..2000u32 {
+            let claim = StartClaim::default();
+            let wifi_gen = 0x8000_0000 | round;
+            claim.arm_wifi(wifi_gen).unwrap();
+            let barrier = Arc::new(Barrier::new(2));
+            let (worker_claim, worker_barrier) = (claim.clone(), barrier.clone());
+            let worker = std::thread::spawn(move || {
+                worker_barrier.wait();
+                worker_claim.wifi(wifi_gen)
+            });
+            barrier.wait();
+            let took_over = claim.bluetooth(7);
+            let wifi_sent = worker.join().unwrap();
+            // Wi-Fi either went first (and Bluetooth knows it) or never went.
+            assert_eq!(wifi_sent, took_over == Some(wifi_gen), "round {round}");
+            assert_eq!(claim.get(), (7, StartOwner::Bluetooth));
+        }
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool, slot: &mut ConnectorSlot<testing::ScriptedOps>) {
+        let limit = std::time::Instant::now() + Duration::from_secs(5);
+        while !done() {
+            slot.tick(0);
+            assert!(std::time::Instant::now() < limit, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn connector_holds_the_wifi_request_while_bluetooth_owns_the_start() {
+        use std::sync::atomic::Ordering;
+        use testing::{ScriptedOps, Step, config};
+        let ops = ScriptedOps::new(&[Step::Reachable, Step::Reachable]);
+        let mut slot = ConnectorSlot::new(ops.clone());
+        assert_eq!(slot.start_claim().bluetooth(1), None);
+        slot.start(config(), "bt:06:05:04:03:02:01".into(), 0x8000_0001);
+        assert!(!slot.is_active(), "no Wi-Fi task while Bluetooth owns the start");
+        for _ in 0..20 {
+            slot.tick(0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(ops.0.connects.load(Ordering::Acquire), 0);
+        // The Bluetooth link is gone: the Wi-Fi request may go now.
+        assert!(slot.start_claim().release_bluetooth(1));
+        slot.start(config(), "bt:06:05:04:03:02:01".into(), 0x8000_0001);
+        let sent = ops.0.clone();
+        wait_for("Wi-Fi request never sent", || sent.sent.load(Ordering::Acquire) == 1, &mut slot);
+        assert_eq!(slot.start_claim().get(), (0x8000_0001, StartOwner::WiFi));
+    }
+
+    #[test]
+    fn wifi_worker_checks_the_claim_when_it_sends() {
+        use std::sync::atomic::Ordering;
+        use testing::{ScriptedOps, Step, config};
+        let ops = ScriptedOps::new(&[Step::Reachable]);
+        let mut slot = ConnectorSlot::new(ops.clone());
+        slot.start(config(), "bt:06:05:04:03:02:01".into(), 0x8000_0001);
+        // Bluetooth takes the attempt after the Wi-Fi request was queued.
+        assert_eq!(slot.start_claim().bluetooth(1), None);
+        let script = ops.0.clone();
+        wait_for("Wi-Fi worker never reached its send", || script.connects.load(Ordering::Acquire) == 1, &mut slot);
+        assert_eq!(ops.0.sent.load(Ordering::Acquire), 0, "the Wi-Fi request must not leave");
+        assert_eq!(slot.start_claim().get(), (1, StartOwner::Bluetooth));
+    }
 
     #[test]
     fn discovery_correlates_sdk_order_and_rejects_ambiguous_or_foreign_txt() {

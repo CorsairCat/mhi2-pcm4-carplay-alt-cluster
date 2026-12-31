@@ -420,14 +420,6 @@ impl PendingConnectSlots {
         });
     }
 
-    fn set_rfcomm(&mut self, generation: u32, peer_key: String, dispatched: bool) {
-        self.rfcomm = Some(PendingConnect {
-            generation,
-            peer_key,
-            dispatched,
-        });
-    }
-
     fn clear_synthetic(&mut self) {
         self.synthetic = None;
     }
@@ -696,6 +688,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     cached_rfcomm_id: &mut CachedRfcommId,
+    start_claim: &carplay_control::StartClaim,
 ) -> io::Result<StartAction> {
     while let Some((generation,frame))=receiver.try_outgoing() {
         if tunnel.send_control(generation, frame.clone(), now_ms) {
@@ -811,6 +804,16 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 continue;
             }
         };
+        // 0.8.4-rc2: one start request per attempt. Bluetooth owns this one;
+        // the Wi-Fi request (GET /ctrl-int/1/connect) is not sent with it.
+        match start_claim.bluetooth(generation) {
+            Some(wifi) => eprintln!(
+                "[start-claim] generation {generation}: Bluetooth start takes over from Wi-Fi generation {wifi:#x}"
+            ),
+            None => eprintln!(
+                "[start-claim] generation {generation}: Bluetooth start; Wi-Fi start request held"
+            ),
+        }
         link.send_control(reply.clone(), now_ms)?;
         eprintln!("[wireless-recovery] generation {generation}: StartSession queued to iAP2 elapsed_ms={now_ms}");
         for sub in [
@@ -1004,6 +1007,7 @@ fn step_control<
     bt_runtime: &mut recovery::BtRuntimeState,
     cached_rfcomm_id: &mut CachedRfcommId,
     pending_connects: &mut PendingConnectSlots,
+    start_claim: &carplay_control::StartClaim,
     waiting_for_bss: bool,
     waiting_for_hmi: bool,
     policy_path: &std::path::Path,
@@ -1089,26 +1093,19 @@ fn step_control<
         recovery,
         lost_link,
         cached_rfcomm_id,
+        start_claim,
     )?;
     if action.rfcomm_started {
+        // 0.8.4-rc2: StartSession went over Bluetooth; that is the attempt's
+        // only start request. Cancel any Wi-Fi worker still in flight (its
+        // claim check would refuse it anyway).
+        pending_connects.clear_all();
+        recovery.probe_cancelled();
+        lost_link.cancel_probe();
+        #[cfg(any(test, target_os = "nto"))]
+        connector.reset();
         if let Some(peer) = current_peer.as_ref() {
             lost_link.remember(peer.clone());
-            pending_connects.clear_synthetic();
-            if let Some(generation) = link.generation() {
-                let mut dispatched = false;
-                #[cfg(any(test, target_os = "nto"))]
-                if !waiting_for_bss {
-                    recovery.probe_cancelled();
-                    lost_link.cancel_probe();
-                    connector.start(config.clone(), peer.key.clone(), generation);
-                    dispatched = true;
-                }
-                #[cfg(not(any(test, target_os = "nto")))]
-                if !waiting_for_bss {
-                    dispatched = true;
-                }
-                pending_connects.set_rfcomm(generation, peer.key.clone(), dispatched);
-            }
         }
     }
     if let Some((generation, peer_key)) = action.synthetic_connect {
@@ -1861,6 +1858,11 @@ fn serve_stream_inner<
     let mut after_wired_release = false;
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
+    // 0.8.4-rc2: one start request per attempt (carplay_control::StartClaim).
+    #[cfg(any(test, target_os = "nto"))]
+    let start_claim = connector.start_claim();
+    #[cfg(not(any(test, target_os = "nto")))]
+    let start_claim = carplay_control::StartClaim::default();
     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
     let mut location_watch = location_link::Watch::default();
     wifi_settle::set_policy_path(&policy_path);
@@ -2017,6 +2019,7 @@ fn serve_stream_inner<
                         &mut bt_runtime,
                         &mut cached_rfcomm_id,
                         &mut pending_connects,
+                        &start_claim,
                         waiting_for_bss_now,
                         waiting_for_hmi_now,
                         &policy_path,
@@ -2146,6 +2149,7 @@ fn serve_stream_inner<
             &mut bt_runtime,
             &mut cached_rfcomm_id,
             &mut pending_connects,
+            &start_claim,
             offers_held,
             waiting_for_hmi,
             &policy_path,
@@ -2154,6 +2158,13 @@ fn serve_stream_inner<
             #[cfg(any(test, target_os = "nto"))]
             &mut connector,
         )?;
+        // 0.8.4-rc2: the Bluetooth start claim lasts as long as its RFCOMM link.
+        if let (generation, carplay_control::StartOwner::Bluetooth) = start_claim.get()
+            && link.generation() != Some(generation)
+            && start_claim.release_bluetooth(generation)
+        {
+            eprintln!("[start-claim] generation {generation}: Bluetooth link gone; claim released");
+        }
         let wired_active = receiver.is_wired_active();
         let media_active = receiver.is_media_active();
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
@@ -2448,26 +2459,9 @@ fn serve_stream_inner<
                     }
                 }
             }
-            if let Some(rfc) = pending_connects.rfcomm.as_mut() {
-                if link.generation() != Some(rfc.generation)
-                    || !available
-                    || !recovery.is_awaiting_media(rfc.generation)
-                {
-                    pending_connects.clear_rfcomm();
-                } else if !rfc.dispatched && pending_starts.is_empty() && !lost_link.owns_receiver()
-                {
-                    #[cfg(any(test, target_os = "nto"))]
-                    if !connector.is_active() {
-                        recovery.probe_cancelled();
-                        lost_link.cancel_probe();
-                        connector.start(config.clone(), rfc.peer_key.clone(), rfc.generation);
-                        rfc.dispatched = true;
-                    }
-                    #[cfg(not(any(test, target_os = "nto")))]
-                    {
-                        rfc.dispatched = true;
-                    }
-                }
+            if pending_connects.rfcomm.is_some() {
+                // 0.8.4-rc2: an RFCOMM start sends no Wi-Fi request.
+                pending_connects.clear_rfcomm();
             }
         }
         while let Some((generation, phase)) = receiver.try_phase() {
@@ -2749,18 +2743,13 @@ fn serve_stream_inner<
                 match recovery.awaiting_media_tick(gen_id, now_ms, available) {
                     recovery::ConnectRetryAction::None => {}
                     recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
+                        // 0.8.4-rc2: the retry is Bluetooth only, like the first request.
                         eprintln!(
-                            "[wireless-recovery] generation {gen_id} AwaitingMedia timeout; retrying 0x4301 + connect"
+                            "[wireless-recovery] generation {gen_id} AwaitingMedia timeout; retrying 0x4301"
                         );
+                        start_claim.bluetooth(gen_id);
                         if link.is_normal() {
                             link.send_control(bound_reply, now_ms)?;
-                        }
-                        #[cfg(any(test, target_os = "nto"))]
-                        if let Some(peer) = current_peer.as_ref() {
-                            recovery.probe_cancelled();
-                            lost_link.cancel_probe();
-                            connector.reset();
-                            connector.start(config.clone(), peer.key.clone(), gen_id);
                         }
                     }
                     recovery::ConnectRetryAction::BounceReceiver(template) => {
@@ -3489,6 +3478,7 @@ mod tests {
                 &mut recovery,
                 &mut lost_link,
                 &mut cached_rfcomm_id,
+                &carplay_control::StartClaim::default(),
             ) {
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && pending.is_empty() => break,
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && Instant::now() < deadline => {
@@ -4372,8 +4362,12 @@ mod tests {
                 _: u64,
                 _: &str,
                 permission: &AtomicBool,
+                claim: &dyn Fn() -> bool,
             ) -> io::Result<u16> {
                 assert!(permission.load(Ordering::Acquire), "Connect must not be cancelled while Waiting!");
+                if !claim() {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                }
                 self.connects.fetch_add(1, Ordering::AcqRel);
                 // Simulate iPhone immediately entering AirPlay Streaming after /ctrl-int/1/connect!
                 self.phase.store(2, Ordering::Release);
@@ -5014,11 +5008,15 @@ mod tests {
                 _: u64,
                 _: &str,
                 permission: &AtomicBool,
+                claim: &dyn Fn() -> bool,
             ) -> io::Result<u16> {
                 assert!(
                     permission.load(Ordering::Acquire),
                     "idle RFCOMM !available must NEVER cancel synthetic /ctrl-int/1/connect"
                 );
+                if !claim() {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                }
                 self.connects.fetch_add(1, Ordering::AcqRel);
                 self.phase.store(2, Ordering::Release); // Streaming
                 Ok(200)
@@ -5282,8 +5280,12 @@ mod tests {
                 _: u64,
                 _: &str,
                 permission: &AtomicBool,
+                claim: &dyn Fn() -> bool,
             ) -> io::Result<u16> {
                 assert!(permission.load(Ordering::Acquire));
+                if !claim() {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                }
                 self.connects.fetch_add(1, Ordering::AcqRel);
                 Ok(200)
             }
