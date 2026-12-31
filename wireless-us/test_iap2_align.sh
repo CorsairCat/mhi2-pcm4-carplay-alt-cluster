@@ -317,7 +317,7 @@ grep -q 'Cayenne\|Macan\|1A2B' "$t/out.log" && fail "car name logged"
 PCM4_WIRELESS_ROOT_PREFIX="$t/r" sh "$here/pcm4ac-iap2-align.sh" keep > "$t/second.log" 2>&1 || fail "second keeper"
 [ ! -s "$t/second.log" ] || fail "second keeper ran"
 
-# 10. Wired add-on (r5; 0.8.1): mm-ipod launcher link (a fake launcher with
+# 10. Wired add-on (r5; 0.8.2): mm-ipod launcher link (a fake launcher with
 # the real one's --pcm4-check / --pcm4-same contract).
 rgd_case() {
     setup

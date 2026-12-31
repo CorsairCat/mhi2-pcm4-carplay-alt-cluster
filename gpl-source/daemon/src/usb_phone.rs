@@ -1,4 +1,4 @@
-//! 0.8.1: the phone that was plugged in.
+//! 0.8.2: the phone that was plugged in.
 //!
 //! The wired add-on (libpcm4-iap2-rgd.so in stock mm-ipod) asks the iPhone for
 //! 0x4E0E DeviceTransportIdentifierNotification and writes its Bluetooth

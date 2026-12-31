@@ -685,7 +685,7 @@ fi
     for f in mm-ipod.stock rgd.rejected usbid.rejected; do
         [ ! -f "$rgd_dir/$f" ] || echo "present: $f"
     done
-    # 0.8.1: the USB phone's address is never copied, only whether it is there.
+    # 0.8.2: the USB phone's address is never copied, only whether it is there.
     [ ! -f "$prefix/ramdisk/var/run/pcm4-wireless/usb-phone" ] || echo "present: usb-phone"
     for f in rgd.state launcher.log rgd.log; do
         echo "-- $f"

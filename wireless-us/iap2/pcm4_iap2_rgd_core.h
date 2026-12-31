@@ -23,7 +23,7 @@
 #define RGD_IDENT_HOOK_INDEX    23u
 #define RGD_GROUP               0x52u
 #define RGD_GROUP_COUNT         5u
-/* 0.8.1: group 0x4E (Device Notifications & Bluetooth Status Notifications)
+/* 0.8.2: group 0x4E (Device Notifications & Bluetooth Status Notifications)
  * has 11 stock records (0x4E00..0x4E0A); ours adds 0x4E0E at index 14. */
 #define RGD_DEVN_GROUP          0x4eu
 #define RGD_DEVN_STOCK_COUNT    11u
@@ -44,7 +44,7 @@
 #define RGD_SEND_MSGS           "0x5200,0x5203"
 #define RGD_RECV_TRANSPORT      "0x4e0e"
 
-/* 0.8.1: a profile is chosen by the driver's file size (the boot identity
+/* 0.8.2: a profile is chosen by the driver's file size (the boot identity
  * check has already matched the firmware's files); every word the patch
  * touches or relies on is then checked by rgd_plan. */
 typedef struct {

@@ -11,6 +11,10 @@ echo "[carplay-child] start mode=${CARPLAY_DIO_OWNER_MODE:-?} pid=$$ si=${CP_SI_
 
 case "${CARPLAY_DIO_OWNER_MODE:-}" in
     wired)
+        # 0.8.2: stock wired dio_manager stops the wireless runtime's mDNS
+        # responder at wired start and end; the guard (kill() only) skips
+        # exactly that stop. Without the file the wired receiver runs as before.
+        [ ! -f "$root/libpcm4-mdns-guard.so" ] || export LD_PRELOAD="$root/libpcm4-mdns-guard.so"
         [ "$#" -ne 0 ] || exec /mnt/app/eso/bin/apps/dio_manager
         exec /mnt/app/eso/bin/apps/dio_manager "$@"
         ;;

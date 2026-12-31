@@ -1,5 +1,5 @@
 /*
- * pcm4-mm-ipod (r5; 0.8.1): what usblauncher starts as mm-ipod while
+ * pcm4-mm-ipod (r5; 0.8.2): what usblauncher starts as mm-ipod while
  * wireless is installed.
  *
  * pcm4ac-iap2-align.sh copies the stock /mnt/app/armle/usr/sbin/mm-ipod to RAM

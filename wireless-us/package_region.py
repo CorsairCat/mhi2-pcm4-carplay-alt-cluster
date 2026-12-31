@@ -92,7 +92,7 @@ REGION_KEYS = {
     "identity_mm_ipod_sha256", "identity_iap2client_sha256", "identity_libutil_sha256", "identity_lsd_jxe_sha256",
 }
 SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
-                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher",
+                                               "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher", "mdns_guard",
                                                "uaputl_5eac78c3", "uaputl_e0bf1966")
                for suffix in ("", "_sha256")} | {"version"}
 # Release version of the wireless card (MAJOR.MINOR.PATCH; 0.5.0 = the former
@@ -486,7 +486,7 @@ def package(region, output):
         if f":{shared[f'uaputl_{build}_sha256']}".encode() not in manage:
             raise ValueError(f"manage.sh does not know the patched uaputl {build}.")
     if conf["iap2_align"] == "on":
-        # Wired add-on (r5; 0.8.1): one build for every region; the driver profile
+        # Wired add-on (r5; 0.8.2): one build for every region; the driver profile
         # by size (the boot identity check has matched the files), every word it
         # touches checked; route guidance and 0x4E0E (USB phone address).
         binaries[PREFIX + "libpcm4-iap2-rgd.so"] = arm_elf(pinned(shared, "iap2_rgd"), "libpcm4-iap2-rgd.so", (
@@ -496,6 +496,10 @@ def package(region, output):
         binaries[PREFIX + "pcm4-mm-ipod"] = arm_elf(pinned(shared, "mm_ipod_launcher"), "pcm4-mm-ipod", (
             b"--pcm4-check", b"/mnt/app/armle/usr/sbin/mm-ipod", b"libpcm4-iap2-rgd.so",
             b"usbid.rejected"))
+    # 0.8.2: preloaded into the stock wired dio_manager (carplay-child.sh) so it no
+    # longer stops the wireless runtime's mDNS responder; kill() only.
+    binaries[PREFIX + "libpcm4-mdns-guard.so"] = arm_elf(pinned(shared, "mdns_guard"), "libpcm4-mdns-guard.so", (
+        b"/tmp/carplay_mdns_managed", b"/mnt/app/armle/usr/sbin/mdnsd", b"[mdns-guard] wired dio_manager stop"))
     alt = PREFIX + "libpcm4-carplay.so"
     if conf["alt_screen_wireless"] == "on":
         # One build for every region: it must carry the profile row of each.
@@ -1309,7 +1313,7 @@ if __name__ == "__main__":
     print("card", args.output.name, digest(args.output.read_bytes()))
     for name in (DAEMON, HOOK, PREFIX + "wireless/libsi_adapter.so", PREFIX + "wireless/btstack",
                  PREFIX + "pcm4-vdata", PREFIX + "pcm4-iap2-vehicle", PREFIX + "pcm4-exlap-probe",
-                 PREFIX + "libpcm4-iap2-rgd.so", PREFIX + "pcm4-mm-ipod",
+                 PREFIX + "libpcm4-iap2-rgd.so", PREFIX + "pcm4-mm-ipod", PREFIX + "libpcm4-mdns-guard.so",
                  PREFIX + "libpcm4-carplay.so", PREFIX + "wireless/smartphone_integrator",
                  PREFIX + "wireless/dio_manager", PREFIX + "region.conf"):
         if name in files:

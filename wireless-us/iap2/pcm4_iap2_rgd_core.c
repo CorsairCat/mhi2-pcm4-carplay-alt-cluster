@@ -74,7 +74,7 @@ int rgd_plan(const rgd_mem_t *m, uint32_t base, const rgd_profile_t *p,
     if ((v = m->rd(m->u, base + g + 4)) != 0u) return fail(why, why_len, "group 0x52 messages", g + 4, v);
     if ((v = m->rd(m->u, base + g + 8)) != 0u) return fail(why, why_len, "group 0x52 count", g + 8, v);
     out->group = base + g;
-    /* 0.8.1: group 0x4E, 11 stock records; 0x4E01 BluetoothComponentInformation
+    /* 0.8.2: group 0x4E, 11 stock records; 0x4E01 BluetoothComponentInformation
      * (flags 17) and 0x4E0A DeviceLanguageUpdate (flags 10) as anchors. */
     g = p->ctrl_table + 12u * RGD_DEVN_GROUP;
     if ((v = m->rd(m->u, base + g)) != base + p->g4e_name) return fail(why, why_len, "group 0x4e name", g, v - base);

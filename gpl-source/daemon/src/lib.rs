@@ -1266,7 +1266,7 @@ fn handle_phase_without_rfcomm_detail(
     }
 }
 
-/// 0.8.1: the car is stepped from the live wired flag early in each pass and
+/// 0.8.2: the car is stepped from the live wired flag early in each pass and
 /// the wired release is drained later. A release that lands in between finds
 /// the car still In-Use (wired) with the live flag already clear; its dial
 /// would be queued and then dropped by the same pass's suppressed tick. Such a
@@ -1814,7 +1814,7 @@ fn serve_stream_inner<
     // watchdog reads it (no stall probe or redial); the dialler and a phone offer
     // are not affected.
     let mut stall_unavailable: Vec<[u8; 6]> = Vec::new();
-    // 0.8.1: the phone of the wired session (usb_phone.rs): read at the wired
+    // 0.8.2: the phone of the wired session (usb_phone.rs): read at the wired
     // release, dialled first in the bt section of the same pass.
     #[cfg(not(test))]
     let usb_phone = usb_phone::UsbPhone::new(usb_phone::USB_PHONE_PATH);
@@ -2822,11 +2822,11 @@ fn serve_stream_inner<
                 eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
             }
         }
-        // 0.8.1: a release that lands after this pass stepped the car waits one
+        // 0.8.2: a release that lands after this pass stepped the car waits one
         // pass, so its dial meets an Available car instead of being dropped.
         let release_waits = wired_release_waits(car.state(), receiver.is_wired_active());
         while !release_waits && let Some(release) = receiver.try_wired_release() {
-            // 0.8.1: the record is read once per release, used or not.
+            // 0.8.2: the record is read once per release, used or not.
             let usb = usb_phone.take();
             /* Re-read live wired/media/tunnel state (published before wired_tx.send in
              * ReceiverWorker) so a normal unplug release is never discarded against an
@@ -3074,7 +3074,7 @@ fn serve_stream_inner<
                 stream.write_all(&cancel.encode()?)?;
             }
             let new_probe = new_probe.and_then(|w| w.peer.map(|peer| (peer, w.pair)));
-            // 0.8.1: the USB phone waits a pass while the HMI's own probe is handled.
+            // 0.8.2: the USB phone waits a pass while the HMI's own probe is handled.
             let usb_probe = if new_probe.is_none() { usb_dial.take() } else { None };
             // 0.6.16: a phone that is not yet a CarPlay phone is dialled only when it
             // bonded inside the pairing window (voice key long press or the settings
@@ -3111,7 +3111,7 @@ fn serve_stream_inner<
                 }
                 None => None,
             };
-            // 0.8.1: the phone that was just unplugged is dialled like a first-pairing
+            // 0.8.2: the phone that was just unplugged is dialled like a first-pairing
             // call (pair-tagged: the 45 s new-phone hold, deferred while the car is
             // busy, takes over its own idle link), but a reject is never lifted here.
             let new_probe = new_probe.or_else(|| {
@@ -3992,7 +3992,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    /// 0.8.1: at the unplug the car dials the phone that was plugged in (its
+    /// 0.8.2: at the unplug the car dials the phone that was plugged in (its
     /// Bluetooth address came over USB), before the known phones; a denied
     /// phone is not dialled and the known phone goes first as in 0.8.0.
     fn unplug_first_dial(policy: &str, tag: &str) -> Vec<Vec<u8>> {

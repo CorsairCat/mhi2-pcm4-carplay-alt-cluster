@@ -5,7 +5,7 @@
  * ipod-drvr-iap2.so, which has no RouteGuidanceDisplayComponent and an empty
  * message group 0x52. Once that driver is loaded, and only if its size names a
  * known profile and every word below matches it (pcm4_iap2_rgd_core.c), these
- * driver-local slots are patched (plus group 0x4E, see 0.8.1 below):
+ * driver-local slots are patched (plus group 0x4E, see 0.8.2 below):
  *   1. identification entry 23 (parameter 0x18): our wrapper runs the stock
  *      builder, then appends parameter 0x1E (built by the shared wireless
  *      rgd_hook.c); a failed append leaves the stock message unchanged;
@@ -22,7 +22,7 @@
  * start (0x5200) goes out through libiap2client's raw send on our own
  * /dev/ipodN.
  *
- * 0.8.1: loaded at every plug-in while wireless is installed; the HMI's
+ * 0.8.2: loaded at every plug-in while wireless is installed; the HMI's
  * "Turn-by-turn in cluster" switch decides whether the cluster shows the
  * updates (ClusterTbt), so route guidance is always declared and started
  * here. Group 0x4E also gains 0x4E0E DeviceTransportIdentifierNotification
@@ -111,7 +111,7 @@ static struct msginfo g_group_msgs[RGD_GROUP_COUNT] = {
     { NULL, 0, NULL },
     { "RouteGuidanceLaneGuidance", 2, NULL },
 };
-/* 0.8.1: group 0x4E, filled by rgd_apply (stock records + 0x4E0E). */
+/* 0.8.2: group 0x4E, filled by rgd_apply (stock records + 0x4E0E). */
 static char g_transport_name[] = "DeviceTransportIdentifierNotification";
 static struct msginfo g_devn_msgs[RGD_DEVN_COUNT];
 
@@ -776,7 +776,7 @@ static int ident_builder(void *ctx, void *pkt)
         uint16_t len = *(volatile uint16_t *)((uint8_t *)pkt + 40);
         if (base && len < 4096) { params = (const uint8_t *)base + 6; plen = len; }
     }
-    /* 0.8.1: a rejection of this identification is blamed on 0x4E0E only
+    /* 0.8.2: a rejection of this identification is blamed on 0x4E0E only
      * when it is really in the received-message list (parameter 7). */
     g_transport_round = params && rgd_params_list_has(params, plen, 0x0007, RGD_MSG_TRANSPORT_ID);
     if (!g_append_on || !rgd_module_def.on_identify) return rc;
@@ -844,7 +844,7 @@ static void write_state(void)
     rename(RGD_STATE ".new", RGD_STATE);
 }
 
-/* 0.8.1: the phone's Bluetooth address for the wireless daemon. The log
+/* 0.8.2: the phone's Bluetooth address for the wireless daemon. The log
  * never carries the address. */
 static void usb_phone(const uint8_t *msg, size_t len)
 {

@@ -85,7 +85,7 @@
 # $root/pcm4-mm-ipod, over a RAM copy of the stock mm-ipod (mm-ipod.stock,
 # the known size). At each plug-in the launcher execs that copy with the same
 # arguments, preloading libpcm4-iap2-rgd.so: wired route guidance (always
-# forwarded; the HMI applies the tbt switch) and, from 0.8.1, 0x4E0E (the
+# forwarded; the HMI applies the tbt switch) and, from 0.8.2, 0x4E0E (the
 # phone's Bluetooth address to $ram/usb-phone for the daemon's unplug dial).
 # Anything unexpected: stock mm-ipod. Rejections, two steps, kept by the
 # keeper: iap2-rgd.rejected (route guidance off; copied to $dir/rgd.rejected
