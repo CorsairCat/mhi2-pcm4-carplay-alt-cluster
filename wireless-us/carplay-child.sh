@@ -11,10 +11,8 @@ echo "[carplay-child] start mode=${CARPLAY_DIO_OWNER_MODE:-?} pid=$$ si=${CP_SI_
 
 case "${CARPLAY_DIO_OWNER_MODE:-}" in
     wired)
-        # 0.8.2: stock wired dio_manager stops the wireless runtime's mDNS
-        # responder at wired start and end; the guard (kill() only) skips
-        # exactly that stop. Without the file the wired receiver runs as before.
-        [ ! -f "$root/libpcm4-mdns-guard.so" ] || export LD_PRELOAD="$root/libpcm4-mdns-guard.so"
+        # The stock wired receiver with its own stock mdnsd (/var/run/mdnsd);
+        # wireless uses pcm4ac-mdnsd (/var/run/mdnsw), so nothing is shared.
         [ "$#" -ne 0 ] || exec /mnt/app/eso/bin/apps/dio_manager
         exec /mnt/app/eso/bin/apps/dio_manager "$@"
         ;;
@@ -29,6 +27,9 @@ esac
 . /mnt/persist/pcm4-wireless/unit.env
 
 export CP_MDNS_MANAGED=1
+# 0.8.3: the wireless receiver registers with the wireless runtime's own
+# responder (pcm4ac-mdnsd, uap0 only), not the stock one wired dio starts.
+[ ! -f "$root/pcm4ac-mdnsd" ] || export DNSSD_UDS_PATH=/var/run/mdnsw/mdnsd
 export LD_PRELOAD="$root/libcarplay_hook.so"
 # A19: the hook's vehicle module answers the phone's VehicleStatus subscription
 # (range, outside temperature, range warning) and adds PASCD from the HMI

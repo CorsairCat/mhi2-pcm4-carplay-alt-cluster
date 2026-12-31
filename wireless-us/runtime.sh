@@ -216,10 +216,18 @@ IDENTITY
     echo "$label CarPlay fallback accessory identity verified."
 fi
 running || exit 0
-# 0.8.3: SI's CarPlay cleanup script slays every mdnsd after a wired session;
-# for this boot it skips that while our runtime owns the responder.
-if [ -f "$root/pcm4ac-carplay-cleanup.sh" ]; then
-    echo "$label $(sh "$root/pcm4ac-carplay-cleanup.sh" link 2>&1 | sed -n 1p)"
+# 0.8.3: wireless has its own mDNS responder, pcm4ac-mdnsd (stock mdnsd with
+# its socket and pid file in /var/run/mdnsw, answering on uap0 only). The
+# stock wired receiver starts and stops the stock mdnsd in /var/run/mdnsd and
+# SI's cleanup slays processes named mdnsd; neither touches this one. The
+# daemon, the runtime's probe and the wireless receiver (carplay-child.sh)
+# reach it through DNSSD_UDS_PATH.
+if [ -f "$root/pcm4ac-mdnsd" ]; then
+    mdns_dir=$prefix/var/run/mdnsw
+    mkdir -p "$mdns_dir" && chmod 755 "$mdns_dir" || exit 78
+    export CP_MDNS_BINARY="$root/pcm4ac-mdnsd" CP_MDNS_RUN_DIR="$mdns_dir"
+    export DNSSD_UDS_PATH="$mdns_dir/mdnsd"
+    echo "$label wireless mDNS responder: pcm4ac-mdnsd (uap0, $DNSSD_UDS_PATH)."
 fi
 clear=1
 sh "$root/pcm4ac-firewall.sh" open
