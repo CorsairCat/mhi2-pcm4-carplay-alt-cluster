@@ -126,6 +126,9 @@ SCRIPTS = {
     "pcm4ac-wifi-ap.sh": "pcm4ac-wifi-ap.sh",
     "pcm4ac-start-ap.sh": "pcm4ac-start-ap.sh",
     "pcm4ac-start-ap.stock": "pcm4ac-start-ap.stock",
+    # 0.8.3: SI's CarPlay cleanup script, skipping its mdnsd slay while the
+    # wireless runtime owns the responder (runtime.sh lays it for one boot).
+    "pcm4ac-carplay-cleanup.sh": "pcm4ac-carplay-cleanup.sh",
     "collect-evidence.sh": "collect-evidence.sh",
     "entry.sh": "entry.sh",
     "identity-check.sh": "identity-check.sh",
@@ -144,6 +147,8 @@ SCRIPTS = {
 }
 ALIGN = "pcm4ac-iap2-align.sh"
 WIFI_AP_FILES = ("pcm4ac-wifi-ap.sh", "pcm4ac-start-ap.sh", "pcm4ac-start-ap.stock")
+# 0.8.3: SI cleanup-script overlay (runtime.sh lays it for one boot).
+CLEANUP_FILES = ("pcm4ac-carplay-cleanup.sh",)
 # 0.8.0: stock uaputl builds (first 8 hex digits of their sha256) with a patched copy.
 UAPUTL_BUILDS = ("5eac78c3", "e0bf1966")
 START_AP_STOCK_SHA256 = "23efb658a8f734b10da67423ab72445db8555be38996527f45ece8b198e90f10"
@@ -560,7 +565,7 @@ def package(region, output):
             shell_gate(name, body)
     update_payload_manifest(files, tuple(n[len(PREFIX):] for n in binaries) + (BOOTCARD,)
                             + ((ALIGN,) if conf["iap2_align"] == "on" else ())
-                            + WIFI_AP_FILES + tuple(markers) + ("region.conf", conf["feature"]))
+                            + WIFI_AP_FILES + CLEANUP_FILES + tuple(markers) + ("region.conf", conf["feature"]))
     if carried - {name[len(PREFIX):] for name in files}:
         raise ValueError(f"Renamed files missing from this build: {sorted(carried - {n[len(PREFIX):] for n in files})}")
     update_payload_manifest(files, tuple(sorted(carried)))

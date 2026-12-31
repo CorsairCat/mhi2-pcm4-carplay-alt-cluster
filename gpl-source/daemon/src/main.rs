@@ -132,7 +132,7 @@ mod stamp {
     }
 
     #[cfg(target_os = "nto")]
-    fn uptime_ms() -> u64 {
+    pub fn uptime_ms() -> u64 {
         // QNX 6.5 ARM: time_t is unsigned 32-bit, long is 32-bit; CLOCK_MONOTONIC is 2.
         #[repr(C)]
         struct Timespec {
@@ -151,7 +151,7 @@ mod stamp {
     }
 
     #[cfg(not(target_os = "nto"))]
-    fn uptime_ms() -> u64 {
+    pub fn uptime_ms() -> u64 {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
     }
@@ -179,6 +179,8 @@ mod stamp {
                 return;
             }
             close(fds[1]);
+            // 0.8.3: a stop signal is logged straight to the real log.
+            super::death::LOG_FD.store(original, std::sync::atomic::Ordering::Relaxed);
             let reader = std::fs::File::from_raw_fd(fds[0]);
             let mut out = std::fs::File::from_raw_fd(original);
             let spawned = std::thread::Builder::new().name("log-stamp".into()).spawn(move || {
@@ -201,6 +203,7 @@ mod stamp {
             });
             if spawned.is_err() {
                 // Nobody reads the pipe: put the real stderr back.
+                super::death::LOG_FD.store(2, std::sync::atomic::Ordering::Relaxed);
                 dup2(original, 2);
             }
         }
@@ -212,6 +215,201 @@ mod stamp {
     }
 }
 
+/// 0.8.3: the daemon never dies silently. A broken pipe or socket is an error
+/// (SIGPIPE ignored), and a stop signal (HUP, INT, TERM) is logged with the
+/// sender before the process ends with that signal, as before: on MU1101
+/// 0.8.2 the daemon vanished after a wired release with no line and no core.
+#[cfg(unix)]
+mod death {
+    use std::sync::atomic::AtomicI32;
+
+    /// Where the handler writes: the real log behind the stamp pipe.
+    pub static LOG_FD: AtomicI32 = AtomicI32::new(2);
+
+    fn push(out: &mut [u8], at: &mut usize, bytes: &[u8]) {
+        for &b in bytes {
+            if *at < out.len() {
+                out[*at] = b;
+                *at += 1;
+            }
+        }
+    }
+
+    fn push_num(out: &mut [u8], at: &mut usize, value: u64, width: usize) {
+        let mut digits = [b'0'; 20];
+        let mut n = value;
+        let mut len = 0;
+        loop {
+            digits[19 - len] = b'0' + (n % 10) as u8;
+            len += 1;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        for _ in len..width {
+            push(out, at, b" ");
+        }
+        push(out, at, &digits[20 - len..]);
+    }
+
+    /// The log line, built without allocating (it runs in a signal handler).
+    /// `code <= 0` is a signal another process sent (kill/sigqueue); then
+    /// `pid` and `name` say who.
+    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+    pub fn line(out: &mut [u8], uptime_ms: u64, signo: i32, code: i32, pid: i32, name: &[u8]) -> usize {
+        let mut at = 0;
+        push(out, &mut at, b"[");
+        push_num(out, &mut at, uptime_ms / 1000, 5);
+        push(out, &mut at, b".");
+        let ms = uptime_ms % 1000;
+        push_num(out, &mut at, ms / 100, 1);
+        push_num(out, &mut at, ms / 10 % 10, 1);
+        push_num(out, &mut at, ms % 10, 1);
+        push(out, &mut at, b"] [wireless-daemon] stopped by signal ");
+        push_num(out, &mut at, signo.max(0) as u64, 0);
+        if code <= 0 && pid > 0 {
+            push(out, &mut at, b" from pid ");
+            push_num(out, &mut at, pid as u64, 0);
+            push(out, &mut at, b" (");
+            push(out, &mut at, if name.is_empty() { b"name unknown" } else { name });
+            push(out, &mut at, b")");
+        } else {
+            push(out, &mut at, b" (not sent by a process, code ");
+            if code < 0 {
+                push(out, &mut at, b"-");
+            }
+            push_num(out, &mut at, code.unsigned_abs() as u64, 0);
+            push(out, &mut at, b")");
+        }
+        if at == out.len() {
+            at -= 1;
+        }
+        out[at] = b'\n';
+        at + 1
+    }
+
+    /// "/proc/<pid>/exefile" as a C string.
+    #[cfg_attr(not(target_os = "nto"), allow(dead_code))]
+    pub fn exefile_path(out: &mut [u8; 40], pid: i32) -> usize {
+        let mut at = 0;
+        push(out, &mut at, b"/proc/");
+        push_num(out, &mut at, pid.max(0) as u64, 0);
+        push(out, &mut at, b"/exefile\0");
+        at
+    }
+
+    #[cfg(target_os = "nto")]
+    mod qnx {
+        use std::sync::atomic::Ordering;
+
+        // QNX 6.5 <signal.h>, <sys/siginfo.h> (ARM, 32-bit).
+        const SIGHUP: i32 = 1;
+        const SIGINT: i32 = 2;
+        const SIGPIPE: i32 = 13;
+        const SIGTERM: i32 = 15;
+        const SA_SIGINFO: i32 = 0x0002;
+        const SIG_DFL: usize = 0;
+        const SIG_IGN: usize = 1;
+
+        #[repr(C)]
+        struct SigInfo {
+            signo: i32,
+            code: i32,
+            errno: i32,
+            pid: i32,
+            pad: [i32; 6],
+        }
+        #[repr(C)]
+        struct SigAction {
+            handler: usize,
+            flags: i32,
+            mask: [u32; 2],
+        }
+        #[repr(C)]
+        struct Timespec {
+            sec: u32,
+            nsec: i32,
+        }
+        unsafe extern "C" {
+            fn sigaction(signo: i32, act: *const SigAction, old: *mut SigAction) -> i32;
+            fn signal(signo: i32, handler: usize) -> usize;
+            fn raise(signo: i32) -> i32;
+            fn write(fd: i32, data: *const u8, len: usize) -> isize;
+            fn open(path: *const u8, flags: i32, ...) -> i32;
+            fn read(fd: i32, data: *mut u8, len: usize) -> isize;
+            fn close(fd: i32) -> i32;
+            fn nanosleep(wait: *const Timespec, left: *mut Timespec) -> i32;
+        }
+
+        extern "C" fn on_stop(signo: i32, info: *mut SigInfo, _context: *mut core::ffi::c_void) {
+            // Only async-signal-safe calls from here on. First let the
+            // log-stamp thread copy the lines already written.
+            let wait = Timespec { sec: 0, nsec: 200_000_000 };
+            // SAFETY: valid timespec; the remainder pointer may be null.
+            unsafe { nanosleep(&wait, core::ptr::null_mut()) };
+            let (code, pid) = if info.is_null() {
+                (127, 0)
+            } else {
+                // SAFETY: the kernel passes a valid siginfo with SA_SIGINFO.
+                unsafe { ((*info).code, (*info).pid) }
+            };
+            let mut name = [0u8; 96];
+            let mut name_len = 0usize;
+            if code <= 0 && pid > 0 {
+                let mut path = [0u8; 40];
+                super::exefile_path(&mut path, pid);
+                // SAFETY: NUL-terminated path; buffer and length match.
+                unsafe {
+                    let fd = open(path.as_ptr(), 0);
+                    if fd >= 0 {
+                        let got = read(fd, name.as_mut_ptr(), name.len());
+                        if got > 0 {
+                            name_len = got as usize;
+                        }
+                        close(fd);
+                    }
+                }
+                while name_len > 0 && matches!(name[name_len - 1], 0 | b'\n' | b'\r') {
+                    name_len -= 1;
+                }
+            }
+            let mut text = [0u8; 256];
+            let len = super::line(&mut text, crate::stamp::uptime_ms(), signo, code, pid, &name[..name_len]);
+            // SAFETY: plain write of an initialised buffer; then the default
+            // action, delivered when this handler returns (the signal is
+            // blocked while it runs), ends the process with the same signal.
+            unsafe {
+                let _ = write(super::LOG_FD.load(Ordering::Relaxed), text.as_ptr(), len);
+                signal(signo, SIG_DFL);
+                raise(signo);
+            }
+        }
+
+        pub fn install() {
+            let action = SigAction {
+                handler: on_stop as extern "C" fn(i32, *mut SigInfo, *mut core::ffi::c_void) as usize,
+                flags: SA_SIGINFO,
+                mask: [0; 2],
+            };
+            // SAFETY: valid action of the target's layout; old action unused.
+            unsafe {
+                signal(SIGPIPE, SIG_IGN);
+                for signo in [SIGHUP, SIGINT, SIGTERM] {
+                    sigaction(signo, &action, core::ptr::null_mut());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "nto")]
+    pub use qnx::install;
+
+    /// Host builds (tests) keep the default signal handling.
+    #[cfg(not(target_os = "nto"))]
+    pub fn install() {}
+}
+
 fn main() -> std::io::Result<()> {
     #[cfg(unix)]
     let stamped = std::env::var_os("CP_LOG_UPTIME").as_deref() != Some(std::ffi::OsStr::new("0"))
@@ -219,6 +417,7 @@ fn main() -> std::io::Result<()> {
     #[cfg(unix)]
     if stamped {
         stamp::install();
+        death::install();
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             hook(info);
@@ -423,5 +622,52 @@ mod stamp_tests {
         assert_eq!(super::stamp::prefix(0), "[    0.000] ");
         assert_eq!(super::stamp::prefix(123_456), "[  123.456] ");
         assert_eq!(super::stamp::prefix(100_000_007), "[100000.007] ");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod death_tests {
+    use super::death::{exefile_path, line};
+
+    #[test]
+    fn stop_line_names_the_sender() {
+        let mut out = [0u8; 256];
+        let n = line(&mut out, 61_163, 15, 0, 4_513_917, b"/mnt/app/root/pcm4-wireless/wireless_runtime");
+        assert_eq!(
+            std::str::from_utf8(&out[..n]).unwrap(),
+            "[   61.163] [wireless-daemon] stopped by signal 15 from pid 4513917 (/mnt/app/root/pcm4-wireless/wireless_runtime)\n"
+        );
+        let n = line(&mut out, 5, 1, 0, 77, b"");
+        assert_eq!(
+            std::str::from_utf8(&out[..n]).unwrap(),
+            "[    0.005] [wireless-daemon] stopped by signal 1 from pid 77 (name unknown)\n"
+        );
+    }
+
+    #[test]
+    fn stop_line_without_a_sender() {
+        let mut out = [0u8; 256];
+        let n = line(&mut out, 100_000_007, 15, 127, 0, b"x");
+        assert_eq!(
+            std::str::from_utf8(&out[..n]).unwrap(),
+            "[100000.007] [wireless-daemon] stopped by signal 15 (not sent by a process, code 127)\n"
+        );
+        let n = line(&mut out, 0, 2, -2, 0, b"");
+        assert!(std::str::from_utf8(&out[..n]).unwrap().ends_with("(not sent by a process, code -2)\n"));
+    }
+
+    #[test]
+    fn stop_line_fits_and_ends_with_newline() {
+        let mut out = [0u8; 64];
+        let n = line(&mut out, 1, 15, 0, 1, &[b'a'; 200]);
+        assert_eq!(n, 64);
+        assert_eq!(out[63], b'\n');
+    }
+
+    #[test]
+    fn exefile_path_is_nul_terminated() {
+        let mut out = [0u8; 40];
+        let n = exefile_path(&mut out, 4_493_425);
+        assert_eq!(&out[..n], b"/proc/4493425/exefile\0");
     }
 }

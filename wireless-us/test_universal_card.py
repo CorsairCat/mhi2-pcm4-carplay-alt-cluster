@@ -46,6 +46,8 @@ class Unit:
 
     def __init__(self, root, profile, card_dir, fixture, synthetic):
         self.root, self.profile = root, profile
+        # Every unit has /tmp (the identity size record goes there).
+        (root / "tmp").mkdir(parents=True, exist_ok=True)
         self.rows = rows_of((card_dir / SELECT / "profiles" / profile / "identity.manifest").read_text())
         for kind, path, values in self.rows:
             if kind == "opt":

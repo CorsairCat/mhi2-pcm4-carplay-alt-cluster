@@ -541,6 +541,24 @@ int main(void) {
     assert(execute(&m,&hello).result==SI_OK);
     si_control_execute(queued,&m); si_control_result(queued,&result);
     assert(result.result==SI_STALE && !m.adds);
+    /* 0.8.3 runtime restart: the daemon (epoch 7) dies with a wireless session
+     * up; the restarted daemon (epoch 10, new link) is held off while that
+     * child lives and takes the phone over once it has ended. */
+    init(&m); add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
+    activate=request(SI_ACTIVATE); result=execute(&m,&activate);
+    assert(result.result==SI_OK && m.starts==1); m.s.state=3;
+    hello=request(SI_HELLO); hello.daemon_epoch=10; hello.request_id=1; hello.si_epoch=0;
+    assert(execute(&m,&hello).result==SI_OK);
+    struct si_request dead=request(SI_SNAPSHOT); assert(execute(&m,&dead).result==SI_STALE);
+    struct si_request again=request(SI_UPSERT_PHONE); again.daemon_epoch=10; again.link_generation=1;
+    assert(execute(&m,&again).result==SI_BUSY);
+    m.s.app=-1; m.s.device=0; m.s.state=0; m.child_alive=0; si_control_tick(&m);
+    assert(!si_control_child(&session,&link));
+    again=request(SI_UPSERT_PHONE); again.daemon_epoch=10; again.link_generation=1;
+    result=execute(&m,&again); assert(result.result==SI_OK && result.device_id==100);
+    struct si_request resume=request(SI_ACTIVATE); resume.daemon_epoch=10; resume.link_generation=1;
+    result=execute(&m,&resume); assert(result.result==SI_OK && m.starts==2);
+    puts("SI restarted daemon: held off while the dead daemon's child lives, takes the phone over after it ends PASS");
     init(&m);
     for(unsigned i=0;i<SI_CONTROL_REQUESTS;++i) { struct si_request r=request(SI_SNAPSHOT); assert(si_control_submit(&r,&slot,&result)==1); }
     struct si_request full=request(SI_SNAPSHOT); assert(!si_control_submit(&full,&slot,&result) && result.result==SI_BUSY);

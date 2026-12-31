@@ -89,7 +89,7 @@ All of these are covered by the one 0.8.0 universal card: wired CarPlay with the
 
 ## Download
 
-[Download v0.8.2][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.8.3][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 - **Wired only:** select **Install Alt Screen only**: wired CarPlay, the cluster map and the settings page, no wireless.
 - **Wired + wireless:** select **Install or upgrade CarPlay**.
@@ -273,5 +273,5 @@ attribution. Third-party notices and licenses still apply. This license grants
 no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.8.2
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.8.3
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip

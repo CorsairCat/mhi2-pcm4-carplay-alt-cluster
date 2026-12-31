@@ -216,11 +216,14 @@ IDENTITY
     echo "$label CarPlay fallback accessory identity verified."
 fi
 running || exit 0
+# 0.8.3: SI's CarPlay cleanup script slays every mdnsd after a wired session;
+# for this boot it skips that while our runtime owns the responder.
+if [ -f "$root/pcm4ac-carplay-cleanup.sh" ]; then
+    echo "$label $(sh "$root/pcm4ac-carplay-cleanup.sh" link 2>&1 | sed -n 1p)"
+fi
 clear=1
 sh "$root/pcm4ac-firewall.sh" open
 running || exit 0
-"$root/wireless_runtime" "$root/wireless-daemon" &
-child=$!
 # Saved PF monitoring runs pfctl twice per check. Keep the 2 s liveness
 # poll but verify the live rules every 10 s during a session.
 # 0.6.17: the runtime log is in RAM and every writer appends to it (boot.sh
@@ -244,18 +247,45 @@ rotate_log() {
     rm -f "$log.head.new"
     echo "Runtime log rotated at ${size} bytes; the previous 3000 lines are in runtime.log.1." >> "$log"
 }
-ticks=0
-while kill -0 "$child" 2>/dev/null && running; do
-    sleep 2
-    running || exit 0
-    ticks=$((ticks + 1))
-    [ "$ticks" -ge 5 ] || continue
+# 0.8.3: an unexpected end of the runtime (the daemon died, as after a wired
+# release on MU1101 0.8.2) no longer ends wireless for the boot. The runtime
+# is started again, with a fresh mDNS responder and daemon, at most
+# restart_max times in a row; a runtime that stayed up steady_polls polls
+# (about 10 minutes) resets the count. No restart when wireless is being
+# stopped (resetting, or active gone), on a clean end (0), when another
+# runtime holds the lock (75) or on a configuration error (78).
+restart_max=${PCM4_RUNTIME_RESTARTS:-3}
+restart_delay=${PCM4_RUNTIME_RESTART_DELAY:-3}
+steady_polls=${PCM4_RUNTIME_STEADY_POLLS:-300}
+restarts=0
+while :; do
+    "$root/wireless_runtime" "$root/wireless-daemon" &
+    child=$!
     ticks=0
-    rotate_log || :
-    sh "$root/pcm4ac-firewall.sh" check || exit 78
+    polls=0
+    while kill -0 "$child" 2>/dev/null && running; do
+        sleep 2
+        running || exit 0
+        polls=$((polls + 1))
+        [ "$polls" -lt "$steady_polls" ] || restarts=0
+        ticks=$((ticks + 1))
+        [ "$ticks" -ge 5 ] || continue
+        ticks=0
+        rotate_log || :
+        sh "$root/pcm4ac-firewall.sh" check || exit 78
+    done
+    running || exit 0
+    result=0
+    wait "$child" || result=$?
+    child=
+    case $result in 0|75|78) exit "$result" ;; esac
+    if [ "$restarts" -ge "$restart_max" ]; then
+        echo "$label wireless runtime ended (status $result); not restarted again this boot ($restart_max restarts)."
+        exit "$result"
+    fi
+    restarts=$((restarts + 1))
+    echo "$label wireless runtime ended (status $result); restarting it ($restarts of $restart_max)."
+    sleep "$restart_delay"
+    running || exit 0
+    rm -f "$ram/session.verified" "$ram/session.media" "$ram"/session.*.new
 done
-running || exit 0
-result=0
-wait "$child" || result=$?
-child=
-exit "$result"
