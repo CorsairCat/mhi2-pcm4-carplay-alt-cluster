@@ -46,7 +46,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
   - sends the car's GPS position to the iPhone over the Wi‑Fi CarPlay link (from 0.7.8; 0.7.7 offered it on Bluetooth, where current iPhones' requests were lost, so Maps used the phone's own GPS). An iPhone that never opens the Wi‑Fi link gets it over Bluetooth from its second connection;
   - sends the car's speed, acceleration and yaw rate to the iPhone, so CarPlay Maps keeps your position in tunnels and car parks where GPS drops out. Acceleration and yaw start after the car calibrates them during a short drive; switch them off with **Motion data** on the CarPlay settings page.
 - **Cluster map:** the iPhone draws a separate CarPlay navigation view for the instrument cluster. It is not a mirror of the center screen.
-- **CarPlay settings page** in CAR > CarPlay settings. It controls:
+- **CarPlay settings page** in **CAR** → **Settings** (bottom-right gear icon) → **Vehicle** (vehicle settings) → **CarPlay settings**. It controls:
   - the cluster map on or off;
   - map, instructions or both;
   - the cluster layout (Standard, or Cayenne 958 for 958.2 retrofits; from 0.7.7 the iPhone draws the 958 map at 480×512 and the PCM scales it down, so apps look sharp);
@@ -123,14 +123,14 @@ You need the M.I.B. Green Engineering Menu (GEM); see [M.I.B.](https://github.co
 1. Extract the universal card to SD1. In GEM, run **PCM4_CarPlay_Advanced → Check firmware profile**. The first line must name your firmware.
 2. Open **PCM4_CarPlay** and run **Back up CarPlay recovery files**; copy `pcm4ac-kit/backups/` off the card.
 3. **Wired only:** select **Install Alt Screen only**, wait for **DONE**, restart the PCM once and connect the iPhone by USB.
-4. **Wired + wireless:** turn on the car's Wi‑Fi first (**PHONE** → **OPT** → **Set phone** → **Wi‑Fi settings**), then follow `INSTALL.html` from the release.
+4. **Wired + wireless:** turn on the car's Wi‑Fi first (**PHONE** → **OPT** → **Set phone** → **Wi‑Fi settings**; if **Wi‑Fi settings** is missing, run **PCM4_CarPlay_Advanced → Enable WLAN coding (then restart PCM)** or enable WLAN in M.I.B. first, then restart once), then follow `INSTALL.html` from the release.
 
 Upgrading from any 0.6.x or 0.7.x keeps your settings and pairing: select the same install item again. The old wired v0.4.x cards are replaced by this card; a car with v0.4.x installed upgrades the same way. If the card says a file differs, nothing is changed: run **Restore stock**, restart, then install.
 
 ## Restore and troubleshooting
 
 - **Restore stock** in the GEM puts back every original file, wired and wireless. Without the GEM, use the restore card from the release.
-- **REFUSED:** nothing was changed, and the message says why (usually the firmware doesn't match).
+- **REFUSED:** nothing was changed, and the message says why (usually the firmware doesn't match). On the universal card, GEM prints every profile and scrolls to the last one (`mu1502`); open `pcm4-select/detected.txt` on a computer and check only your own `== profile muXXXX` section for the actual `MISMATCH` line.
 - **Wireless CarPlay doesn't start after unplugging the cable:** from 0.8.2 the car calls the iPhone that was plugged in when you unplug it. If the iPhone still never offers wireless, open **Settings → General → CarPlay** on the iPhone, pick this car and select **Forget This Car**, or turn CarPlay off and on again for the car. Then plug in again, allow CarPlay, and unplug.
 - **Problems:** run **Advanced → Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4ac-kit/logs/` folder to an issue. The logs contain no phone or car identifiers.
 
