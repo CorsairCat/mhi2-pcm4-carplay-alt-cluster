@@ -1,0 +1,62 @@
+--- a/graft.c (shipped blob e57da02f)
++++ b/graft.c (0.8.2 blob f5668610)
+@@ -18,6 +18,9 @@
+ #define FRAME_CONNECT_CANCEL 5u
+ #define FRAME_CONNECT_READY 6u
+ #define POLL_FAILURES 0x1060u /* QNX 6.5 POLLNVAL | POLLHUP | POLLERR */
++/* PCM4 0.8.2: an RFCOMM send the phone never completes (no event 6) closes its
++ * link after this long instead of holding the bridge. */
++#define TX_TIMEOUT_SECONDS 5u
+ /* Lifecycle diagnostics: a callback-side ring drained by the worker, and a
+  * line budget per time window. Data and transmit-complete events never log. */
+ #define DIAG_SLOTS 16u
+@@ -886,6 +889,8 @@
+     int snapshot_pending = 0;
+     int ready_pending = 0;
+     int disconnect_requested = 0;
++    u32 tx_busy_since = 0, tx_busy_generation = 0;
++    int tx_expired = 0;
+     struct DiagBudget budget = {0, 0, 0};
+     /* Why the bridge socket was dropped: 1 queue overflow, 2 poll/socket
+      * error, 3 daemon closed (send), 4 daemon closed (recv), 5 malformed
+@@ -995,6 +1000,19 @@
+ #endif
+         }
+ 
++        /* PCM4 0.8.2: with tx_busy stuck the daemon's own close used to wait
++         * forever behind it (frames were not read); now it is read below, and
++         * the graft also closes the generation itself after TX_TIMEOUT_SECONDS. */
++        if (!tx_expired && __atomic_load_n(&s->tx_busy, __ATOMIC_ACQUIRE) &&
++            monotonic_seconds() - tx_busy_since >= TX_TIMEOUT_SECONDS) {
++            tx_expired = 1;
++            if (diag_allow(&budget))
++                (void)SLOGF(SLOG_CODE, SLOG_WARNING,
++                            "[cp-graft] send not completed in %us; closing gen=%u",
++                            TX_TIMEOUT_SECONDS, tx_busy_generation);
++            disconnect_generation(s, tx_busy_generation, &budget);
++        }
++
+         /* A daemon frame is a byte stream, not one RFCOMM packet. The peer's
+          * payload limit can be smaller than our requested 5035-byte MTU.
+          * Keep the frame intact and reuse the SDK packet only after event 6. */
+@@ -1032,6 +1050,9 @@
+                 *(u8 **)(s->tx_packet.bytes + 8) = s->tx_data;
+                 *(u16 *)(s->tx_packet.bytes + 12) = (u16)part;
+                 __atomic_store_n(&s->tx_busy, 1u, __ATOMIC_RELEASE);
++                tx_busy_since = monotonic_seconds();
++                tx_busy_generation = tx_generation;
++                tx_expired = 0;
+ #ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
+                 if (part < tx_length) {
+                     __atomic_fetch_or(QEMU_REPLY_FLAGS, 4u, __ATOMIC_RELEASE);
+@@ -1096,7 +1117,9 @@
+ 
+         struct PollFd pfd = { fd, 0, 0 };
+         if (out_length) pfd.events |= 0x0002; /* POLLOUT */
+-        if (!tx_length && !__atomic_load_n(&s->tx_busy, __ATOMIC_ACQUIRE))
++        /* PCM4 0.8.2: read while a send is in flight too; a data frame waits in
++         * from_daemon (tx_length) until event 6, control frames act at once. */
++        if (!tx_length)
+             pfd.events |= 0x0001; /* POLLRDNORM */
+         int polled = POLL(&pfd, 1, 20);
+         if (polled < 0 || (pfd.revents & POLL_FAILURES)) { cause = 2; goto bridge_broken; }
