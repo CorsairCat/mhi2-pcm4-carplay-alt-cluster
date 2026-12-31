@@ -1,0 +1,15 @@
+--- a/wireless/integration/wireless_runtime.c
++++ b/wireless/integration/wireless_runtime.c
+@@ -194,7 +194,11 @@
+     if (!ready) fprintf(stderr, mdns > 0 ? "[wireless-runtime] owned mDNS remains ready\n" :
+                        "[wireless-runtime] mDNS adopted; external responder preserved\n");
+     else if (ready == 2) {
+-        if (mdns > 0 && !reaped(&mdns, &status)) goto done;
++        if (mdns > 0 && !reaped(&mdns, &status)) {
++            if (!si_mode) goto done;
++            fprintf(stderr, "[wireless-runtime] owned mDNS pid=%ld lost IPC; stopping stale child and restarting mDNS\n", (long)mdns);
++            if (stop_child(&mdns, 3000, 1)) goto done;
++        }
+         const char *dir = value("CP_MDNS_RUN_DIR", "/var/run/mdnsd");
+         struct stat st;
+         if (stat(dir, &st) && (errno != ENOENT || mkdir(dir, 0755) || stat(dir, &st))) {
