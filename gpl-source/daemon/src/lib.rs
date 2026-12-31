@@ -1265,6 +1265,17 @@ fn handle_phase_without_rfcomm_detail(
     }
 }
 
+/// 0.8.1: the car is stepped from the live wired flag early in each pass and
+/// the wired release is drained later. A release that lands in between finds
+/// the car still In-Use (wired) with the live flag already clear; its dial
+/// would be queued and then dropped by the same pass's suppressed tick. Such a
+/// release stays queued for one pass, until the car has stepped to its new
+/// state. With the cable still in (live flag set), it is drained and ignored
+/// as superseded, as before.
+fn wired_release_waits(car: coordinator::Car, wired_live: bool) -> bool {
+    car == coordinator::Car::InUse(coordinator::Mode::Wired) && !wired_live
+}
+
 /// SI finished releasing a wired CarPlay session. A live authenticated RFCOMM
 /// link takes precedence and is re-admitted directly; otherwise arm the
 /// bounded multi-peer search, if SI's policy still allows automatic connects.
@@ -2788,7 +2799,10 @@ fn serve_stream_inner<
                 eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
             }
         }
-        while let Some(release) = receiver.try_wired_release() {
+        // 0.8.1: a release that lands after this pass stepped the car waits one
+        // pass, so its dial meets an Available car instead of being dropped.
+        let release_waits = wired_release_waits(car.state(), receiver.is_wired_active());
+        while !release_waits && let Some(release) = receiver.try_wired_release() {
             /* Re-read live wired/media/tunnel state (published before wired_tx.send in
              * ReceiverWorker) so a normal unplug release is never discarded against an
              * older loop snapshot, and a delayed release never preempts an active session. */
@@ -3869,6 +3883,60 @@ mod tests {
             apply_probe_outcome(ProbeOutcome::Reachable(5), true, true, &mut recovery, &mut lost_link, 26_000),
             RecoveryAction::RfcommStart(5, vec![7])
         );
+    }
+
+    #[test]
+    fn wired_release_after_the_car_step_waits_one_pass_and_dials() {
+        let path = std::env::temp_dir().join(format!("mhi2q-wired-race-{}.conf", std::process::id()));
+        std::fs::write(&path, "known=bt:01:02:03:04:05:06\n").unwrap();
+        let inputs = |wired| coordinator::CarInputs {
+            hmi_ready: true,
+            hotspot_up: true,
+            standby: false,
+            wired,
+            wireless_session: false,
+        };
+        let wired = coordinator::Car::InUse(coordinator::Mode::Wired);
+        // Cable in: the car is In-Use (wired) and nothing dials.
+        let mut car = coordinator::CarMachine::new(0);
+        car.step(inputs(true), 0);
+        assert_eq!(car.state(), wired);
+        // With the cable still in, a release is drained (and ignored) as before;
+        // in every other car state it is drained at once.
+        assert!(!wired_release_waits(wired, true));
+        assert!(!wired_release_waits(coordinator::Car::Available, false));
+        assert!(!wired_release_waits(coordinator::Car::InUse(coordinator::Mode::Wireless), false));
+
+        // Pass N: the car was stepped with the cable in; the release lands
+        // afterwards, so the live flag is already clear.
+        // Old order: the release queues the dial and the same pass drops it.
+        let mut old = bt_reconnect::BtReconnect::default();
+        old.ready(0);
+        assert_eq!(old.tick(0, true, &path), None);
+        old.arm(1_000);
+        assert_eq!(old.tick(1_000, !car.is_available(), &path), None);
+        let mut next = coordinator::CarMachine::new(0);
+        next.step(inputs(true), 0);
+        next.step(inputs(false), 1_100);
+        assert!(next.is_available());
+        assert_eq!(old.tick(1_100, false, &path), None, "old order loses the unplug dial");
+
+        // New order: the release waits for one pass.
+        let mut bt = bt_reconnect::BtReconnect::default();
+        bt.ready(0);
+        assert_eq!(bt.tick(0, true, &path), None);
+        assert!(wired_release_waits(car.state(), false));
+        assert_eq!(bt.tick(1_000, !car.is_available(), &path), None);
+        // Pass N+1: the car steps to Available first, then the release is drained
+        // and its dial goes out in the same pass.
+        car.step(inputs(false), 1_100);
+        assert_eq!(car.state(), coordinator::Car::Available);
+        assert!(!wired_release_waits(car.state(), false));
+        bt.arm(1_100);
+        let dial = bt.tick(1_100, !car.is_available(), &path).expect("unplug dial");
+        assert_eq!(dial.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(dial.data, [1, 2, 3, 4, 5, 6]);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
