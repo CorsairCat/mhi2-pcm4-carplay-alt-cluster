@@ -169,6 +169,64 @@ fi
 if [ -f "$ram/hotspot" ] && [ ! -L "$ram/hotspot" ]; then
     echo "hotspot marker: $(sed -n 1p "$ram/hotspot")" >> "$out/wifi-ap.txt" 2>/dev/null || :
 fi
+# Read-only mDNS / CarPlay network state (no secrets; MACs and device names redacted).
+{
+    echo '== carplay_cleanup.sh overlay =='
+    if grep -qE '^# (pcm4ac-carplay-cleanup|0\.8\.3: SI'\''s CarPlay cleanup script)' "$prefix/etc/scripts/carplay_cleanup.sh" 2>/dev/null; then
+        echo 'carplay_cleanup.sh: RAM overlay active'
+    elif [ -f "$prefix/etc/scripts/carplay_cleanup.sh" ]; then
+        echo 'carplay_cleanup.sh: stock'
+    else
+        echo 'carplay_cleanup.sh: absent'
+    fi
+    echo '== mDNS markers =='
+    for mf in "$prefix/tmp/carplay_mdns_managed" "$prefix/var/run/mdnsd/mdnsd.pid"; do
+        if [ -r "$mf" ] && [ ! -L "$mf" ]; then
+            mpid=
+            IFS= read -r mpid < "$mf" || :
+            case $mpid in
+                ''|0|1|*[!0-9]*) echo "$mf: invalid ($mpid)" ;;
+                *) if kill -0 "$mpid" 2>/dev/null; then
+                       echo "$mf: pid=$mpid (alive)"
+                   else
+                       echo "$mf: pid=$mpid (dead)"
+                   fi ;;
+            esac
+        else
+            echo "$mf: absent"
+        fi
+    done
+    echo '== mdnsd processes =='
+    if command -v pidin >/dev/null 2>&1; then
+        pidin -p mdnsd -f aen 2>/dev/null | head -n 10
+    fi
+    echo '== interfaces (MACs redacted) =='
+    if command -v ifconfig >/dev/null 2>&1; then
+        ifconfig -a 2>/dev/null | awk '
+            BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+            /^[A-Za-z0-9_.-]+:/ || /[ \t]+inet[6]?[ \t]/ || /[ \t]+status:/ {
+                gsub(mac, "<redacted>")
+                print substr($0, 1, 200)
+            }
+        ' | head -n 80
+    fi
+    echo '== AirPlay/mDNS sockets =='
+    if command -v netstat >/dev/null 2>&1; then
+        netstat -an 2>/dev/null | grep -E '[.:](5000|5353|7000|7100)([[:space:]]|$)' | head -n 40
+    fi
+    echo '== system log: mdnsd / dnsmasq / carplay0 =='
+    if command -v sloginfo >/dev/null 2>&1; then
+        sloginfo -t 2>/dev/null | awk '
+            BEGIN { hex = "[[:xdigit:]][[:xdigit:]]"; mac = hex ":" hex ":" hex ":" hex ":" hex ":" hex }
+            /mDNSResponder|mdnsd|dnsmasq|stopncm|carplay_cleanup|Interface carplay0/ {
+                gsub(mac, "<redacted>")
+                gsub(/From=[^ ]+/, "From=<redacted>")
+                gsub(/D=0x[0-9A-Fa-f]+/, "D=<redacted>")
+                print substr($0, 1, 240)
+            }
+        ' | tail -n 80
+    fi
+} > "$out/mdns-net.txt" 2>&1 || :
 for snapshot in "$ram"/filter.boot.*; do
     if [ -f "$snapshot" ] && [ ! -L "$snapshot" ]; then
         cp "$snapshot" "$out/${snapshot##*/}" || echo "Could not copy PF boot snapshot $snapshot."
