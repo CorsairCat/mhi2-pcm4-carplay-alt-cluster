@@ -413,7 +413,7 @@ impl<A: AuthProvider> ControlMachine<A> {
     /// 0.6.17: the 0x4301 reply depends only on the car's own Wi-Fi settings, so
     /// the car can offer it when the phone reported Available but never sent 0x4300.
     pub fn car_start_session(&self) -> Option<Vec<u8>> {
-        (self.wireless_available() && !self.wireless_declined).then(|| self.start_session())
+        if self.wireless_available() && !self.wireless_declined { self.start_session() } else { None }
     }
     /// Returns true once after iOS explicitly reported wireless_available=false
     /// in 0x4300 (user declined or disabled Wireless CarPlay on the phone).
@@ -738,13 +738,19 @@ impl<A: AuthProvider> ControlMachine<A> {
                 Err("MFi authentication rejected by phone".into())
             }
             (Phase::Authenticated, 0x5702) => {
-                eprintln!("[iap2] replying 0x5703 WiFi config (ch={})", self.config.channel);
+                let Some(channel) = crate::jp_devices::current_channel(&self.config.ssid, self.config.channel) else {
+                    return Ok(None);
+                };
+                // Keep the last validated channel on this authenticated link even
+                // if the AP profile is temporarily unavailable during StartSession.
+                self.config.channel = channel;
+                eprintln!("[iap2] replying 0x5703 WiFi config (ch={channel})");
                 Ok(Some(
                     AccessoryWiFiConfigurationInformation {
                         ssid: Some(self.config.ssid.clone()),
                         passphrase: Some(self.config.passphrase.clone()),
                         security_type: SecurityType::WpaWpa2,
-                        channel: self.config.channel,
+                        channel,
                     }
                     .encode(),
                 ))
@@ -765,8 +771,9 @@ impl<A: AuthProvider> ControlMachine<A> {
                     return Ok(None);
                 }
                 self.wireless_refused = false;
-                self.carplay_offered = true;
-                Ok(Some(self.start_session()))
+                let offer = self.start_session();
+                self.carplay_offered = offer.is_some();
+                Ok(offer)
             }
             (Phase::Authenticated, 0x4E0D) => {
                 let status = WirelessCarPlayUpdate::decode(frame)
@@ -787,13 +794,16 @@ impl<A: AuthProvider> ControlMachine<A> {
         }
     }
 
-    fn start_session(&self) -> Vec<u8> {
-        CarPlayStartSession {
+    fn start_session(&self) -> Option<Vec<u8>> {
+        // A returning phone may skip 0x5702. Validate the current BSS for
+        // both the phone offer and the car-initiated StartSession.
+        let channel = crate::jp_devices::current_channel(&self.config.ssid, self.config.channel)?;
+        Some(CarPlayStartSession {
             wired_attributes: None,
             wireless_attributes: Some(CarPlayStartSessionWirelessAttributes {
                 wifi_ssid: Some(self.config.ssid.clone()),
                 passphrase: Some(self.config.passphrase.clone()),
-                channel: Some(self.config.channel),
+                channel: Some(channel),
                 ip_address: vec![self.config.ip_address.clone()],
                 security_type: Some(SecurityType::WpaWpa2 as u8),
             }),
@@ -802,7 +812,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             public_key: self.config.pairing_id.clone(),
             source_version: Some(self.config.source_version.clone()),
         }
-        .encode()
+        .encode())
     }
 
     fn identification_frame(&self)->Vec<u8> {
