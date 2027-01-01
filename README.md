@@ -89,7 +89,7 @@ All of these are covered by the one 0.8.0 universal card: wired CarPlay with the
 
 ## Download
 
-[Download v0.8.4-rc1][wireless-release] (release candidate): one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.8.4-rc2][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 - **Wired only:** select **Install Alt Screen only**: wired CarPlay, the cluster map and the settings page, no wireless.
 - **Wired + wireless:** select **Install or upgrade CarPlay**.
@@ -131,7 +131,7 @@ Upgrading from any 0.6.x or 0.7.x keeps your settings and pairing: select the sa
 
 - **Restore stock** in the GEM puts back every original file, wired and wireless. Without the GEM, use the restore card from the release.
 - **REFUSED:** nothing was changed, and the message says why (usually the firmware doesn't match).
-- **Wireless CarPlay doesn't start after unplugging the cable:** from 0.8.2 the car calls the iPhone that was plugged in when you unplug it. From 0.8.4-rc1 wireless has its own discovery service, so a cable session can no longer stop it. If the iPhone still never offers wireless, open **Settings → General → CarPlay** on the iPhone, pick this car and select **Forget This Car**, or turn CarPlay off and on again for the car. Then plug in again, allow CarPlay, and unplug.
+- **Wireless CarPlay doesn't start after unplugging the cable:** from 0.8.2 the car calls the iPhone that was plugged in when you unplug it. From 0.8.4-rc1 wireless has its own discovery service, so a cable session can no longer stop it, and from 0.8.4-rc2 the car asks the iPhone to start wireless only once per attempt. If the iPhone still never offers wireless, open **Settings → General → CarPlay** on the iPhone, pick this car and select **Forget This Car**, or turn CarPlay off and on again for the car. Then plug in again, allow CarPlay, and unplug.
 - **Problems:** run **Advanced → Collect logs** in the same drive, or use the log card for start-up problems. Attach the `pcm4ac-kit/logs/` folder to an issue. The logs contain no phone or car identifiers.
 
 ## Firmware not listed?
@@ -273,5 +273,5 @@ attribution. Third-party notices and licenses still apply. This license grants
 no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.8.4-rc1
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.8.4-rc2
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
