@@ -32,6 +32,9 @@
 #ifdef PCM4_STAGE6_DB
 #include "pcm4_db_snapshot.h"
 #include "pcm4_safe_area.h"
+#ifdef PCM4_JP_POG24
+#include "pcm4_jp_pause.h"
+#endif
 #endif
 
 typedef const void *CF;
@@ -73,6 +76,25 @@ static void *key_session;
 /* Wireless (HomeKit-paired) owner: libcarplay_hook.so lends the stream-111
  * ChaCha20-Poly1305 key through an opaque context; no legacy AES master. */
 static int paired_mode;
+#ifdef PCM4_JP_POG24
+/* The SI wrapper retains its PID across exec. Never release a claim from
+ * another process or mode. No attempt to recover an interrupted constructor. */
+static const char *jp15_owner(void)
+{
+    const char *requested=getenv("PCM4_JP15_MAP");
+    const char *owner=getenv("CARPLAY_DIO_OWNER_MODE");
+    const char *path=paired_mode?"/ramdisk/var/run/pcm4-wireless/jp15-wireless.claim":
+                                 "/ramdisk/var/run/pcm4-wireless/jp15-wired.claim";
+    char expected[32],got[33];int n,fd;ssize_t r;
+    if(!requested || !owner || strcmp(requested,owner) ||
+       strcmp(owner,paired_mode?"wireless":"wired"))return NULL;
+    n=snprintf(expected,sizeof(expected),"%ld\n",(long)getpid());
+    if(n<1 || (size_t)n>=sizeof(expected))return NULL;
+    fd=open(path,O_RDONLY|O_NONBLOCK);if(fd<0)return NULL;
+    r=read(fd,got,sizeof(got));close(fd);
+    return r==n && !memcmp(expected,got,n)?path:NULL;
+}
+#endif
 static void *paired_ctx;
 static int (*bridge_claim)(void *,uint64_t,void **);
 static int (*bridge_open)(void *,const unsigned char *,unsigned char *,uint32_t *);
@@ -114,6 +136,9 @@ static unsigned configured_value(const char *name)
 }
 static unsigned configured_layout(void)
 {
+#if defined(PCM4_JP_INITIAL_MAP) && !defined(PCM4_STAGE6_DB)
+    return PCM4_CLUSTER_MAP_ONLY;
+#endif
 #ifdef PCM4_STAGE6_DB
     unsigned profile;
     if(pcm4_db_profile(&profile))return profile&255u;
@@ -124,6 +149,9 @@ static unsigned configured_layout(void)
 static void profile_url(unsigned profile,char *url,size_t size)
 {
     const char *speed,*eta,*placement;int has_speed,has_eta;
+#ifdef PCM4_JP_INITIAL_MAP
+    if(profile==PCM4_CLUSTER_MAP_ONLY){snprintf(url,size,"%s",PCM4_JP_MAP_URL);return;}
+#endif
     if(!pcm4_cluster_profile_valid(profile))profile=PCM4_CLUSTER_MAP_CARD;
     speed=profile&PCM4_CLUSTER_SPEED_ON?"yes":"no";
     eta=profile&PCM4_CLUSTER_ETA_ON?"yes":"no";
@@ -137,6 +165,16 @@ static void profile_url(unsigned profile,char *url,size_t size)
         *placement?(has_speed||has_eta?"&maneuverLayout=":"?maneuverLayout="):"",placement);
 }
 static unsigned width=PCM4_CFG_WIDTH,height=PCM4_CFG_HEIGHT,fps=PCM4_CFG_FPS;
+/* Limit only the requested instrument video. Never rewrite display zero. */
+static unsigned instrument_fps(void)
+{
+#ifdef PCM4_JP_POG24
+    /* R16: offer the same 30 Hz ceiling as the known-good wired panel.
+     * Only the type-111 descriptor uses this function. */
+    if(paired_mode && fps>30)return 30;
+#endif
+    return fps;
+}
 static unsigned safe_x=PCM4_CFG_SAFE_X,safe_y=PCM4_CFG_SAFE_Y,safe_w=PCM4_CFG_SAFE_W,safe_h=PCM4_CFG_SAFE_H;
 /* Provisional owner-supplied dimensions from the profile; env overrides remain available. */
 static unsigned physical_w=PCM4_CFG_PHYSICAL_WIDTH_MM,physical_h=PCM4_CFG_PHYSICAL_HEIGHT_MM;
@@ -148,6 +186,9 @@ static int projection_disabled(void)
 #ifdef PCM4_HOOK_TEST
     int disabled;pthread_mutex_lock(&lock);disabled=test_disabled;pthread_mutex_unlock(&lock);return disabled;
 #else
+#ifdef PCM4_JP_POG24
+    if(pcm4_jp_paused("/tmp/hook_level"))return 1;
+#endif
     return !access("/tmp/pcm4-cluster-disable",F_OK);
 #endif
 }
@@ -158,6 +199,9 @@ static int projection_disabled(void)
 static void *db_session;
 static int db_session_enabled;
 static int db_session_knob;
+#ifdef PCM4_JP_INITIAL_MAP
+static unsigned jp_scene;
+#endif
 static struct pcm4_safe_geometry db_geometry;
 static int cluster_session_enabled(void *session)
 {
@@ -168,6 +212,9 @@ static int cluster_session_enabled(void *session)
         if(session) {
             if(db_session)cf.release(db_session);
             db_session=(void *)cf.retain(session);db_session_enabled=selected;
+#ifdef PCM4_JP_INITIAL_MAP
+            jp_scene=selected ? (profile&255u) : PCM4_CLUSTER_UNKNOWN;
+#endif
             db_session_knob=configured_value("cluster-knob")==1;
             db_geometry=pcm4_safe_load();
         }
@@ -333,8 +380,15 @@ static CF info_hook(void *session,CF properties,unsigned char *mac,Status *error
     result=clone_dictionary(base);alt=clone_dictionary(cf.at(old,0));displays=copy_array(old);
     if(!result || !alt || !displays)goto failed;
     for(i=0;i<sizeof(remove)/sizeof(remove[0]);i++){CF k=str(remove[i]);if(!k)goto failed;cf.remove(alt,k);cf.release(k);}
+#if defined(PCM4_JP_INITIAL_MAP) && defined(PCM4_STAGE6_DB)
+    {unsigned scene;
+     pthread_mutex_lock(&life);scene=db_session==session ? jp_scene : PCM4_CLUSTER_UNKNOWN;pthread_mutex_unlock(&life);
+     if(scene==PCM4_CLUSTER_UNKNOWN)goto failed;
+     profile_url(scene,url,sizeof(url));}
+#else
     profile_url(configured_layout(),url,sizeof(url));
-    if(features(result)||put_int(alt,"type",111)||put_int(alt,"maxFPS",fps)||
+#endif
+    if(features(result)||put_int(alt,"type",111)||put_int(alt,"maxFPS",instrument_fps())||
        put_int(alt,"features",0)||put_int(alt,"widthPixels",width)||put_int(alt,"heightPixels",height)||
        put_text(alt,"uuid",uuid)||put_text(alt,"initialURL",url)||safe_area(alt,session))goto failed;
     if(physical_w && (put_int(alt,"widthPhysical",physical_w)||put_int(alt,"heightPhysical",physical_h)))goto failed;
@@ -426,6 +480,17 @@ static int transfer_progress(int fd,void *data,size_t count,int sending,
         if(progress)progress(opaque);
         source_health(count,0);
         fd_set reads,writes;struct timeval timeout={0,200000};int rc;ssize_t n;
+#ifdef PCM4_JP_POG24
+        /* A wireless 111 client is nonblocking. Consume bytes already in
+         * the socket without a second readiness syscall per fragment. */
+        if(!sending && paired_mode && progress==source_tick){
+            n=recv(fd,p,count,0);
+            if(n>0){p+=n;count-=(size_t)n;health_bytes+=(uint64_t)n;continue;}
+            if(n==0){errno=0;return -1;}
+            if(errno==EINTR)continue;
+            if(errno!=EAGAIN && errno!=EWOULDBLOCK)return -1;
+        }
+#endif
         FD_ZERO(&reads);FD_ZERO(&writes);
         if(sending)FD_SET(fd,&writes);else FD_SET(fd,&reads);
         rc=select(fd+1,&reads,&writes,NULL,&timeout);
@@ -445,10 +510,75 @@ static int transfer_progress(int fd,void *data,size_t count,int sending,
 static int transfer(int fd,void *data,size_t count,int sending)
 {return transfer_progress(fd,data,count,sending,NULL,NULL);}
 #endif
+#ifdef PCM4_JP_POG24
+/* Bound burst absorption to the same target as 110. Do not shrink an
+ * existing larger window. Socket tuning is optional and wireless-only. */
+static void jp_rxbuf(int fd,int listener_fd)
+{
+    int saved=errno,cur=0,target=262144,rc=0;
+    socklen_t n=sizeof(cur);
+    if(getsockopt(fd,SOL_SOCKET,SO_RCVBUF,&cur,&n))rc=errno;
+    else if(cur<target){
+        if(setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&target,sizeof(target)))rc=errno;
+        n=sizeof(cur);
+        if(getsockopt(fd,SOL_SOCKET,SO_RCVBUF,&cur,&n))rc=errno;
+    }
+    pcm4_trace(listener_fd?"jp-111-listen":"jp-111-window",cur,rc);
+    errno=saved;
+}
+#endif
+#ifdef PCM4_JP_POG24
+/* One monotonic stamp and a single append per window. Keep the original
+ * numeric events for old readers, without racing eight separate file opens. */
+static void jp17_window(const unsigned long long *v) {
+    static const char *const tags[]={"jp-queue-peak","jp-queue-current","jp-queue-out",
+        "jp-111-wake","jp-111-wait","jp-111-count","jp-111-time","jp-111-work","jp-111-stats"};
+    int saved=errno;
+    char lines[1280]; size_t len=0;
+    struct timespec ts;
+    if(!clock_gettime(CLOCK_MONOTONIC,&ts)){
+        long pid=(long)getpid();
+        for(unsigned i=0;i<9;i++) {
+            int n=snprintf(lines+len,sizeof(lines)-len,"%lld.%03ld pid=%ld %s a=%llu b=%llu\n",
+                (long long)ts.tv_sec,ts.tv_nsec/1000000,pid,tags[i],v[i*2],v[i*2+1]);
+            if(n<=0 || (size_t)n>=sizeof(lines)-len){errno=saved;return;}
+            len+=(size_t)n;
+        }
+#ifdef PCM4_HOST_TEST
+        (void)write(STDERR_FILENO,lines,len);
+#else
+        int fd=open(PCM4_TRACE_PATH,O_WRONLY|O_CREAT|O_APPEND|O_NONBLOCK,0600);
+        if(fd>=0){
+            struct stat st;
+            if(!fstat(fd,&st) && st.st_size>=0 && (uint64_t)st.st_size+len<=1048576)
+                (void)write(fd,lines,len);
+            close(fd);
+        }
+#endif
+    }
+    errno=saved;
+}
+static unsigned jp16_zoom_ms;
+static unsigned jp16_zoom_next(unsigned now)
+{
+    unsigned stamp=__atomic_load_n(&jp16_zoom_ms,__ATOMIC_ACQUIRE);
+    unsigned elapsed=now-stamp;
+    if(!stamp || elapsed>60000u)return 0;
+    if(!__atomic_compare_exchange_n(&jp16_zoom_ms,&stamp,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return 0;
+    return elapsed+1;
+}
+#endif
 static void *receive_worker(void *unused)
 {
     unsigned char header[128],*body=malloc(PCM4_SCREEN_BODY_LIMIT);
     int fd=-1,listen_fd,reason=0,error=0;uint64_t last_video=0;
+#ifdef PCM4_JP_POG24
+    uint64_t metric_start=0,metric_bytes=0,metric_frames=0;
+    unsigned seen_header=0,seen_cfg=0,seen_frame=0;
+    unsigned long_gaps=0;uint64_t header_start=0,max_header=0;
+    __atomic_store_n(&jp16_zoom_ms,0,__ATOMIC_RELEASE);
+    uint64_t body_start=0,max_body=0,max_gap=0,max_submit=0;
+#endif
     struct alt111_resync resync;struct alt111_resync_snapshot snap;
     struct source_watch watch={&resync,&snap,&last_video,0,0,0};
     sigset_t blocked;(void)unused;memset(&snap,0,sizeof(snap));
@@ -471,29 +601,94 @@ static void *receive_worker(void *unused)
     if(fd<0)goto done;
     if(fd>=FD_SETSIZE){reason=6;error=EMFILE;goto done;}
     pcm4_trace("receiver-phone-connected",0,0);
+#ifdef PCM4_JP_POG24
+    if(paired_mode)jp_rxbuf(fd,0);
+    header_start=metric_start=now_ms();
+#endif
     if(fcntl(fd,F_SETFL,O_NONBLOCK)){reason=7;error=errno;goto done;}
     while(!stopped() && !projection_disabled()) {
         size_t size;fd_set reads;struct timeval timeout={0,200000};int ready;
         health_phase="await-header";source_health(0,0);
         source_tick(&watch);
+#ifdef PCM4_JP_POG24
+        /* With nonblocking wireless 111 the transfer loop already waits
+         * on EAGAIN, including idle watchdog ticks. Drain buffered headers
+         * immediately, without a second select or a speculative read-ahead. */
+        if(!paired_mode)
+#endif
+        {
         FD_ZERO(&reads);FD_SET(fd,&reads);ready=select(fd+1,&reads,NULL,NULL,&timeout);
         if(ready<0 && errno==EINTR)continue;if(ready<0){reason=4;error=errno;break;}if(!ready)continue;
+        }
         health_phase="read-header";errno=0;if(transfer_progress(fd,header,sizeof(header),0,source_tick,&watch)){reason=8;error=errno;break;}
         size=(size_t)header[0]|(size_t)header[1]<<8|(size_t)header[2]<<16|(size_t)header[3]<<24;
+#ifdef PCM4_JP_POG24
+        {uint64_t h=now_ms();
+         if(h>=header_start && h-header_start>max_header)max_header=h-header_start;}
+        if(!seen_header){pcm4_trace("jp-first-header",header[4],size);seen_header=1;}
+#endif
         if(size>PCM4_SCREEN_BODY_LIMIT) {
             reason=9;pcm4_trace("screen-header-rejected",header[4],size);break;}
         /* Audi ignores zero-body CONFIG/FRAME packets. They carry no codec or
          * encrypted AU: preserve config/AES state and keep reading headers. */
         if(!size){pcm4_trace("screen-empty",header[4],header[6]);continue;}
+#ifdef PCM4_JP_POG24
+        body_start=now_ms();
+#endif
         health_phase="read-body";errno=0;if(transfer_progress(fd,body,size,0,source_tick,&watch)){reason=8;error=errno;break;}
         health_packet=now_ms();
+#ifdef PCM4_JP_POG24
+        header_start=health_packet;
+#endif
+#ifdef PCM4_JP_POG24
+        if(!seen_cfg && header[4]==1){pcm4_trace("jp-config-in",size,0);seen_cfg=1;}
+        if(!seen_frame && header[4]==0)pcm4_trace("jp-frame-in",size,0);
+#endif
         if(header[4]==0) {
             if(paired_ctx) {
                 uint32_t plain=(uint32_t)size;int rc=bridge_open(paired_ctx,header,body,&plain);
                 if(rc){reason=10;pcm4_trace("decrypt-failed",1,rc);break;}
                 size=plain;
             }else if(pcm4_crypto_decrypt(&cipher,body,size)){reason=10;pcm4_trace("decrypt-failed",0,0);break;}
-            (void)pcm4_video_submit(body,size);last_video=now_ms();health_video=last_video;
+#ifdef PCM4_JP_POG24
+            if(!seen_frame){
+                int result;
+                pcm4_trace("jp-submit-in",size,0);
+                result=pcm4_video_submit(body,size);
+                pcm4_trace("jp-submit-out",result,size);seen_frame=1;
+            } else
+#endif
+            (void)pcm4_video_submit(body,size);
+#ifdef PCM4_JP_POG24
+            if(health_packet-body_start>max_body)max_body=health_packet-body_start;
+            if(last_video && health_packet>=last_video){
+                uint64_t gap=health_packet-last_video;
+                if(gap>max_gap)max_gap=gap;
+                if(gap>=100)long_gaps++;
+            }
+            {unsigned lag=jp16_zoom_next((unsigned)health_packet);
+             if(lag)pcm4_trace("jp-zoom-next",lag-1,size);}
+#endif
+            last_video=now_ms();health_video=last_video;
+#ifdef PCM4_JP_POG24
+            header_start=last_video;
+#endif
+#ifdef PCM4_JP_POG24
+            /* Post-receive payload, excluding framing. No SD I/O or frame dumps. */
+            if(last_video-health_packet>max_submit)max_submit=last_video-health_packet;
+            metric_frames++;metric_bytes+=size;
+            if(last_video>=metric_start+2000){
+                uint64_t elapsed=last_video-metric_start;
+                unsigned long long v[18]={0};
+                pcm4_video_metrics(v);
+                v[8]=max_header;v[9]=long_gaps;v[10]=metric_frames;v[11]=metric_bytes;
+                v[12]=elapsed;v[13]=max_gap;v[14]=max_body;v[15]=max_submit;
+                v[16]=metric_frames*10000/elapsed;v[17]=metric_bytes*8/elapsed;
+                jp17_window(v);
+                max_header=0;long_gaps=0;max_body=max_gap=max_submit=0;
+                metric_start=last_video;metric_bytes=metric_frames=0;
+            }
+#endif
             pcm4_video_snapshot(&snap);
             if(snap.source_aus==1 || (snap.source_aus && snap.source_aus%100==0))pcm4_trace("source-video",snap.source_aus,snap.source_idrs);
         }else if(header[4]==1) {
@@ -560,6 +755,12 @@ static int start_receiver(uint64_t id,void *paired)
     else if(pcm4_crypto_begin(&cipher,&crypto_api,master,id))return -1;
     fd=phone_listener(&port);
     if(fd<0){pcm4_trace("phone-listener-failed",errno,0);goto failed;}
+#ifdef PCM4_JP_POG24
+    if(paired_mode)jp_rxbuf(fd,1);
+#endif
+#ifdef PCM4_JP_POG24
+    pcm4_video_wireless(paired_mode);
+#endif
     if(pcm4_video_begin(generation+1,pcm4_command_keyframe)){close(fd);goto failed;}
     pthread_mutex_lock(&lock);listener=fd;stopping=0;worker_live=1;generation++;pthread_mutex_unlock(&lock);
     if(pthread_create(&worker,NULL,receive_worker,NULL)){
@@ -607,14 +808,31 @@ static int dispatch_projection(void *session,uintptr_t token,unsigned type,unsig
  * other uuid commands it goes only to the owner session the command worker
  * retained; its completion is only traced. */
 static void zoom_completion(Status status,CF response,void *opaque)
-{(void)response;(void)opaque;if(status)pcm4_trace("zoom-completion",status,0);}
+{
+    (void)response;
+#ifdef PCM4_JP_POG24
+    pcm4_trace("zoom-completion",status,(unsigned)now_ms()-(unsigned)(uintptr_t)opaque);
+#else
+    (void)opaque;if(status)pcm4_trace("zoom-completion",status,0);
+#endif
+}
 static int dispatch_zoom(void *session,int direction)
 {
     Mutable command=dict(),params=dict();Status result=-1;
     if(command && params && !put_text(command,"type","changeMapZoomLevel") &&
        !put_text(params,"uuid",uuid) && !put_int(params,"zoomDirection",direction?1:0) &&
        !put(command,"params",params))
+#ifdef PCM4_JP_POG24
+    {
+        unsigned stamp=(unsigned)now_ms();
+        result=send_command(session,command,zoom_completion,(void *)(uintptr_t)stamp);
+        /* Most recent successful step to next completed packet. This
+         * measures arrival only, never claim a particular frame changed. */
+        if(!result)__atomic_store_n(&jp16_zoom_ms,stamp,__ATOMIC_RELEASE);
+    }
+#else
         result=send_command(session,command,zoom_completion,NULL);
+#endif
     if(command)cf.release(command);if(params)cf.release(params);
     return result;
 }
@@ -638,6 +856,9 @@ static int zoom_read(char *buffer,size_t size)
  * exported, uuid commands already in use): CN K0816 / MU0815 and US K5186_1 /
  * MU1476. Every other row keeps the feature off. */
 static const char *const zoom_firmware[]={
+#ifdef PCM4_JP_POG24
+    PCM4_CFG_AIRPLAY_HASH, /* Same command API in the JP/MU1394 library. */
+#endif
     "193a4fd9101ec2aa05e7159cfa307b96500810d379ca74a194f172adc13a46b5",
     "bd0fff7f7345d58493611d637bd6bce6362ca01d3b44c5be1e320c4f5c9c3c9c",
 };
@@ -651,6 +872,9 @@ static int zoom_supported(const char *sha256,int has_send)
 static void zoom_configure(struct pcm4_command_ops *commands,const char *sha256,const char *firmware)
 {
     if(zoom_supported(sha256,send_command!=NULL)) {
+#ifdef PCM4_JP_POG24
+        commands->zoom_fast=paired_mode;
+#endif
         commands->zoom_read=zoom_read;commands->zoom=dispatch_zoom;
         commands->zoom_invert=configured_value("cluster-zoom-invert")==1;
         pcm4_trace("cluster-zoom-on",commands->zoom_invert,0);
@@ -663,9 +887,21 @@ static void zoom_configure(struct pcm4_command_ops *commands,const char *sha256,
 static void request_projection(void *session)
 {
     int result=0;
+#if defined(PCM4_JP_INITIAL_MAP) && !defined(PCM4_STAGE6_DB)
+    /* The 971 can switch to a grey card if showUI follows initialURL. */
+    (void)session;
+    return;
+#endif
     pthread_mutex_lock(&life);
-    if(enabled && !projection_disabled() && key_session==session && session_started && receiver_available())
+    if(enabled && !projection_disabled() && key_session==session && session_started && receiver_available()) {
+#if defined(PCM4_JP_INITIAL_MAP) && defined(PCM4_STAGE6_DB)
+        if(db_session!=session || !db_session_enabled){pthread_mutex_unlock(&life);return;}
+        if((jp_scene&PCM4_CLUSTER_SCENE_MASK)==PCM4_CLUSTER_MAP_ONLY)
+            result=pcm4_command_initial_map(session);
+        else
+#endif
         result=pcm4_command_enqueue(session);
+    }
     pthread_mutex_unlock(&life);
     pcm4_trace("projection-intent",result,0);
     if(result)fprintf(stderr,"PCM4: showUI queue unavailable; stock session retained.\n");
@@ -678,8 +914,16 @@ static Status platform_hook(void *session,uint32_t flags,CF command,CF qualifier
 {
     Status rc=stock_platform(session,flags,command,qualifier,params,out);int active=0;
     pcm4_trace("platform-control-result",rc,0);
+#if defined(PCM4_JP_INITIAL_MAP) && !defined(PCM4_STAGE6_DB)
+    /* Preserve the stock response to suggestUI for the initial map. */
+    return rc;
+#endif
     if(enabled && !projection_disabled() && command_is(command,"suggestUI")) {
-        pthread_mutex_lock(&life);active=key_session==session && session_started && receiver_available();pthread_mutex_unlock(&life);
+        pthread_mutex_lock(&life);active=key_session==session && session_started && receiver_available();
+#if defined(PCM4_JP_INITIAL_MAP) && defined(PCM4_STAGE6_DB)
+        if(db_session!=session || !db_session_enabled || (jp_scene&PCM4_CLUSTER_SCENE_MASK)==PCM4_CLUSTER_MAP_ONLY)active=0;
+#endif
+        pthread_mutex_unlock(&life);
         pcm4_trace("suggest-ui",rc,active);if(active)return 0;
     }
     return rc;
@@ -951,6 +1195,9 @@ static const struct airplay_profile *find_airplay_profile(const char *path)
     char digest[65];
     size_t i;
     if (pcm4_identity_digest(path,digest)) return NULL;
+#ifdef PCM4_JP_POG24
+    if (strcmp(digest,PCM4_CFG_AIRPLAY_HASH)) return NULL;
+#endif
     for (i=0; i<sizeof(airplay_profiles)/sizeof(airplay_profiles[0]); i++)
         if (!strcmp(digest,airplay_profiles[i].sha256)) return &airplay_profiles[i];
     return NULL;
@@ -990,13 +1237,36 @@ __attribute__((constructor)) static void initialize(void)
         paired_mode=1;pcm4_trace("wireless-paired-mode",0,0);
      }}
     if(!airplay)airplay="/eso/lib/libairplay.so";
+#ifdef PCM4_JP_POG24
+    /* The JP wired trial uses stock SI, which restarts the receiver with
+     * the same environment. Claim exactly once per RAM boot, before any
+     * change to the player. A collision or unavailable RAM keeps stock. */
+    if(getenv("PCM4_JP15_MAP")){
+        if(!jp15_owner()){pcm4_trace("jp-owner-refused",paired_mode,0);return;}
+        pcm4_trace("jp-integrated",paired_mode,0);
+    }else if(!paired_mode){
+        int claim=open("/ramdisk/var/run/pcm4-wireless/jp13-wired.claim",
+                       O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(claim<0){pcm4_trace("jp-usb-stock",errno,0);return;}
+        close(claim);
+        pcm4_trace("jp-usb-once",1,0);
+    }
+    pcm4_trace("jp-identity",0,0);
+#endif
     profile=find_airplay_profile(airplay);
+#ifdef PCM4_JP_POG24
+    pcm4_trace("jp-profile",profile!=NULL,0);
+    pcm4_trace("jp-alt-fps",instrument_fps(),paired_mode);
+#endif
     if(!profile) {
         pcm4_trace("airplay-identity-failed",0,0);return;
     }
     /* NOLOAD acquires only an existing dependency; never load a new module
      * or invoke its constructors here. Retain it for the process lifetime. Its
      * resolved entries/trampolines must never outlive the module reference. */
+#ifdef PCM4_JP_POG24
+    pcm4_trace("jp-module",0,0);
+#endif
     airplay_module=dlopen(airplay,RTLD_NOLOAD|RTLD_LAZY);
     if(!airplay_module && !strcmp(airplay,"/eso/lib/libairplay.so") &&
        !pcm4_identity_file("/mnt/app/eso/lib/libairplay.so",profile->sha256))
@@ -1005,6 +1275,9 @@ __attribute__((constructor)) static void initialize(void)
         pcm4_trace("identity-api-failed",errno,0);
         fprintf(stderr,"PCM4: AirPlay identity/API gate failed; projection disabled.\n");return;
     }
+#ifdef PCM4_JP_POG24
+    pcm4_trace("jp-api-ready",0,0);
+#endif
     replacements[0]=(void *)security_hook;replacements[1]=(void *)info_hook;replacements[2]=(void *)setup_hook;
     replacements[3]=(void *)start_hook;replacements[4]=(void *)teardown_hook;
     replacements[5]=(void *)platform_hook;replacements[6]=(void *)control_hook;
@@ -1018,6 +1291,9 @@ __attribute__((constructor)) static void initialize(void)
      for(i=0;i<7;i++)if(!entries[i] || (uintptr_t)entries[i]!=image+offsets[i]){pcm4_trace("hook-offset-failed",i,0);return;}
      if((uintptr_t)crypto_api.derive!=image+crypto[0] || (uintptr_t)crypto_api.init!=image+crypto[1] ||
         (uintptr_t)crypto_api.update!=image+crypto[2] || (uintptr_t)crypto_api.final!=image+crypto[3]){pcm4_trace("crypto-offset-failed",0,0);return;}}
+#ifdef PCM4_JP_POG24
+    pcm4_trace("jp-prepare",0,0);
+#endif
     for(i=0;i<7;i++){if(pcm4_arm_prepare(&hooks[i],entries[i],replacements[i],words[i][0],words[i][1])) {
         pcm4_trace("hook-preflight-failed",i,errno);
         while(i){i--;pcm4_arm_discard(&hooks[i]);}
@@ -1025,6 +1301,9 @@ __attribute__((constructor)) static void initialize(void)
     *(void **)(&stock_security)=hooks[0].trampoline;*(void **)(&stock_info)=hooks[1].trampoline;
     *(void **)(&stock_setup)=hooks[2].trampoline;*(void **)(&stock_start)=hooks[3].trampoline;*(void **)(&stock_teardown)=hooks[4].trampoline;
     *(void **)(&stock_platform)=hooks[5].trampoline;*(void **)(&stock_control)=hooks[6].trampoline;
+#ifdef PCM4_JP_POG24
+    pcm4_trace("jp-install",0,0);
+#endif
     for(i=0;i<7;i++){if(pcm4_arm_install(&hooks[i])) {
         pcm4_trace("hook-install-failed",i,errno);fprintf(stderr,"PCM4: text permission/install failed: %s; restoring prior entries.\n",names[i]);break;}installed++;}
     if(installed!=7){while(installed){installed--;if(pcm4_arm_restore(&hooks[installed]))_exit(126);}
@@ -1037,7 +1316,17 @@ __attribute__((constructor)) static void initialize(void)
      zoom_configure(&commands,profile->sha256,profile->firmware);
      if(pcm4_command_start(&commands,1500))fprintf(stderr,"PCM4: command worker unavailable; no inline fallback.\n");}
     enabled=1;pcm4_trace("hooks-initialized",7,0);
+#ifdef PCM4_JP_POG24
+    /* Empty Wi-Fi probes need no media to give back their startup slot. */
+    {const char *claim=jp15_owner();
+     if(claim)pcm4_trace("jp-owner-ready",paired_mode,unlink(claim));}
+#endif
+#ifdef PCM4_JP_POG24
+    fprintf(stderr,"PCM4: %s auxiliary hook initialized (output%d/displayable%d/context%d)%s.\n",
+        profile->firmware,PCM4_CFG_OUTPUT,PCM4_CFG_LAYER,PCM4_CFG_CONTEXT,paired_mode?" for paired wireless":"");
+#else
     fprintf(stderr,"PCM4: %s auxiliary hook initialized (output0/displayable60/context900)%s.\n",profile->firmware,paired_mode?" for paired wireless":"");
+#endif
     if(!access("/mnt/app/root/pcm4-projection/autostart",F_OK)) {
         int rc=pcm4_autostart_request();
         pcm4_trace("autostart-request",rc,0);

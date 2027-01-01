@@ -86,6 +86,10 @@ PCM4_MU1476_SI_SIGNATURES = {
 # addresses. handler_event moved (0x125edc -> 0x1267e8); record_ctor and the
 # re-arm tail differ only in BL displacements. Derived by unique masked match.
 PCM4_MU1394_SI_SHA256 = 'c2dc3966a408729ca06599c1030fd4e6f6468232b5dd0ae7808b048075c1da53'
+# JP POG24 P1102. Same 15 SI code signatures and re-arm sequence as ER
+# MU1394. Select its layout only for this exact export. All subsequent site,
+# call-target and object checks remain mandatory. No installer profile.
+PCM4_JP_POG24_MU1102_SI_SHA256 = '8c15f3114bdd7067aa262f0ab56fad3fbef7cf1ddb15785a12d2604dcad37681'
 PCM4_MU1394_REARM_POST = binascii.unhexlify('08c08ce2000c8de900c08de565b9feebf004c4e1f4d08de2')
 PCM4_MU1394_SI_SIGNATURES = dict(PCM4_MU1476_SI_SIGNATURES)
 PCM4_MU1394_SI_SIGNATURES['handler_event'] = (0x1267e8, PCM4_MU1476_SI_SIGNATURES['handler_event'][1])
@@ -433,7 +437,7 @@ def resolve_si(raw):
     stock_sha256 = hashlib.sha256(raw).hexdigest()
     is_pcm4_mu1476 = stock_sha256 == PCM4_MU1476_SI_SHA256
     is_pcm4_mu0815 = stock_sha256 == PCM4_MU0815_SI_SHA256
-    is_pcm4_mu1394 = stock_sha256 == PCM4_MU1394_SI_SHA256
+    is_pcm4_mu1394 = stock_sha256 in (PCM4_MU1394_SI_SHA256, PCM4_JP_POG24_MU1102_SI_SHA256)
     is_pcm4_mu0816 = stock_sha256 == PCM4_MU0816_SI_SHA256
     is_pcm4_mu1101 = stock_sha256 in (PCM4_MU1101_SI_SHA256, PCM4_MU1022_SI_SHA256,
                                       PCM4_MU1101_STOCK_SI_SHA256, PCM4_MU1022_STOCK_SI_SHA256)

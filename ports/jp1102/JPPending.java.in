@@ -1,0 +1,69 @@
+    // An explicit pairing event may precede AP startup. No persistent queue,
+    // no replay of PROBE from a previous boot, no second dial after dispatch.
+    static boolean jpFailed(){return new File(ACTIVE.getParent(),"jp-bt-failed").exists();}
+    private static String jpTarget;
+    private static long jpAt;
+    private static boolean jpConnected,jpWorker;
+    static synchronized boolean jpPending(){return jpTarget!=null;}
+    static synchronized void jpCancel(){
+        if(jpTarget!=null)log(System.currentTimeMillis(),"JP pending cancelled");
+        jpTarget=null;
+    }
+    private static boolean jpSamePhone(){
+        if(jpTarget==null || roster()==null || INSTANCE.peers==null ||
+            !INSTANCE.peers.containsKey(jpTarget))return false;
+        boolean found=false;
+        for(int i=0;i<jpTrusted.length;i++)if(jpTarget.equals(jpTrusted[i][0]))found=true;
+        if(!found)return false;
+        for(Iterator it=INSTANCE.peers.entrySet().iterator();it.hasNext();){
+            Map.Entry e=(Map.Entry)it.next();
+            if(Boolean.TRUE.equals(e.getValue()) && !jpTarget.equals(e.getKey()))return false;
+        }
+        return !jpConnected || Boolean.TRUE.equals(INSTANCE.peers.get(jpTarget));
+    }
+    static synchronized boolean jpTick(long now){
+        if(jpTarget==null)return false;
+        if(jpFailed()){jpCancel();return false;}
+        String owner=Pcm4acPairWindow.jpOwner();
+        if(!enabled() || now<jpAt || now-jpAt>=600000L || !jpSamePhone() ||
+            (!"offline".equals(owner) && !"idle".equals(owner))){
+            jpCancel();return false;
+        }
+        if(!"idle".equals(owner))return true;
+        String target=jpTarget;
+        jpTarget=null;
+        try{
+            write(PROBE,target+" "+now+" "+(++INSTANCE.sequence)+" pair\n",false);
+            INSTANCE.cooldown.put(target,new Long(now));
+            log(now,"JP pending dispatched once");
+        }catch(IOException failure){log(now,"JP pending write failed");}
+        return false;
+    }
+    public void run(){
+            for(int i=0;i<605;i++){
+                try{
+                    Thread.sleep(1000);
+                    synchronized(Pcm4acBluetoothProbe.class){
+                        if(!jpTick(System.currentTimeMillis())){jpWorker=false;return;}
+                    }
+                }catch(Throwable stop){break;}
+            }
+            synchronized(Pcm4acBluetoothProbe.class){jpCancel();jpWorker=false;}
+    }
+    static synchronized boolean jpDefer(String target,long now,boolean connected){
+        if(jpFailed()){jpCancel();return true;}
+        String owner=Pcm4acPairWindow.jpOwner();
+        if(jpTarget!=null && !jpTarget.equals(target)){jpCancel();return true;}
+        if("idle".equals(owner)){jpTarget=null;return false;}
+        if(!"offline".equals(owner)){jpCancel();return true;}
+        if(jpTarget==null){
+            jpTarget=target;jpAt=now;jpConnected=connected;
+        }
+        if(!jpSamePhone()){jpCancel();return true;}
+        log(now,"JP pending PCM Wi-Fi");
+        if(!jpWorker)try{
+            Thread worker=new Thread(INSTANCE,"pcm4-jp-wait");
+            worker.setDaemon(true);jpWorker=true;worker.start();
+        }catch(Throwable failed){jpWorker=false;jpCancel();}
+        return true;
+    }

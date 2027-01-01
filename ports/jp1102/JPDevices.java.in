@@ -1,0 +1,245 @@
+    static final int MANAGE=30, DEVICE=40;
+    static final class Devices {
+        static final String RAM="/ramdisk/var/run/pcm4-wireless/";
+        static final String PREF="/mnt/persist/pcm4-wireless/wireless_policy.jp-priority";
+        static final int PAGE=4;
+        final Panel panel;
+        final MenuController menu=menu();
+        final Item[] cells=new Item[PAGE+1];
+        final Item manage;
+        String[][] frozen;
+        String[] target;
+        int offset;
+        boolean confirm;
+        String shown="",pending="",message="";
+        long until;
+        Devices(Panel p){
+            panel=p;
+            manage=new Item(p,MANAGE,false);
+            manage.display(name(),caption(),false,true);
+            menu.setVisible(false);
+            for(int i=0;i<cells.length;i++){
+                cells[i]=new Item(p,DEVICE+i,false);
+                menu.add(cells[i]);
+            }
+        }
+        String t(String en,String ja,String zh,String tw){
+            int c=panel.labels.column;
+            return c==7?ja:c==5?zh:c==6?tw:en;
+        }
+        String name(){return t("Phones","携帯電話の管理","手机管理","手機管理");}
+        String caption(){return t("Paired Bluetooth devices","登録済み Bluetooth 機器","原厂蓝牙已配对设备","原廠藍牙已配對裝置");}
+        String again(){return t("Refresh list","リストを更新","刷新列表","重新整理");}
+        String waitText(){return t("Check connection","接続状態を確認","请检查连接状态","請檢查連線狀態");}
+        String favorite(){return t("Preferred phone","優先接続","优先连接","優先連線");}
+        String erase(){return t("Remove pairing","ペアリングを解除","删除配对","刪除配對");}
+        String connected(){return t("Wireless connected","ワイヤレス接続中","无线已连接","無線已連線");}
+        String busy(String owner){
+            if("restart".equals(owner))return t("Session held · restart PCM","解放待ち・PCM を再起動","会话未释放，请重启 PCM","連線未釋放，請重啟 PCM");
+            if("starting".equals(owner))return t("Waiting for CarPlay video","映像の受信待ち","等待 CarPlay 画面","等待 CarPlay 畫面");
+            if("closing".equals(owner))return t("Disconnecting","切断処理中","正在断开","正在中斷");
+            if("joining".equals(owner))return t("Waiting for Wi-Fi","Wi-Fi 接続待ち","等待手机连入热点","等待手機連入熱點");
+            if("usb".equals(owner))return t("Unplug USB first","USB を抜いてください","请先拔下 USB","請先拔下 USB");
+            if(owner.startsWith("bt:"))return t("Disconnect the other phone first","先に他の電話を切断","请先断开另一台手机","請先中斷其他手機");
+            return t("Wireless unavailable or busy","ワイヤレス未準備・使用中","无线未就绪或占用中","無線未就緒或使用中");
+        }
+        static String clean(String s){
+            StringBuffer b=new StringBuffer();
+            if(s!=null)for(int i=0;i<s.length() && b.length()<18;i++){
+                char c=s.charAt(i);
+                if(c>=32 && c!=127 && (c<0x80 || c>=0xa0) && !(c>=0x200b && c<=0x206f)
+                   && !(c>=0xd800 && c<=0xdfff) && c!=0xfeff)b.append(c);
+            }
+            return b.toString().trim();
+        }
+        static String label(String[] d){
+            String n=clean(d[1]);
+            return (n.length()==0?"Bluetooth":n)+" · "+d[0].substring(12);
+        }
+        static String read(String path,int limit){
+            try{return Pcm4acSettings.read(path,limit).trim();}catch(IOException err){return "";}
+        }
+        static boolean save(String path,String data){
+            File tmp=new File(path+".new");
+            try{
+                Pcm4acSettings.write(tmp.getPath(),data);
+                return tmp.renameTo(new File(path));
+            }catch(IOException err){return false;}
+            finally{if(tmp.exists())tmp.delete();}
+        }
+        static String reverse(String address){
+            StringBuffer b=new StringBuffer();
+            for(int i=15;i>=0;i-=3){if(i!=15)b.append(':');b.append(address.substring(i,i+2));}
+            return b.toString();
+        }
+        static boolean matches(String mac,String key){
+            return key.length()==20 && key.startsWith("bt:") &&
+                (key.substring(3).equalsIgnoreCase(mac) || key.substring(3).equalsIgnoreCase(reverse(mac)));
+        }
+        static String[] status(){
+            String raw=read(RAM+"jp-state",1600);
+            java.util.StringTokenizer tok=new java.util.StringTokenizer(raw);
+            int count=tok.countTokens();
+            if(count>=2 && count<=66)try{
+                String[] info=new String[count];
+                for(int i=0;i<count;i++)info[i]=tok.nextToken();
+                int pos=info[0].indexOf('-');
+                if(pos>0 && info[0].length()<60){
+                    long age=System.currentTimeMillis()-Long.parseLong(info[0].substring(0,pos));
+                    if(age>=0 && age<4000)return info;
+                }
+            }catch(NumberFormatException ignored){}
+            return new String[]{"","offline"};
+        }
+        // Keys can be in SDK or display byte order. Ambiguity in either
+        // direction fails closed. Neither list position nor name is an ID.
+        static String lookup(String[][] list,String mac,String[] info){
+            String key="";
+            for(int i=1;i<info.length;i++)if(matches(mac,info[i])){
+                if(key.length()!=0 && !key.equalsIgnoreCase(info[i]))return "";
+                key=info[i];
+            }
+            for(int i=0;i<list.length;i++)
+                if(!mac.equals(list[i][0]) && matches(list[i][0],key))return "";
+            return key;
+        }
+        // Upstream forget_keys removes both SDK byte orders. Do not ask
+        // DSI to delete if that could also clear another phone's policy.
+        static boolean ambiguous(String[][] list,String mac,String[] info){
+            if(list==null)return true;
+            String rev=reverse(mac);
+            if(!mac.equals(rev))
+                for(int i=0;i<list.length;i++)if(rev.equals(list[i][0]))return true;
+            String found=null;
+            for(int i=1;i<info.length;i++)if(matches(mac,info[i])){
+                if(found!=null && !found.equalsIgnoreCase(info[i]))return true;
+                found=info[i];
+            }
+            return false;
+        }
+        static boolean same(String[] a,String[] b){
+            return a[0].equals(b[0]) && a[2].equals(b[2]) && clean(a[1]).equals(clean(b[1]));
+        }
+        static boolean present(String[][] list,String[] d){
+            if(list!=null)for(int i=0;i<list.length;i++)if(same(list[i],d))return true;
+            return false;
+        }
+        void reset(){
+            frozen=null;target=null;confirm=false;offset=0;shown=message=pending="";until=0;
+        }
+        void start(){
+            reset();frozen=Pcm4acBluetoothProbe.roster();
+        }
+        boolean back(){
+            if(confirm){confirm=false;return true;}
+            if(target!=null){start();return true;}
+            reset();return false;
+        }
+        void show(int i,String title,String detail,boolean enabled){
+            cells[i].display(title,detail,false,enabled);
+            if(!cells[i].isVisible())cells[i].setVisible(true);
+        }
+        void end(int n){
+            for(int i=n;i<cells.length;i++)if(cells[i].isVisible())cells[i].setVisible(false);
+        }
+        String operation(String[] info,String key){
+            if(key.length()==0)return "";
+            if(key.equalsIgnoreCase(info[1]))return "pause";
+            return "idle".equals(info[1])?"connect":"";
+        }
+        void render(){
+            panel.title.setText(name());
+            String[][] list=Pcm4acBluetoothProbe.roster();
+            String[] info=status();
+            String owner=info[1],pref=read(PREF,24);
+            if(target==null){
+                if(frozen==null || frozen.length==0 || list==null){
+                    frozen=null;offset=0;
+                    show(0,again(),list==null?t("Check Bluetooth","Bluetooth を確認","请检查蓝牙","請檢查藍牙"):
+                        t("No phones listed","登録なし","暂无设备","暫無裝置"),true);
+                    end(1);return;
+                }
+                int n=0;
+                for(int i=offset;i<frozen.length && i<offset+PAGE;i++){
+                    String[] d=frozen[i];
+                    boolean ok=present(list,d);
+                    String k=lookup(list,d[0],info);
+                    String kind=k.length()==0?"Bluetooth":k.equalsIgnoreCase(owner)?connected():"CarPlay";
+                    if(k.length()!=0 && k.equalsIgnoreCase(pref))kind+=" · "+favorite();
+                    show(n++,label(d),ok?kind:again(),ok);
+                }
+                boolean more=frozen.length>PAGE;
+                show(n++,more?t("Next page","次のページ","下一页","下一頁"):again(),
+                    more?((offset/PAGE+1)+" / "+((frozen.length+PAGE-1)/PAGE)):caption(),true);
+                end(n);return;
+            }
+            boolean exists=present(list,target);
+            String key=exists?lookup(list,target[0],info):"";
+            boolean known=key.length()!=0,active=known && key.equalsIgnoreCase(owner);
+            long now=System.currentTimeMillis();
+            if(("connect".equals(pending) && active) || ("pause".equals(pending) && "idle".equals(owner))
+                || ("delete".equals(pending) && list!=null && !exists)){
+                if("delete".equals(pending)){start();render();return;}
+                until=0;pending="";
+            }
+            if(now>=until && pending.length()>0){pending="";message=waitText();until=now+3000;}
+            boolean free=exists && now>=until && !Pcm4acPairWindow.windowOpen();
+            boolean collision=ambiguous(list,target[0],info);
+            boolean remove=free && !collision && "idle".equals(owner) && Pcm4acBluetoothProbe.canForget();
+            if(confirm){
+                show(0,t("Cancel","キャンセル","取消","取消"),label(target),true);
+                show(1,erase()+"  "+target[0].substring(12),target[0]+" · Bluetooth + CarPlay",remove);
+                end(2);return;
+            }
+            shown=operation(info,key);
+            String detail=now<until?message:!exists?again():active?connected():!"idle".equals(owner)?busy(owner):
+                known?"CarPlay":t("Pair for CarPlay first","先に CarPlay を登録","请先完成 CarPlay 配对","請先完成 CarPlay 配對");
+            show(0,label(target),detail,false);
+            show(1,active?t("Disconnect","切断","断开连接","中斷連線"):t("Connect","接続","连接","連線"),
+                "Wireless CarPlay",free && shown.length()!=0 && (!active || Pcm4acWirelessFix.livePhone(key)!=null));
+            boolean preferred=known && key.equalsIgnoreCase(pref);
+            show(2,preferred?t("Clear preference","優先接続を解除","取消优先连接","取消優先連線"):favorite(),
+                t("Next automatic connection","次回の自動接続","下次自动连接时生效","下次自動連線時生效"),free && known);
+            show(3,erase(),collision?t("Check device ID","機器 ID を確認","请核对设备地址","請核對裝置位址"):!"idle".equals(owner)?active?t("Disconnect first","先に切断","请先断开","請先中斷"):busy(owner):
+                t("Removes Bluetooth pairing","Bluetooth 登録も削除","同时删除原厂蓝牙配对","同時刪除原廠藍牙配對"),remove);
+            end(4);
+        }
+        void sent(String op,boolean ok){
+            pending=ok?op:"";until=System.currentTimeMillis()+(ok?15000:2700);
+            message=ok?t("Waiting for PCM","PCM の応答待ち","等待车机确认","等待車機確認"):waitText();
+        }
+        void tap(int i){
+            if(i<0 || i>=cells.length || !cells[i].isVisible() || !cells[i].available)return;
+            String[][] list=Pcm4acBluetoothProbe.roster();
+            if(target==null){
+                if(list==null || frozen==null || frozen.length==0){start();return;}
+                if(i==PAGE || offset+i>=frozen.length){
+                    if(frozen.length>PAGE && offset+PAGE<frozen.length)offset+=PAGE;else start();
+                }else if(present(list,frozen[offset+i]))target=frozen[offset+i];
+                else start();
+                return;
+            }
+            if(confirm && i==0){confirm=false;return;}
+            if(!present(list,target) || System.currentTimeMillis()<until || Pcm4acPairWindow.windowOpen()){
+                confirm=false;return;
+            }
+            String[] info=status();
+            String key=lookup(list,target[0],info);
+            try{
+                if(confirm){
+                    confirm=false;
+                    if(i==1 && "idle".equals(info[1]) && !ambiguous(list,target[0],info))
+                        sent("delete",Pcm4acPairWindow.removeOne(target[0],target[2]));
+                }else if(i==3){
+                    confirm="idle".equals(info[1]) && !ambiguous(list,target[0],info) && Pcm4acBluetoothProbe.canForget();
+                }else if(i==2 && key.length()!=0){
+                    boolean clear=key.equalsIgnoreCase(read(PREF,24));
+                    if(!(clear?new File(PREF).delete():save(PREF,key+"\n")))sent("",false);
+                }else if(i==1 && key.length()!=0 && shown.length()!=0 && shown.equals(operation(info,key))){
+                    if(new File(RAM+"jp-request").exists()){sent("",false);return;}
+                    if("pause".equals(shown) && !Pcm4acWirelessFix.disconnectOne(key)){sent("",false);return;}
+                    sent(shown,save(RAM+"jp-request",info[0]+" "+shown+" "+key+"\n"));
+                }
+            }catch(Throwable failed){sent("",false);}
+        }
+    }

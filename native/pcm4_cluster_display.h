@@ -51,7 +51,9 @@ static inline struct pcm4_cluster_profile pcm4_cluster_standard(int source)
 static inline int pcm4_cluster_parse(const char *text,struct pcm4_cluster_profile *c)
 {
     if(!strcmp(text,"PCM4PROFILE1\ncluster_profile=standard\nEND1\n")){c->profile=PCM4_CLUSTER_STANDARD;c->source=1;return 1;}
+#ifndef PCM4_JP_POG24
     if(!strcmp(text,"PCM4PROFILE1\ncluster_profile=cayenne\nEND1\n")){c->profile=PCM4_CLUSTER_CAYENNE;c->source=1;return 1;}
+#endif
     return 0;
 }
 static inline const char *pcm4_cluster_path(void)

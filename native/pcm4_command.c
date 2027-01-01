@@ -7,6 +7,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef PCM4_JP_POG24
+#include "pcm4_jp_pause.h"
+#endif
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static struct pcm4_command_ops api;
 static struct pcm4_command_status stats;
@@ -19,6 +22,9 @@ static uint64_t timeout_ms;
 static unsigned layout_desired,layout_sent,layout_acknowledged=PCM4_CLUSTER_UNKNOWN;
 static struct pcm4_zoom zoom;
 static int zoom_open,zoom_dropped;
+#ifdef PCM4_JP_INITIAL_MAP
+static int initial_map;
+#endif
 /* Under mutex: stalled-cluster nudges sent for the current owner. */
 static unsigned nudges;
 /* Under mutex. Unsent steps never outlive the owner, a hide or a closed gate. */
@@ -44,6 +50,9 @@ void pcm4_command_complete(uintptr_t token,int status)
 static void *run(void *unused)
 {
     uint64_t layout_poll=0,zoom_poll=0;
+#ifdef PCM4_JP_POG24
+    uint64_t zoom_hot=0;
+#endif
     sigset_t blocked;(void)unused;
     sigemptyset(&blocked);sigaddset(&blocked,SIGPIPE);pthread_sigmask(SIG_BLOCK,&blocked,NULL);
     for(;;) {
@@ -58,13 +67,27 @@ static void *run(void *unused)
         /* The record is read outside the mutex, only while the gate was open. */
         if(api.zoom && now>=zoom_poll) {
             int open;zoom_poll=now+PCM4_ZOOM_POLL_MS;
+#ifdef PCM4_JP_POG24
+            if(api.zoom_fast && now<zoom_hot)zoom_poll=now+10;
+#endif
             pthread_mutex_lock(&mutex);open=zoom_open;pthread_mutex_unlock(&mutex);
             if(open)record_size=api.zoom_read(record,sizeof(record));
         }
         pthread_mutex_lock(&mutex);
         if(pcm4_cluster_profile_valid(selected))layout_desired=selected;
 #if !defined(PCM4_HOST_TEST) && !defined(PCM4_COMMAND_TEST)
-        if(owner && control.desired && !access("/tmp/pcm4-cluster-disable",F_OK)) {
+        if(owner && (control.desired
+#ifdef PCM4_JP_INITIAL_MAP
+        || control.initial_video
+#endif
+        ) && (!access("/tmp/pcm4-cluster-disable",F_OK)
+#ifdef PCM4_JP_POG24
+            || pcm4_jp_paused("/tmp/hook_level")
+#endif
+        )) {
+#ifdef PCM4_JP_INITIAL_MAP
+            initial_map=0;
+#endif
             (void)alt111_control_intent(&control,0,0);active_token=0;
         }
 #endif
@@ -91,6 +114,11 @@ static void *run(void *unused)
          * on the cluster (SHOW acknowledged, no STOP pending). */
         if(api.zoom) {
             int gate=owner && control.desired && control.shown_ack && control.pending.type!=ALT111_CMD_STOP;
+#ifdef PCM4_JP_INITIAL_MAP
+            /* InitialURL already requests a map. Only the HMI, after a
+             * live renderer heartbeat on the map page, emits zoom steps. */
+            if(owner && initial_map)gate=1;
+#endif
             if(!gate){if(zoom_open || zoom.pending)zoom_reset();}
             else {
                 struct pcm4_zoom_record parsed;
@@ -100,7 +128,13 @@ static void *run(void *unused)
                     zoom_delta=pcm4_zoom_observe(&zoom,&parsed);
                     if(zoom_delta)(void)pcm4_zoom_offer(&zoom,zoom_delta,now);
                 }
+#ifdef PCM4_JP_POG24
+                if(api.zoom_fast && zoom_delta){zoom_hot=now+400;zoom_poll=now+10;}
+#endif
                 if(pcm4_zoom_take(&zoom,now,api.zoom_invert,&zoom_direction)) {
+#ifdef PCM4_JP_POG24
+                    if(api.zoom_fast)zoom.due_ms=now+40;
+#endif
                     zoom_session=api.retain(owner);if(!zoom_session)stats.zoom_errors++;
                 }
             }
@@ -150,12 +184,40 @@ int pcm4_command_start(const struct pcm4_command_ops *ops,uint64_t timeout)
     if(!result)started=1;
     pthread_mutex_unlock(&mutex);return result;
 }
+#ifdef PCM4_JP_INITIAL_MAP
+int pcm4_command_initial_map(void *session)
+{
+    void *keep,*old;
+    pthread_mutex_lock(&mutex);
+    if(!started || !session){pthread_mutex_unlock(&mutex);return -1;}
+    if(owner==session){int rc=initial_map ? 0 : -1;pthread_mutex_unlock(&mutex);return rc;}
+    keep=api.retain(session);
+    if(!keep){pthread_mutex_unlock(&mutex);return -1;}
+    old=owner;
+    if(old)alt111_control_end(&control,control.session);
+    active_token=0;zoom_reset();owner=keep;initial_map=1;
+    layout_acknowledged=PCM4_CLUSTER_UNKNOWN;nudges=stats.nudges=0;
+    alt111_control_begin(&control);
+    /* The shared control retains desired across sessions. Clear a previous
+     * dynamic session's SHOW intent before the worker sees this owner. */
+    (void)alt111_control_intent(&control,0,0);
+    /* initialURL has no SHOW token. Permit only IDR commands, never mark
+     * the layout visible or acknowledge a picture on behalf of the phone. */
+    control.initial_video=1;
+    pthread_mutex_unlock(&mutex);
+    if(old)api.release(old);
+    return 0;
+}
+#endif
 int pcm4_command_enqueue(void *session)
 {
     void *keep,*old=NULL;
     pthread_mutex_lock(&mutex);
     if(!started || !session){pthread_mutex_unlock(&mutex);return -1;}
     keep=api.retain(session);if(!keep){pthread_mutex_unlock(&mutex);return -1;}
+#ifdef PCM4_JP_INITIAL_MAP
+    initial_map=0;
+#endif
     if(owner==session){
         old=keep;
         /* Reacquire cancels the core transaction. Invalidate its adapter
@@ -168,12 +230,17 @@ int pcm4_command_enqueue(void *session)
     pthread_mutex_unlock(&mutex);if(old)api.release(old);return 0;
 }
 void pcm4_command_hide(void *session)
-{pthread_mutex_lock(&mutex);if(owner==session){(void)alt111_control_intent(&control,0,0);active_token=0;zoom_reset();}pthread_mutex_unlock(&mutex);}
+{pthread_mutex_lock(&mutex);if(owner==session){
+#ifdef PCM4_JP_INITIAL_MAP
+    initial_map=0;
+#endif
+    (void)alt111_control_intent(&control,0,0);active_token=0;zoom_reset();}pthread_mutex_unlock(&mutex);}
 void pcm4_command_keyframe(void)
 {
     pthread_mutex_lock(&mutex);
     if(owner && control.keyframe_wanted==control.keyframe_done) {
-        (void)alt111_control_keyframe(&control,control.session);
+        int rc=alt111_control_keyframe(&control,control.session);
+        pcm4_trace("keyframe-request",rc,control.session);
     }
     pthread_mutex_unlock(&mutex);
 }

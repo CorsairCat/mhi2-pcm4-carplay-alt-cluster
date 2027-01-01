@@ -1,0 +1,443 @@
+package local.pcm4;
+
+import java.io.*;
+import java.util.Locale;
+import de.audi.atip.hmi.IHMIColorConstantsSystem;
+import de.audi.atip.hmi.view.Screen;
+import de.audi.atip.hmi.event.GestureEvent;
+import de.audi.atip.hmi.event.KeyEvent;
+import de.audi.atip.hmi.event.RunnableEvent;
+import de.audi.atip.i18n.ILanguageManager;
+import de.audi.atip.i18n.Language;
+import de.audi.atip.start.ILastmodeHandler;
+import de.audi.tghu.car.hmi.pgen2high.FontFactory;
+import de.esolutions.hmi.widgets.core.controllers.AbstractWidget;
+import de.esolutions.hmi.widgets.core.layout.*;
+import de.esolutions.hmi.widgets.core.scrollable.container.table.content.cell.ICellTrigger;
+import de.esolutions.hmi.widgets.core.scrollable.container.table.content.toucharea.TableTouchAreaBackgroundController;
+import de.esolutions.hmi.widgets.pgen2.ScreenWidgetPGen2;
+import de.esolutions.hmi.widgets.pgen2.GeneratedLayoutTemplates;
+import de.esolutions.hmi.widgets.pgen2.controllers.*;
+import de.esolutions.hmi.widgets.pgen2.controllers.scrollable.ScrollbarControllerPGen2;
+import de.esolutions.hmi.widgets.pgen2.renderers.*;
+import de.esolutions.hmi.widgets.pgen2.menu.*;
+
+/** POG24 local CAR subpage. All controls live in the factory screen tree. */
+public final class Pcm4acPage {
+    // UPSTREAM_PAGE_MODEL
+
+    private Pcm4acPage() {}
+    static final int ENTRY=-1, NO_PICKER=-2, CHOICE=20;
+    static final String[] ACTIONS={"cluster-map","cluster-instruction","cluster-card"};
+    static final String[] DETAILS={"Range and fuel · after reconnect","Wireless only · after reconnect",
+        "Steadier map · after reconnect","Allow map zoom","Next turn and distance"};
+
+    public static Screen decorate(Screen original,int terminal) {
+        try {
+            if(terminal!=0 || !(original instanceof ScreenWidgetPGen2) || !"add\n".equals(mode()))return original;
+            ScreenWidgetPGen2 root=(ScreenWidgetPGen2)original;
+            if(root.getID()!=600166 || root.isInitializedOnce())return original;
+            ContainerControllerPGen2 area=(ContainerControllerPGen2)root.getMainArea();
+            TitleAreaControllerPGen2 title=(TitleAreaControllerPGen2)area.getTitleArea();
+            MenuController list=null;
+            for(int i=0;i<area.getChildrenSize();i++){
+                Object child=area.getChild(i);
+                if(child instanceof Panel)return original;
+                if(child instanceof MenuController){
+                    if(list!=null)return original;
+                    list=(MenuController)child;
+                }
+            }
+            if(list==null || list.getWidth()!=570 || list.getHeight()!=490 || list.getX()!=240 || list.getY()!=50 ||
+               title==null || title.getChildrenSize()!=2 || !(title.getChild(0) instanceof LabelControllerPGen2) ||
+               !(title.getChild(1) instanceof BackButtonControllerPGen2) || title.getChild(1).getEvent()!=1741){
+                health("SKIP unexpected CAR tree");return original;
+            }
+            Panel panel=new Panel(list,title,terminal);
+            try {
+                area.add(panel);
+                title.add(panel.title);
+                title.add(panel.back);
+                list.add(panel.entry);
+            } catch(Throwable problem) {
+                if(panel.back.getParent()!=null)title.remove(panel.back);
+                if(panel.title.getParent()!=null)title.remove(panel.title);
+                if(panel.getParent()!=null)area.remove(panel);
+                throw problem;
+            }
+            health("PASS PGen2 entry attached to CAR 600166");
+        } catch(Throwable problem){health("ERROR attach "+where(problem));}
+        return original;
+    }
+
+    static IconControllerPGen2 icon(int id) {
+        IconControllerPGen2 icon=new IconControllerPGen2();
+        IconRendererPGen2 r=new IconRendererPGen2(icon);
+        icon.setRenderer(r);icon.setBitmaps(new int[]{id});r.setAlignment(1,4);
+        return icon;
+    }
+
+    static LabelControllerPGen2 label(boolean sub,int terminal) {
+        LabelControllerPGen2 label=new LabelControllerPGen2();
+        LabelRendererPGen2 renderer=new LabelRendererPGen2(label);
+        label.setRenderer(renderer);
+        label.setColorIndices(sub?IHMIColorConstantsSystem.LABEL_LISTSECONDLINE_COLORSET:IHMIColorConstantsSystem.LABEL_DEFAULT_COLORSET);
+        if(sub){label.setMaxLines(3);renderer.setAutoWrap(0);renderer.setLineHeight(29);}
+        else renderer.setFonts(FontFactory.getFonts(1,terminal,AbstractWidget.framework));
+        return label;
+    }
+
+    static MenuController menu(){
+        MenuController list=new MenuController();
+        list.setRenderer(new MenuRenderer(list));
+        list.setBounds(0,0,570,490);
+        list.setBlockMode(4);
+        list.setHmiBlockingId(9);
+        list.setLockLevelEnabled(true);
+        list.setShouldCellsTriggerLockingHelptext(true);
+        list.setFirstCellBackgroundMargin(new int[]{0,-10,0,0});
+        list.setLinesOutsideViewportCount(1);
+        list.setViewportOffsetTop(10);
+        ScrollbarControllerPGen2 bar=new ScrollbarControllerPGen2();
+        bar.setRenderer(new ScrollbarRendererPGen2(bar));
+        bar.setColorIndices(IHMIColorConstantsSystem.CURSOR_COLORSET);
+        bar.setBounds(570,0,3,490);
+        list.add(bar);list.add(new MenuDecoratorProxyController());
+        return list;
+    }
+
+    /** The OEM table invokes this after its gesture, scroll and lock checks.
+     * No CAR event or vehicle model is assigned to the added cells. */
+    static final class Item extends MenuItemController implements ICellTrigger {
+        final Panel panel;
+        final int id;
+        final LabelControllerPGen2 heading,detail;
+        final CheckboxControllerPGen2 tick;
+        boolean available=true;
+        Item(Panel p,int id,boolean toggle) {
+            this.panel=p;this.id=id;
+            setRenderer(new MenuItemRenderer(this));
+            heading=label(false,p.terminalId);detail=label(true,p.terminalId);
+            GridLayout grid;AbstractWidget accessory;
+            if(toggle){
+                tick=new CheckboxControllerPGen2();tick.setRenderer(new CheckboxRendererPGen2(tick));
+                tick.setBounds(0,0,55,80);accessory=tick;
+                grid=GeneratedLayoutTemplates.createRedesign_ListTwoRow_WithRadio_DynamicLayout(true);
+                grid.setCellConstraints(new GridLayoutHints[]{new GridLayoutHints(0,0),
+                    GeneratedLayoutTemplates.createRedesign_ListTwoRow_WithRadio_Dynamic_Hints_1_0(),
+                    GeneratedLayoutTemplates.createRedesign_ListTwoRow_WithRadio_Dynamic_Hints_0_1()},
+                    new Object[]{heading,tick,detail});
+            }else{
+                tick=null;
+                IconControllerPGen2 arrow=icon(913);arrow.setMirroredInAr(true);arrow.setProcessStateChange(2);
+                accessory=arrow;
+                if(id==VERSION || id==PROFILE)arrow.setVisible(false);
+                grid=GeneratedLayoutTemplates.createRedesign_ListTwoRow_Sub_DynamicLayout(true);
+                grid.setCellConstraints(new GridLayoutHints[]{new GridLayoutHints(0,0,0),
+                    GeneratedLayoutTemplates.createRedesign_ListTwoRow_Sub_Dynamic_Hints_1_0(),new GridLayoutHints(0,1)},
+                    new Object[]{heading,arrow,detail});
+            }
+            setLayoutManager(grid);add(heading);add(detail);add(accessory);
+            setTrigger(this);
+        }
+        void display(String name,String info,boolean checked,boolean allowed) {
+            if(!name.equals(heading.getText()))heading.setText(name);
+            if(!info.equals(detail.getText()))detail.setText(info);
+            available=allowed;
+            if(isEnabled()!=allowed)setEnabled(allowed);
+            if(tick!=null){
+                tick.setModel(new Integer(checked?1:0));
+                tick.updateState(false);
+            }
+            setCompositesDirty(true);
+        }
+        public boolean onPressed(TableTouchAreaBackgroundController a,int b,int c,int d,int e,int f){return false;}
+        public boolean onReleased(TableTouchAreaBackgroundController a,int b,int c,int d,int e,int f){return false;}
+        public boolean onTyped(TableTouchAreaBackgroundController a,int b,int c,int d,int e,int f){
+            try {if(available && isEnabled() && isEnabledByLockLevel())panel.select(id);}
+            catch(Throwable failure){panel.recover(failure);}
+            return true;
+        }
+    }
+
+    /** A second native back button follows the stock RHD placement rules. */
+    static final class Back extends BackButtonControllerPGen2 {
+        final Panel panel;
+        Back(Panel p){
+            panel=p;setRenderer(new CompositeRendererPGen2(this));setBounds(224,0,50,46);
+            setAutoFireSmEventEnabled(false);setVisible(false);
+            IconControllerPGen2 arrow=icon(599);arrow.setBounds(0,0,50,46);add(arrow);
+        }
+        public void handleWidgetTyped(GestureEvent e,int x,int y) {
+            if(panel.open && isVisible()){e.consume();panel.previous();}
+        }
+    }
+
+    // JP_DEVICES
+    static final class Panel extends ContainerControllerPGen2 implements Pcm4acSettings.UiListener {
+        final MenuController stock,settings,choices;
+        final LabelControllerPGen2 original,title;
+        final BackButtonControllerPGen2 originalBack;
+        final Back back;
+        final int terminalId;
+        final Item entry;
+        final Item[] rows=new Item[ROWS],buttons=new Item[4];
+        final Devices phones;
+        final Flags flags=new Flags();
+        Text labels=new Text(displayLocale());
+        volatile boolean open;
+        boolean previousDown,backWasVisible,titleWasVisible,refused,flagFailed;
+        volatile int picker=NO_PICKER;
+        long queuedAt;
+        boolean queued;
+        volatile long recheckUntil;
+        boolean timerRunning;
+        boolean keeperNotice;
+        long noticeUntil;
+        String[] record;
+        Panel(MenuController stock,TitleAreaControllerPGen2 bar,int terminal){
+            this.stock=stock;terminalId=terminal;
+            original=(LabelControllerPGen2)bar.getChild(0);
+            originalBack=(BackButtonControllerPGen2)bar.getChild(1);
+            setRenderer(new ContainerRendererPGen2(this));
+            setColorIndices(IHMIColorConstantsSystem.DEFAULT_COLORSET);
+            setBounds(stock.getX(),stock.getY(),570,490);setVisible(false);
+            title=new LabelControllerPGen2();
+            LabelRendererPGen2 r=new LabelRendererPGen2(title);
+            title.setRenderer(r);r.setAlignment(2,5);
+            title.setColorIndices(IHMIColorConstantsSystem.LABEL_DEFAULT_COLORSET);
+            title.setBounds(367,0,379,46);title.setVisible(false);
+            back=new Back(this);
+            entry=new Item(this,ENTRY,false);
+            entry.display(labels.title(),labels.t("Cluster map and options"),false,true);
+            phones=new Devices(this);
+            settings=menu();choices=menu();choices.setVisible(false);
+            for(int i=0;i<ORDER.length;i++){
+                int id=ORDER[i];
+                Item item=new Item(this,id,id==CLUSTER || id==SPEED || id==ETA || (id>=FLAG_ROW && id<PAIR));
+                rows[id]=item;
+                item.display(labels.heading(id),labels.t("Unavailable"),false,true);
+                settings.add(item);
+                if(id==PAIR)settings.add(phones.manage);
+            }
+            for(int i=0;i<buttons.length;i++){
+                buttons[i]=new Item(this,CHOICE+i,true);
+                buttons[i].display(labels.modeName(i),labels.title(),false,true);
+                choices.add(buttons[i]);
+            }
+            add(settings);add(choices);add(phones.menu);
+        }
+        void showPage(){
+            if(open || !stock.isVisible())return;
+            labels=new Text(displayLocale());record=installed(INSTALL_RECORD);
+            refused=flagFailed=previousDown=false;noticeUntil=0;
+            picker=NO_PICKER;titleWasVisible=original.isVisible();backWasVisible=originalBack.isVisible();
+            // The OEM main container applies its own right-hand-drive shift.
+            setBounds(stock.getX(),stock.getY(),stock.getWidth(),stock.getHeight());
+            open=true;
+            refresh();
+            stock.setVisible(false);original.setVisible(false);originalBack.setVisible(false);
+            title.setVisible(true);back.setVisible(true);setVisible(true);
+            Pcm4acSettings.observe(this);
+            Pcm4acPairWindow.listen(new Runnable(){public void run(){changed();}});
+            recheck();
+            repaintPage();health("OPEN PGen2 "+lastmodeGuard());
+        }
+        void closePage(){
+            if(!open)return;
+            open=false;previousDown=false;picker=NO_PICKER;recheckUntil=0;
+            Pcm4acSettings.unobserve(this);
+            Pcm4acPairWindow.listen(null);
+            stock.setVisible(true);
+            original.setVisible(titleWasVisible);originalBack.setVisible(backWasVisible);
+            title.setVisible(false);back.setVisible(false);setVisible(false);
+            settings.setVisible(true);choices.setVisible(false);phones.menu.setVisible(false);phones.reset();
+            repaintPage();
+        }
+        void recover(Throwable t){
+            try {closePage();}catch(Throwable ignored){}
+            health("ERROR CAR "+where(t));
+        }
+        void previous(){
+            try {if(picker!=NO_PICKER){if(picker!=MANAGE || !phones.back())picker=NO_PICKER;refresh();}else closePage();}
+            catch(Throwable t){recover(t);}
+        }
+        public void keyPressed(KeyEvent e){
+            if(open && !e.isConsumed() && (e.getKeyCode()==15 || e.getKeyCode()==41)){
+                previousDown=true;e.consume();return;
+            }
+            super.keyPressed(e);
+        }
+        public void keyReleased(KeyEvent e){
+            if(previousDown && (e.getKeyCode()==15 || e.getKeyCode()==41)){
+                previousDown=false;
+                if(!e.isConsumed() && open){e.consume();previous();}
+                return;
+            }
+            super.keyReleased(e);
+        }
+        public void disconnecting(){
+            try {closePage();}catch(Throwable t){recover(t);}
+            super.disconnecting();
+        }
+        void repaintPage(){
+            setCompositesDirty(true);title.setCompositesDirty(true);
+            if(isConnected())triggerRepaint();
+        }
+        public void changed(){
+            long now=System.currentTimeMillis();
+            synchronized(this){
+                if(!open || (queued && now>=queuedAt && now-queuedAt<1000))return;
+                queued=true;queuedAt=now;
+            }
+            try {
+                AbstractWidget.hmiService.getEventDispatcher().postEvent(new RunnableEvent(new Runnable(){
+                    public void run(){
+                        synchronized(Panel.this){queued=false;}
+                        try {if(open)refresh();}catch(Throwable t){recover(t);}
+                    }
+                }));
+            } catch(Throwable t){synchronized(this){queued=false;}health("ERROR post "+where(t));}
+        }
+        // The DB callback can be coalesced by the HMI. The flag keeper is a
+        // separate process and has no callback. Post bounded re-reads to the
+        // dispatcher, without ever touching a widget from a timer thread.
+        synchronized void notice(boolean keeper){
+            keeperNotice=keeper;
+            noticeUntil=System.currentTimeMillis()+2400;
+            recheckUntil=Math.max(recheckUntil,noticeUntil+(keeper?14500:1200));
+            recheck();
+        }
+        synchronized void recheck(){
+            if(timerRunning)return;
+            timerRunning=true;
+            try{
+                Thread t=new Thread(new Runnable(){public void run(){
+                    try{
+                        for(int i=0;open;i++){
+                            try{Thread.sleep(i<6?500:1200);}catch(InterruptedException stop){return;}
+                            if(picker==MANAGE || System.currentTimeMillis()<recheckUntil+1500 ||
+                                pendingPair!=Pcm4acBluetoothProbe.jpPending() || !pairOwner.equals(Pcm4acPairWindow.jpOwner()))changed();
+                        }
+                    }finally{synchronized(Panel.this){timerRunning=false;}}
+                }},"pcm4-jp-page-status");
+                t.setDaemon(true);t.start();
+            }catch(Throwable unavailable){timerRunning=false;}
+        }
+        static int modeIndex(int profile){return (profile&3)==1?0:(profile&3)==2?1:2;}
+        String policy(String name,int profile,int shift){
+            return labels.t(name)+(profile>=0 && ((profile>>shift)&3)==0?" · "+labels.t("Follows the phone"):"");
+        }
+        void row(int id,String info,boolean tick,boolean enabled){
+            rows[id].display(labels.heading(id),info,tick,enabled);
+        }
+        boolean keeper(){
+            return record!=null && !"alt-screen".equals(record[1]) && Flags.readState()!=null;
+        }
+        volatile String pairOwner="";
+        volatile boolean pendingPair;
+        void refresh(){
+            long now=System.currentTimeMillis();
+            if(phones.menu.isVisible()!=(picker==MANAGE))phones.menu.setVisible(picker==MANAGE);
+            if(picker==MANAGE){
+                if(settings.isVisible())settings.setVisible(false);
+                if(choices.isVisible())choices.setVisible(false);
+                phones.render();repaintPage();return;
+            }
+            phones.manage.display(phones.name(),phones.caption(),false,true);
+            int p=Pcm4acSettings.currentProfile();
+            boolean ready=p>=0 && !Pcm4acSettings.uiBusy(),running=keeper();
+            String unavailable=labels.t("Unavailable");
+            String missing=record!=null && "alt-screen".equals(record[1])?labels.t("Wireless CarPlay not installed"):unavailable;
+            int[] pair=Pcm4acPairWindow.view();
+            pairOwner=Pcm4acPairWindow.jpOwner();
+            pendingPair=Pcm4acBluetoothProbe.jpPending();
+            boolean stop=pair[0]==Pcm4acPairWindow.OPEN || pendingPair;
+            String pairText=labels.pair(pair);
+            if(pendingPair)pairText=phones.t("Waiting for PCM Wi-Fi · cancel","PCM Wi-Fi 待機中・タップで中止","等待 PCM 热点，点击取消","等待 PCM 熱點，點擊取消");
+            if(!stop && !"idle".equals(pairOwner)){
+                if("offline".equals(pairOwner))pairText=phones.t("Pair first · enable PCM Wi-Fi","ペアリング後 PCM Wi-Fi を有効に","可先配对，请开启 PCM 热点","可先配對，請開啟 PCM 熱點");
+                else if(!"off".equals(pairOwner))pairText=phones.busy(pairOwner);
+            }
+            if(Pcm4acBluetoothProbe.jpFailed())pairText=phones.t("Bluetooth fault · restart PCM","Bluetooth 異常・PCM を再起動","蓝牙异常，请重启 PCM","藍牙異常，請重啟 PCM");
+            row(PAIR,pairText,false,stop || (("idle".equals(pairOwner) || "offline".equals(pairOwner)) && pair[0]!=Pcm4acPairWindow.BUSY && pair[0]!=Pcm4acPairWindow.UNAVAILABLE));
+            row(CLUSTER,labels.t(p<0?"Settings not loaded - tap to load":"Show the map in the cluster"),p>=0 && (p&256)!=0,!Pcm4acSettings.uiBusy());
+            row(MODE,p<0?unavailable:labels.modeName(modeIndex(p)),false,ready);
+            row(PROFILE,"Panamera 971 · 800 × 480",false,true);
+            row(SPEED,policy("Show CarPlay speed limit",p,2),p>=0 && (p&12)==4,ready);
+            row(ETA,policy("Arrival time and distance left",p,4),p>=0 && (p&48)==16,ready);
+            boolean[] current=flags.current(now);
+            for(int i=0;i<DETAILS.length;i++){
+                boolean available=running;
+                row(FLAG_ROW+i,available?labels.t(DETAILS[i]):missing,available && current[i],available);
+            }
+            row(WAIT,running?labels.waitName(flags.currentWait(now)):missing,false,running);
+            row(NAV_WAIT,running?labels.navWaitName(flags.currentChoice(1,now)):missing,false,running);
+            row(VERSION,labels.version(record)+" · JP POG24",false,true);
+            String status=labels.title();
+            if(now<noticeUntil || Pcm4acSettings.uiBusy()){
+                if(flagFailed)status=labels.t("Switch not saved - try again");
+                else if(refused)status=labels.t("Settings unavailable - try again");
+                else if(keeperNotice)status=labels.title();
+                else if(Pcm4acSettings.uiBusy() || Pcm4acSettings.currentResult().startsWith("ERROR "))
+                    status=labels.result(Pcm4acSettings.currentResult());
+                else if(Pcm4acSettings.currentResult().startsWith("Saved") || "Settings saved".equals(Pcm4acSettings.currentResult()))
+                    status=labels.t("Settings saved");
+            }
+            title.setText(picker==NO_PICKER?status:labels.heading(picker));
+            if(picker!=NO_PICKER){
+                int c=picker==NAV_WAIT?1:0;
+                int value=flags.currentChoice(c,now);
+                for(int i=0;i<4;i++){
+                    boolean visible=picker!=MODE || i<3;
+                    buttons[i].setVisible(visible);
+                    if(!visible)continue;
+                    int seconds=Flags.CHOICES[c][i];
+                    boolean on=picker==MODE?i==modeIndex(p):value==seconds;
+                    buttons[i].display(picker==MODE?labels.modeName(i):labels.choiceName(c,seconds,true),
+                        labels.heading(picker),on,picker==MODE?ready:running);
+                }
+            }
+            if(settings.isVisible()!=(picker==NO_PICKER))settings.setVisible(picker==NO_PICKER);
+            if(choices.isVisible()!=(picker!=NO_PICKER))choices.setVisible(picker!=NO_PICKER);
+            repaintPage();
+        }
+        void select(int id){
+            if(id==ENTRY){showPage();return;}
+            if(!open || id==PROFILE || id==VERSION)return;
+            if(picker==MANAGE){phones.tap(id-DEVICE);refresh();return;}
+            if(id==MANAGE && picker==NO_PICKER){
+                phones.start();picker=MANAGE;notice(false);noticeUntil=0;refresh();return;
+            }
+            int p=Pcm4acSettings.currentProfile();String action=null;
+            refused=flagFailed=false;
+            if(picker!=NO_PICKER){
+                int i=id-CHOICE;
+                if(i<0 || i>=buttons.length || !buttons[i].isVisible() || !buttons[i].available)return;
+                if(picker==MODE){
+                    if(i>=3 || p<0 || Pcm4acSettings.uiBusy())return;
+                    action=ACTIONS[i];
+                }else{
+                    int c=picker==NAV_WAIT?1:0;
+                    flagFailed=!keeper() || !flags.requestChoice(c,Flags.CHOICES[c][i],System.currentTimeMillis());
+                    notice(true);
+                }
+                picker=NO_PICKER;
+            }else if(id>=0 && id<ROWS && rows[id].available){
+                if(id==PAIR)Pcm4acPairWindow.toggle();
+                else if(id==MODE || id==WAIT || id==NAV_WAIT)picker=id;
+                else if(id>=FLAG_ROW && id<PAIR){
+                    long now=System.currentTimeMillis();int k=id-FLAG_ROW;
+                    flagFailed=!keeper() || !flags.request(k,!flags.current(now)[k],now);
+                    notice(true);
+                }else if(!Pcm4acSettings.uiBusy()){
+                    if(id==CLUSTER)action=p<0?"migrate":(p&256)==0?"override-on":"override-off";
+                    else if(p>=0 && id==SPEED)action=(p&12)==4?"cluster-speed-off":"cluster-speed-on";
+                    else if(p>=0 && id==ETA)action=(p&48)==16?"cluster-eta-off":"cluster-eta-on";
+                }
+            }
+            if(action!=null){refused=!Pcm4acSettings.selectFromUi(action);notice(false);}
+            refresh();
+        }
+    }
+}

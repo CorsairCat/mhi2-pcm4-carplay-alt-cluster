@@ -9,7 +9,12 @@
 
 #define ALT111_MAX_VIEWS 3
 #define ALT111_CODEC_CAP 4096
+#ifdef PCM4_JP_POG24
+/* Preserve the opening GOP during a slow display bind. No extra byte budget. */
+#define ALT111_QUEUE_CAP 96
+#else
 #define ALT111_QUEUE_CAP 16
+#endif
 #define ALT111_AU_LIMIT (2u * 1024u * 1024u)
 #define ALT111_QUEUE_BYTES (4u * 1024u * 1024u)
 #define ALT111_COMMAND_TIMEOUT_MS 1500u
@@ -55,6 +60,9 @@ struct alt111_control {
     unsigned failures, exhausted;
     int acknowledged_view;
     struct alt111_command pending;
+#ifdef PCM4_JP_INITIAL_MAP
+    unsigned initial_video;
+#endif
 };
 int alt111_control_init(struct alt111_control *c, unsigned view_count);
 uint64_t alt111_control_begin(struct alt111_control *c);
@@ -144,6 +152,9 @@ struct alt111_video {
     struct alt111_chunk queue[ALT111_QUEUE_CAP];
     unsigned head, count;
     uint64_t source_aus, source_idrs, delivered_aus, dropped_aus;
+#ifdef PCM4_JP_POG24
+    unsigned opening, opening_quiet;
+#endif
 };
 void alt111_video_init(struct alt111_video *v);
 /* Destroy requires no outstanding peek pointer use. No internal threads. */
