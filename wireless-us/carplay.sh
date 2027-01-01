@@ -101,55 +101,6 @@ manage() {
     sh "$card/manage.sh" "$1"
 }
 
-# 0.8.5-rc2: no in-place upgrade from a build before 0.7.7. Restore stock (it
-# still knows every older build's files), restart PCM, then install.
-# True when $1 is not a MAJOR.MINOR.PATCH[-rcN] at or after 0.7.7.
-before_077() {
-    v=${1%%-*}
-    case $v in ''|*[!0-9.]*|.*|*.|*..*) return 0 ;; esac
-    major=${v%%.*}
-    rest=${v#*.}
-    [ "$rest" != "$v" ] || return 0
-    minor=${rest%%.*}
-    patch=${rest#*.}
-    [ "$patch" != "$rest" ] || patch=0
-    patch=${patch%%.*}
-    [ "$major" -eq 0 ] || return 1
-    [ "$minor" -le 7 ] || return 1
-    [ "$minor" -eq 7 ] || return 0
-    [ "$patch" -lt 7 ]
-}
-
-# Prints the version of an installed build older than 0.7.7 ("an unknown
-# build" when it has none); prints nothing when there is none.
-old_install() {
-    found=
-    case $(wireless_state) in
-        installed|staged|trial)
-            found=$(conf_value version "$root/region.conf")
-            # An upgrade cut between its two renames: manage.sh brings it back.
-            [ -n "$found" ] || [ -e "$root" ] || found=$(conf_value version "$root.old/region.conf")
-            before_077 "$found" && { echo "${found:-an unknown build}"; return 0; }
-            ;;
-    esac
-    [ "$(wired_state)" = other ] || return 0
-    wired_found=$(conf_value version "$record")
-    [ -n "$wired_found" ] || wired_found=$found
-    before_077 "$wired_found" && echo "${wired_found:-an unknown build}"
-    return 0
-}
-
-refuse_old() {
-    old=$(old_install)
-    [ -z "$old" ] && return 0
-    case $old in [0-9]*) old=v$old ;; esac
-    echo "Installed: CarPlay $old."
-    echo 'Upgrading in place from a version before 0.7.7 is not supported.'
-    echo 'Nothing was changed. Select Restore stock on this card, restart PCM,'
-    echo "then select Install or upgrade to install v$version."
-    fail 'Restore stock first (version before 0.7.7).'
-}
-
 # 0.6.17: every install or upgrade also leaves a verified copy of the stock
 # recovery files on the SD card (pcm4ac-kit/backups/, as the GEM backup item).
 # The restore itself uses the copies on the unit; this one is for emergencies,
@@ -323,7 +274,6 @@ first_step() {
 }
 
 install() {
-    refuse_old
     current=$(wireless_state)
     case $current in
         installed)
@@ -389,7 +339,6 @@ install() {
 }
 
 alt_only() {
-    refuse_old
     if [ "$(wireless_state)" != none ]; then
         echo 'Removing wireless CarPlay (Alt Screen only package).'
         manage reset || fail 'Wireless could not be removed. See the lines above.'
@@ -441,10 +390,6 @@ status() {
         partial) echo 'Wireless CarPlay: incomplete; Install or upgrade clears it.' ;;
         none) echo 'Wireless CarPlay: not installed.' ;;
     esac
-    if [ -n "$(old_install)" ]; then
-        echo 'Next: Restore stock, restart PCM, then Install or upgrade (no in-place upgrade from before 0.7.7).'
-        return 0
-    fi
     case $wireless in
         staged) echo 'Next: restart PCM, connect the iPhone wirelessly, select Install or upgrade.' ;;
         trial) echo 'Next: with CarPlay shown over Wi-Fi, select Install or upgrade.' ;;

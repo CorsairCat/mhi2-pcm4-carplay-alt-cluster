@@ -336,40 +336,6 @@ def one_press(sd, unit, originals, jar, old_jar, environment):
     press("restore", ("already stock",))
     press("status", ("Wireless CarPlay: not installed.", "Wired CarPlay files: stock."))
 
-    # 0.8.5-rc2: no in-place upgrade from before 0.7.7; Restore stock still works.
-    press("install", ("STEP 1 OF 2 DONE",))
-    conf = root / "region.conf"
-    current = conf.read_text()
-    for old, shown in (("0.7.6", "v0.7.6"), ("0.6.15-alpha", "v0.6.15-alpha"), ("", "an unknown build")):
-        conf.write_text(current.replace(f"version={version_of(current)}", f"version={old}"))
-        before = {path: path.read_bytes() for path in (conf, record, jar)}
-        for name in ("install", "alt-only"):
-            out = press(name, (f"Installed: CarPlay {shown}.", "before 0.7.7"), error="Restore stock first")
-            assert "Upgrading wireless" not in out and "Removing wireless" not in out, out
-        assert {path: path.read_bytes() for path in before} == before
-        press("status", ("Next: Restore stock, restart PCM",))
-    for new in ("0.7.7", "0.7.10", "0.8.0-rc1", "1.0.0"):
-        conf.write_text(current.replace(f"version={version_of(current)}", f"version={new}"))
-        assert "before 0.7.7" not in press("install"), new
-    conf.write_text(current)
-    press("restore", ("DONE: CarPlay files are back to stock.",))
-    assert all(target.read_bytes() == source.read_bytes() for target, source in originals.items())
-    # Wired only, from a card without an install record (before 0.6.1).
-    press("alt-only", ("DONE: wired CarPlay",))
-    record.unlink()
-    jar.write_bytes(old_jar.read_bytes())
-    press("install", ("Installed: CarPlay an unknown build.",), error="Restore stock first")
-    assert jar.read_bytes() == old_jar.read_bytes() and not root.exists()
-    press("restore", ("DONE: CarPlay files are back to stock.",))
-    assert all(target.read_bytes() == source.read_bytes() for target, source in originals.items())
-
-
-def version_of(conf_text):
-    for line in conf_text.splitlines():
-        if line.startswith("version="):
-            return line.split("=", 1)[1]
-    raise AssertionError("no version= in region.conf")
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

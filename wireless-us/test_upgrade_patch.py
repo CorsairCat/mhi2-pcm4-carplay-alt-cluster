@@ -37,18 +37,25 @@ def scenario(old_card, new_card, firmware, stock_dir, work):
     daemon = root / "wireless-daemon"
     assert daemon.read_bytes() == (old_sd / "pcm4-wireless/wireless-daemon").read_bytes()
     if before_077(old_version):
-        # 0.8.5-rc2: no in-place upgrade from before 0.7.7; Restore stock with the
-        # new card, then a fresh install.
-        files = {p: p.read_bytes() for p in sorted(unit.rglob("*")) if p.is_file() and not p.is_symlink()}
-        for name in ("install", "alt-only"):
-            run(new_sd, environment, name, (f"Installed: CarPlay v{old_version}.", "before 0.7.7"),
-                error="Restore stock first")
-        now = {p: p.read_bytes() for p in sorted(unit.rglob("*")) if p.is_file() and not p.is_symlink()}
-        assert now == files, sorted(set(now.items()) ^ set(files.items()))[:5]
-        print(f"v{old_version} install: upgrade refused, nothing changed:ok")
-        run(new_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
+        # 0.8.5-rc3: the new card knows no wired file from before 0.7.7. The
+        # install stops at the wired step with the unit's files unchanged; the
+        # old card restores stock, then the new card installs fresh.
+        def snapshot():
+            return {p: p.read_bytes() for top in ("mnt/app", "mnt/system") for p in sorted((unit / top).rglob("*"))
+                    if p.is_file() and not p.is_symlink()}
+        files = snapshot()
+        run(new_sd, environment, "install", ("Unknown modified file",), error="The wired step failed.")
+        now = snapshot()
+        assert now == files, sorted(str(p) for p in set(now) ^ set(files) | {p for p in now if p in files and now[p] != files[p]})[:5]
+        print(f"v{old_version} install: upgrade stopped at the wired step, unit files unchanged:ok")
+        # The new card's Restore stock puts the wireless services back, then
+        # stops at the old wired files; the old card finishes.
+        run(new_sd, environment, "restore", ("Unknown modified file",), error="The wired restore stopped.")
+        assert not root.exists()
+        print(f"v{old_version} install: the v{new_version} card's Restore stock stops at the old wired files:ok")
+        run(old_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
         stock(unit, originals, etc_stock)
-        print(f"v{old_version} install restored to exact stock by the v{new_version} card:ok")
+        print(f"v{old_version} install restored to exact stock by its own card:ok")
         run(new_sd, environment, "install", ("STEP 1 OF 2 DONE",))
         run(new_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
         stock(unit, originals, etc_stock)
