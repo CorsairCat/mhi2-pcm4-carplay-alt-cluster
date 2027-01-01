@@ -262,8 +262,13 @@ rotate_log() {
 # (about 10 minutes) resets the count. No restart when wireless is being
 # stopped (resetting, or active gone), on a clean end (0), when another
 # runtime holds the lock (75) or on a configuration error (78).
+# 0.8.4: after the quick restarts it keeps trying every slow_delay seconds,
+# at most slow_max more times (MU1101 0.8.4-rc2 boot 2: three quick restarts
+# 3 s apart met the same stuck mDNS socket and wireless was gone for the boot).
 restart_max=${PCM4_RUNTIME_RESTARTS:-3}
 restart_delay=${PCM4_RUNTIME_RESTART_DELAY:-3}
+slow_max=${PCM4_RUNTIME_SLOW_RESTARTS:-20}
+slow_delay=${PCM4_RUNTIME_SLOW_DELAY:-30}
 steady_polls=${PCM4_RUNTIME_STEADY_POLLS:-300}
 restarts=0
 while :; do
@@ -287,13 +292,23 @@ while :; do
     wait "$child" || result=$?
     child=
     case $result in 0|75|78) exit "$result" ;; esac
-    if [ "$restarts" -ge "$restart_max" ]; then
-        echo "$label wireless runtime ended (status $result); not restarted again this boot ($restart_max restarts)."
+    if [ "$restarts" -ge $((restart_max + slow_max)) ]; then
+        echo "$label wireless runtime ended (status $result); not restarted again this boot ($restart_max + $slow_max restarts)."
         exit "$result"
     fi
     restarts=$((restarts + 1))
-    echo "$label wireless runtime ended (status $result); restarting it ($restarts of $restart_max)."
-    sleep "$restart_delay"
+    if [ "$restarts" -le "$restart_max" ]; then
+        echo "$label wireless runtime ended (status $result); restarting it ($restarts of $restart_max)."
+        sleep "$restart_delay"
+    else
+        echo "$label wireless runtime ended (status $result); restarting it in $slow_delay s (slow retry $((restarts - restart_max)) of $slow_max)."
+        waited=0
+        while [ "$waited" -lt "$slow_delay" ]; do
+            sleep 2
+            waited=$((waited + 2))
+            running || exit 0
+        done
+    fi
     running || exit 0
     rm -f "$ram/session.verified" "$ram/session.media" "$ram"/session.*.new
 done

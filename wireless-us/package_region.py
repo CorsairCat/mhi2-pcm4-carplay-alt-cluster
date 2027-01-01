@@ -93,6 +93,7 @@ REGION_KEYS = {
 }
 SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
                                                "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher", "mdnsd_wireless",
+                                               "wireless_runtime", "mdns_probe",
                                                "uaputl_5eac78c3", "uaputl_e0bf1966")
                for suffix in ("", "_sha256")} | {"version"}
 # Release version of the wireless card (MAJOR.MINOR.PATCH; 0.5.0 = the former
@@ -502,6 +503,13 @@ def package(region, output):
     binaries[PREFIX + "pcm4ac-mdnsd"] = arm_elf(pinned(shared, "mdnsd_wireless"), "pcm4ac-mdnsd", (
         b"/var/run/mdnsw/mdnsd\0", b"/var/run/mdnsw/mdnsd.pid\0", b"uap0\0"),
         absent=(b"/var/run/mdnsd/", b"MDNS_DIRECTLINK_IFACE"))
+    # 0.8.4: the runtime (mDNS and bootstrap lifetime) and its mDNS probe,
+    # built from gpl-source/hook/wireless/integration; every base card carries
+    # the older builds (47f5d3d7, 951588d1), replaced here on every profile.
+    binaries[PREFIX + "wireless_runtime"] = arm_elf(pinned(shared, "wireless_runtime"), "wireless_runtime", (
+        b"runtime-child", b"mDNS not ready after", b"restoring mDNS, SI bootstrap retained"))
+    binaries[PREFIX + "mdns_probe"] = arm_elf(pinned(shared, "mdns_probe"), "mdns_probe", (
+        b"DNSServiceGetProperty", b"DNSSD_UDS_PATH"))
     alt = PREFIX + "libpcm4-carplay.so"
     if conf["alt_screen_wireless"] == "on":
         # One build for every region: it must carry the profile row of each.
