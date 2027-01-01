@@ -70,6 +70,9 @@
 #     start-up waits for navigation) writes nav-wait.conf (ms=N000; 20, the
 #     default, removes it); lsd.sh passes it to the HMI as
 #     -DWAIT_FOR_MAP_AVAILABLE at the next start. The state file gains navwait=N.
+#     0.8.4: aggr=0|1 (Wi-Fi video bundling, off by default) creates or removes
+#     wifi-video-aggr.enabled; pcm4ac-start-ap.sh reads it at the next hotspot
+#     start. The state file gains aggr=N.
 #   - Motion calibration: /tmp/pcm4-motion-calibration (from the HMI; small,
 #     numbers only) is kept in motion-calibration; at boot the kept file is
 #     copied back to /tmp before the HMI looks for it.
@@ -559,11 +562,13 @@ flag_state() {
     m=1; [ ! -f "$state/iap2-motion.disabled" ] || m=0
     z=1; [ ! -f "$state/cluster-zoom.disabled" ] || z=0
     t=1; [ ! -f "$state/cluster-tbt.disabled" ] || t=0
+    a=0; [ ! -f "$state/wifi-video-aggr.enabled" ] || a=1
     echo "vehicle=$v"
     echo "eap=$e"
     echo "motion=$m"
     echo "zoom=$z"
     echo "tbt=$t"
+    echo "aggr=$a"
     echo "wait=$(settle_wait)"
     echo "navwait=$(nav_wait)"
 }
@@ -575,6 +580,7 @@ keep_once() {
         apply_flag motion iap2-motion.disabled 0
         apply_flag zoom cluster-zoom.disabled 0
         apply_flag tbt cluster-tbt.disabled 0
+        apply_flag aggr wifi-video-aggr.enabled 1
         apply_wait
         apply_navwait
     fi

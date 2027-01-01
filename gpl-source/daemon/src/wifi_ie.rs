@@ -42,16 +42,11 @@ impl ControlLease {
 
 pub const DEFAULT_MONITOR_SECONDS: &str = "0";
 
-/// Stock /eso/telephone/start-ap.sh disables A-MPDU for TID 4..7 (WMM Video/Voice),
-/// leaving iPhone AirPlay video (WMM AC_VI, TID 4/5) unaggregated over 2.4 GHz.
-/// Enable A-MPDU for TID 4 and 5 while keeping stock TID 0..3 intact, and raise
-/// the 802.11n Block Ack window from 16 to 32 frames.
-pub const WMM_AGGRPRIOTBL_ARGS: &[&str] = &[
-    "-i", "uap0", "aggrpriotbl",
-    "2", "255", "0", "255", "1", "255", "3", "255",
-    "4", "255", "5", "255", "255", "255", "255", "255",
-];
-pub const WMM_ADDBAPARA_ARGS: &[&str] = &["-i", "uap0", "addbapara", "65535", "32", "32"];
+/// 0.8.4 (pcm4ac): no WMM tuning. The A-MPDU table and the Block Ack window
+/// are left as the stock start-ap.sh sets them (video/voice TID 4..7 not
+/// aggregated, receive window 16). The window of 32 is gone for good; video
+/// aggregation is an opt-in setting applied by pcm4ac-start-ap.sh before a
+/// phone joins (wifi-video-aggr.enabled), never by this daemon.
 
 /// MU1316 uaputl `sys_cfg_tx_power [dBm]` (is_input_valid at 0x1118ac accepts
 /// atoi 0..30; the firmware then clamps to the board calibration and the
@@ -116,10 +111,6 @@ pub fn parse_monitor_seconds(value: &str) -> Result<u64, String> {
 
 pub fn parse_monitor_seconds_or_default(value: Option<&str>) -> Result<u64, String> {
     parse_monitor_seconds(value.unwrap_or(DEFAULT_MONITOR_SECONDS))
-}
-
-pub fn wmm_tune_enabled(value: Option<&str>) -> bool {
-    !matches!(value, Some("0"))
 }
 
 #[cfg(target_os = "nto")]
@@ -666,25 +657,6 @@ impl WifiIeConfig {
     }
 }
 
-#[cfg(target_os = "nto")]
-fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
-    let toggle = std::env::var("CP_WIFI_WMM_TUNE").ok();
-    if !wmm_tune_enabled(toggle.as_deref()) {
-        return Ok(());
-    }
-    for (label, args) in [
-        ("aggrpriotbl", WMM_AGGRPRIOTBL_ARGS),
-        ("addbapara", WMM_ADDBAPARA_ARGS),
-    ] {
-        match run_uaputl_command(binary, args) {
-            Ok(_) => eprintln!("[wifi-ie] WMM {label} applied"),
-            Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-            Err(error) => eprintln!("[wifi-ie] WMM {label} skipped: {error}"),
-        }
-    }
-    Ok(())
-}
-
 /// Opt-in TX power step. Any query/set/readback failure is logged and skipped;
 /// only a stopped control lease propagates.
 #[cfg(target_os = "nto")]
@@ -773,8 +745,8 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
     install_on_qnx_with_bss(bt_mac, device_id).map(|_| ())
 }
 
-/// Install Apple Device IE and, if the uap0 BSS is already started, apply WMM
-/// and TX power tuning immediately. Returns `Ok(true)` when uap0 BSS is ready
+/// Install Apple Device IE and, if the uap0 BSS is already started, apply the
+/// TX power tuning immediately. Returns `Ok(true)` when uap0 BSS is ready
 /// (or status is unsupported, e.g. QEMU stubs), `Ok(false)` when stock ConMan
 /// has not started the AP BSS yet (or status query errored transiently) so the
 /// monitor defers tuning and cold-boot reconnect until `BSS status = started`.
@@ -854,18 +826,17 @@ pub fn install_on_qnx_with_bss_and_internet(
                 match query_bss_started_on_qnx(&cfg.binary)? {
                     BssStatus::Stopped => {
                         eprintln!(
-                            "[wifi-ie] uap0 BSS not started yet; deferring WMM/TX power and cold-boot connect until BSS starts"
+                            "[wifi-ie] uap0 BSS not started yet; deferring TX power and cold-boot connect until BSS starts"
                         );
                         return Ok((false, internet));
                     }
                     BssStatus::TransientError(error) => {
                         eprintln!(
-                            "[wifi-ie] uap0 BSS status transient error ({error}); deferring WMM/TX power until monitor confirms BSS started"
+                            "[wifi-ie] uap0 BSS status transient error ({error}); deferring TX power until monitor confirms BSS started"
                         );
                         return Ok((false, internet));
                     }
                     BssStatus::Started | BssStatus::Unsupported => {
-                        tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
                         return Ok((true, internet));
                     }
@@ -910,24 +881,6 @@ pub fn remove_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> 
     }
     APPLIED_INTERNET_IE.store(false, std::sync::atomic::Ordering::Release);
     Ok(())
-}
-
-#[cfg(any(test, target_os = "nto"))]
-fn uaputl_capture_error(args: &[&str], errno: i32, output: &[u8]) -> String {
-    let error = format!("uaputl command failed (capture errno {errno})");
-    if args != WMM_AGGRPRIOTBL_ARGS && args != WMM_ADDBAPARA_ARGS {
-        return error;
-    }
-    // Capture reports EIO for any nonzero child exit or signal. The utility's
-    // response can distinguish a bad argument from a rejected driver request.
-    let detail = &output[..output.len().min(512)];
-    let detail = detail.split(|byte| *byte == 0).next().unwrap_or_default();
-    let detail = String::from_utf8_lossy(detail);
-    let detail = detail.trim();
-    if detail.is_empty() {
-        return error;
-    }
-    format!("{error}: {detail:?}")
 }
 
 #[cfg(target_os = "nto")]
@@ -976,7 +929,7 @@ pub fn run_uaputl_command(binary: &str, args: &[&str]) -> Result<String, String>
     }
     lease.complete()?;
     if length < 0 {
-        return Err(uaputl_capture_error(args, -length, &output));
+        return Err(format!("uaputl command failed (capture errno {})", -length));
     }
     Ok(String::from_utf8_lossy(&output[..length as usize]).into_owned())
 }
@@ -1108,7 +1061,6 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             eprintln!(
                                 "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
                             );
-                            tune_wmm_on_qnx(&cfg.binary)?;
                             tune_tx_power_on_qnx(&cfg.binary)?;
                             ready_flag.store(true, Ordering::Release);
                             marker.rebase();
@@ -1118,7 +1070,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                     }
                     Ok(BssStatus::Started | BssStatus::Unsupported) => {
                         // Let stock ConMan finish post-start-ap.sh setup before
-                        // applying WMM TID 4/5 aggregation and TX power tuning.
+                        // applying the TX power tuning.
                         for _ in 0..2 {
                             std::thread::sleep(std::time::Duration::from_millis(500));
                             if !active.load(Ordering::Acquire) {
@@ -1145,7 +1097,6 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                     eprintln!(
                                         "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
                                     );
-                                    tune_wmm_on_qnx(&cfg.binary)?;
                                     tune_tx_power_on_qnx(&cfg.binary)?;
                                     ready_flag.store(true, Ordering::Release);
                                     marker.rebase();
@@ -1190,12 +1141,11 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                 post_bss_ie_errors = 0;
                             }
                         }
-                        tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
                         ready_flag.store(true, Ordering::Release);
                         marker.rebase();
                         eprintln!(
-                            "[wifi-ie] uap0 BSS started; WMM/TX power attempted and wireless ready"
+                            "[wifi-ie] uap0 BSS started; TX power attempted and wireless ready"
                         );
                     }
                     Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
@@ -1373,14 +1323,6 @@ mod tests {
         for invalid in ["", "-1", "1", "4", "3601", "no"] {
             assert!(parse_monitor_seconds(invalid).is_err());
         }
-        assert!(wmm_tune_enabled(None));
-        assert!(wmm_tune_enabled(Some("1")));
-        assert!(!wmm_tune_enabled(Some("0")));
-        // 3 prefix args (-i uap0 aggrpriotbl) + 16 TID AMPDU/AMSDU priority entries.
-        assert_eq!(WMM_AGGRPRIOTBL_ARGS.len(), 19);
-        assert_eq!(WMM_AGGRPRIOTBL_ARGS[11], "4");
-        assert_eq!(WMM_AGGRPRIOTBL_ARGS[13], "5");
-        assert_eq!(WMM_ADDBAPARA_ARGS, &["-i", "uap0", "addbapara", "65535", "32", "32"]);
     }
 
     #[test]
@@ -1429,28 +1371,6 @@ mod tests {
         assert!(bss_stop_monitor_enabled(Some("on")));
         assert!(!bss_stop_monitor_enabled(Some("0")));
         assert!(!bss_stop_monitor_enabled(Some(" 0 ")));
-    }
-
-    #[test]
-    fn wmm_capture_errors_include_bounded_child_output() {
-        let output = b"dev_name:uap0\nERR: priority table failed\n\0unused";
-        let error = uaputl_capture_error(WMM_AGGRPRIOTBL_ARGS, 5, output);
-        assert_eq!(
-            error,
-            "uaputl command failed (capture errno 5): \"dev_name:uap0\\nERR: priority table failed\""
-        );
-        let generic = "uaputl command failed (capture errno 5)";
-        assert_eq!(uaputl_capture_error(WMM_ADDBAPARA_ARGS, 5, b"\0"), generic);
-        assert_eq!(
-            uaputl_capture_error(&["-i", "uap0", "sys_cfg_custom_ie"], 5, output),
-            generic
-        );
-        let mut long_output = vec![b'x'; 512];
-        long_output.extend_from_slice(b"hidden");
-        assert_eq!(
-            uaputl_capture_error(WMM_ADDBAPARA_ARGS, 5, &long_output),
-            format!("{generic}: \"{}\"", "x".repeat(512)),
-        );
     }
 
     #[test]
