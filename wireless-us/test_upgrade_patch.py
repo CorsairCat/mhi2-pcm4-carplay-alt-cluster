@@ -36,6 +36,24 @@ def scenario(old_card, new_card, firmware, stock_dir, work):
     (state / "pairing/phone").write_text("kept")
     daemon = root / "wireless-daemon"
     assert daemon.read_bytes() == (old_sd / "pcm4-wireless/wireless-daemon").read_bytes()
+    if before_077(old_version):
+        # 0.8.5-rc2: no in-place upgrade from before 0.7.7; Restore stock with the
+        # new card, then a fresh install.
+        files = {p: p.read_bytes() for p in sorted(unit.rglob("*")) if p.is_file() and not p.is_symlink()}
+        for name in ("install", "alt-only"):
+            run(new_sd, environment, name, (f"Installed: CarPlay v{old_version}.", "before 0.7.7"),
+                error="Restore stock first")
+        now = {p: p.read_bytes() for p in sorted(unit.rglob("*")) if p.is_file() and not p.is_symlink()}
+        assert now == files, sorted(set(now.items()) ^ set(files.items()))[:5]
+        print(f"v{old_version} install: upgrade refused, nothing changed:ok")
+        run(new_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
+        stock(unit, originals, etc_stock)
+        print(f"v{old_version} install restored to exact stock by the v{new_version} card:ok")
+        run(new_sd, environment, "install", ("STEP 1 OF 2 DONE",))
+        run(new_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
+        stock(unit, originals, etc_stock)
+        print(f"then a fresh v{new_version} install and restore:ok")
+        return
     output = run(new_sd, environment, "install", (
         f"Upgrading wireless CarPlay from v{old_version} to v{new_version}",
         "Verified CarPlay recovery backup.", f"DONE: CarPlay v{new_version}", "stays enabled and paired"))
@@ -71,6 +89,14 @@ def scenario(old_card, new_card, firmware, stock_dir, work):
     run(new_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))
     stock(unit, originals, etc_stock)
     print(f"upgraded install restored to exact stock by the v{new_version} card:ok")
+
+
+def before_077(version):
+    parts = version.split("-")[0].split(".")
+    if len(parts) < 2 or not all(p.isdigit() for p in parts):
+        return True
+    major, minor, patch = (int(p) for p in (parts + ["0"])[:3])
+    return (major, minor, patch) < (0, 7, 7)
 
 
 def main():
