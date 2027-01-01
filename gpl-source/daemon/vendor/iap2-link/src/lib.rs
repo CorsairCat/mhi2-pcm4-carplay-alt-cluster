@@ -580,12 +580,18 @@ impl LinkEngine {
     }
 
     fn handle_ack(&mut self, num: u8, now: u64) {
+        // In a zero-ACK tunnel each send has already advanced the local
+        // window. A piggybacked ACK from a crossing packet may predate a
+        // whole subscription burst. Rolling back here stalls EA replies.
+        let no_acks = self.state == LinkState::Normal
+            && self.lsp.max_retransmissions == 0 && self.lsp.max_ack == 0
+            && self.lsp.ack_timeout == 0 && self.lsp.retransmission_timeout == 0;
         if self.state == LinkState::Negotiate {
             self.state = LinkState::Normal;
             self.negotiate_deadline = None;
             self.set_writable(true);
         }
-        self.last_sent_acknowledged_psn = Some(num);
+        self.last_sent_acknowledged_psn = Some(if no_acks { self.sent_psn } else { num });
 
         let mut rearmed = false;
         while let Some(first) = self.unack_packets.first() {
@@ -740,5 +746,31 @@ impl LinkEngine {
             FILE_TRANSFER_SESSION_ID => self.events.push_back(Event::FileTransfer(p.data)),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod crossing_ack_tests {
+    use super::*;
+    #[test]
+    fn late_piggyback_after_burst_does_not_block_zero_ack_tunnel() {
+        let mut e = LinkEngine::new(LinkConfig { zero_ack: true, max_outgoing: 4, ..LinkConfig::default() });
+        e.state = LinkState::Normal;
+        e.sent_psn = 253;
+        e.last_sent_acknowledged_psn = Some(253);
+        for _ in 0..5 { e.send(CONTROL_SESSION_ID, vec![1], 0); }
+        e.take_output();
+        e.handle_ack(253, 1);
+        e.send_ea(7, b"reply", 2);
+        assert!(!e.take_output().is_empty());
+        assert!(e.queued_packets.is_empty());
+    }
+    #[test]
+    fn negotiated_acks_still_track_the_peer() {
+        let mut e = LinkEngine::new(LinkConfig::default());
+        e.state = LinkState::Normal;
+        e.sent_psn = 19;
+        e.handle_ack(18, 0);
+        assert_eq!(e.last_sent_acknowledged_psn, Some(18));
     }
 }
