@@ -626,7 +626,9 @@ public final class Pcm4acPageTest {
             /* Parsing and defaults: vehicle on, eap off, motion on, cluster zoom on, cluster turn-by-turn on,
              * 0.8.4 Wi-Fi video bundling off. */
             boolean[] d = Pcm4acPage.Flags.parse(null);
-            check(d[0] && !d[1] && d[2] && d[3] && d[4] && !d[5] && d.length == 6, "defaults");
+            check(d[0] && !d[1] && d[2] && d[3] && d[4] && !d[5] && !d[6] && d.length == 7, "defaults");
+            check(Pcm4acPage.Flags.KEYS[6].equals("early") && Pcm4acPage.EARLY == Pcm4acPage.FLAG_ROW + 6, "early key and row");
+            check(Pcm4acPage.Flags.parse("early=1\n")[6] && !Pcm4acPage.Flags.parse("early=2\n")[6], "early parse");
             check(Pcm4acPage.Flags.KEYS[5].equals("aggr") && Pcm4acPage.AGGR == Pcm4acPage.FLAG_ROW + 5, "aggr key and row");
             d = Pcm4acPage.Flags.parse("aggr=1\n");
             check(d[0] && !d[1] && d[2] && d[3] && d[4] && d[5], "aggr on");
@@ -798,7 +800,7 @@ public final class Pcm4acPageTest {
                 waiting.managePaint(); waiting.managePaint();
                 check(waiting.line1.getText().equals("Arrival time") && waiting.line2.getText().equals("Unavailable")
                     && !waiting.descriptionFailed, "both labels after connect and paints");
-                check(bare.subtitles().equals("15/15"), "subtitles count " + bare.subtitles());
+                check(bare.subtitles().equals("16/16"), "subtitles count " + bare.subtitles());
                 String w = Pcm4acPage.where(new NullPointerException());
                 check(w.startsWith("java.lang.NullPointerException at local.pcm4.Pcm4acPageTest.main:"), "health frame " + w);
                 /* 0.6.6 last-mode guard: CAR (7) is never left as the last mode by our page. */
@@ -871,8 +873,8 @@ public final class Pcm4acPageTest {
             check(panel.getX() == 319 && panel.getWidth() == 481 && panel.getChildren().size() == Pcm4acPage.ORDER.length, "list place");
             for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                 check(panel.getChildren().get(i) == panel.rows[Pcm4acPage.ORDER[i]], "order " + i);
-            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 15
-                && Pcm4acPage.ROWS == 15, "Connect Wireless CarPlay first, no Back item");
+            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 16
+                && Pcm4acPage.ROWS == 16, "Connect Wireless CarPlay first, no Back item");
             check(panel.status.getParent() == Pcm4acPage.find(root, "titleBar") && panel.popup.getParent() == root, "status, popup attached");
             check(!panel.status.isVisible() && !panel.popup.isVisible(), "hidden until opened");
             de.audi.atip.base.IFrameworkAccess savedFramework = Widget.framework;
@@ -882,7 +884,7 @@ public final class Pcm4acPageTest {
             entry.fireEvent();
             entry.fireEvent();   // already open: no second guard call
             check(opened.lastmode == 40 && opened.sets == 1, "page open hands CAR to Home once");
-            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=15/15; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
+            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=16/16; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
             lastmode = null; Widget.framework = savedFramework;
             check(panel.open && Widget.focus == panel && !list.isVisible() && car.isVisible() && panel.status.isVisible(), "open, car stays");
             savingRecheck(panel);
@@ -908,6 +910,8 @@ public final class Pcm4acPageTest {
                 && panel.rows[8].tick.isChecked() && panel.rows[9].tick.isChecked() && !panel.rows[Pcm4acPage.AGGR].tick.isChecked(), "defaults shown");
             check(panel.rows[Pcm4acPage.AGGR].subtitle().equals("Experimental · next hotspot start")
                 && panel.rows[Pcm4acPage.AGGR].isEnabled(), "video bundling row");
+            check(panel.rows[Pcm4acPage.EARLY].subtitle().equals("Experimental · next PCM start")
+                && panel.rows[Pcm4acPage.EARLY].isEnabled() && !panel.rows[Pcm4acPage.EARLY].tick.isChecked(), "before navigation row");
             {
                 int m = -1, a = -1, w = -1;
                 for (int i = 0; i < Pcm4acPage.ORDER.length; i++) {
@@ -916,8 +920,14 @@ public final class Pcm4acPageTest {
                     if (Pcm4acPage.ORDER[i] == Pcm4acPage.WAIT) w = i;
                 }
                 check(a == m + 1 && w == a + 1, "video bundling after Motion data, before Wireless start wait");
+                int n = -1, e = -1;
+                for (int i = 0; i < Pcm4acPage.ORDER.length; i++) {
+                    if (Pcm4acPage.ORDER[i] == Pcm4acPage.NAV_WAIT) n = i;
+                    if (Pcm4acPage.ORDER[i] == Pcm4acPage.EARLY) e = i;
+                }
+                check(e == n + 1 && e == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Navigation start wait, before Version");
             }
-            check(panel.rows.length == 15, "no status or hint items");
+            check(panel.rows.length == 16, "no status or hint items");
             // 0.7.7: the Version row, last, from the install record.
             check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION
                 && panel.rows[Pcm4acPage.VERSION].tick == null, "version row last, no switch");
@@ -956,7 +966,7 @@ public final class Pcm4acPageTest {
             /* 0.7.9: Wireless start wait, before Version, no switch; a popup with 15 / 10 / 5 / 1 s. */
             {
                 Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 3] == Pcm4acPage.WAIT && wait.tick == null
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 4] == Pcm4acPage.WAIT && wait.tick == null
                     && wait.text.getText().equals("Wireless start wait"), "wait row place");
                 request.delete(); state.delete();
                 panel.record = null; panel.refresh();
@@ -1008,12 +1018,14 @@ public final class Pcm4acPageTest {
                 check(wait.subtitle().equals("Wireless CarPlay not installed") && !wait.isEnabled(), "wired: no wait");
                 check(panel.rows[Pcm4acPage.AGGR].subtitle().equals("Wireless CarPlay not installed")
                     && !panel.rows[Pcm4acPage.AGGR].isEnabled(), "wired: no video bundling");
+                check(panel.rows[Pcm4acPage.EARLY].subtitle().equals("Wireless CarPlay not installed")
+                    && !panel.rows[Pcm4acPage.EARLY].isEnabled(), "wired: no before navigation");
                 panel.record = null; request.delete(); panel.refresh();
             }
             /* 0.7.18: Navigation start wait, after the start wait, before Version; a popup with 20 / 10 / 5 / 3 s. */
             {
                 Pcm4acPage.Row nav = panel.rows[Pcm4acPage.NAV_WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 2] == Pcm4acPage.NAV_WAIT
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 3] == Pcm4acPage.NAV_WAIT
                     && Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION && nav.tick == null
                     && nav.text.getText().equals("Navigation start wait"), "nav wait row place");
                 request.delete(); state.delete();
@@ -1104,11 +1116,14 @@ public final class Pcm4acPageTest {
             check(read(request).equals("eap=1\nmotion=0\nzoom=0\ntbt=0\n") && !panel.rows[9].tick.isChecked(), "tbt tap");
             panel.rows[Pcm4acPage.AGGR].fireEvent();
             check(read(request).equals("eap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\n") && panel.rows[Pcm4acPage.AGGR].tick.isChecked(), "aggr tap");
+            panel.rows[Pcm4acPage.EARLY].fireEvent();
+            check(read(request).equals("eap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\nearly=1\n") && panel.rows[Pcm4acPage.EARLY].tick.isChecked(), "early tap");
             request.delete();
-            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\n");
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\nearly=1\n");
             panel.refresh();
             check(panel.rows[6].tick.isChecked() && !panel.rows[7].tick.isChecked() && !panel.rows[8].tick.isChecked()
-                && !panel.rows[9].tick.isChecked() && panel.rows[Pcm4acPage.AGGR].tick.isChecked(), "applied state shown");
+                && !panel.rows[9].tick.isChecked() && panel.rows[Pcm4acPage.AGGR].tick.isChecked()
+                && panel.rows[Pcm4acPage.EARLY].tick.isChecked(), "applied state shown");
 
             /* 0.6.9 Cluster display popup: Standard / Cayenne 958, the saved choice ticked;
                choosing another queues the setting (no DB worker on the host: refused). */
@@ -1288,7 +1303,7 @@ public final class Pcm4acPageTest {
             for (int i = 0; files != null && i < files.length; i++) files[i].delete();
             dir.delete();
         }
-        System.out.println("Pcm4acPageTest: ok (defaults vehicle=1 eap=0 motion=1 zoom=1 tbt=1 aggr=0, request merge/apply/expiry, "
+        System.out.println("Pcm4acPageTest: ok (defaults vehicle=1 eap=0 motion=1 zoom=1 tbt=1 aggr=0 early=0, request merge/apply/expiry, "
             + "write failure, B1 layout beside the car picture with stock checkboxes, cluster view popup (choices, Back, close, "
             + "leave), title bar status, Back key and item, reopen, en/de/fr/it/es/zh-CN/zh-TW/ja/ru strings; cockpit shown, hidden, "
             + "restored, fallbacks; dial preview follows the view and the cluster switch; 0.6.9 Cluster display row and popup, "

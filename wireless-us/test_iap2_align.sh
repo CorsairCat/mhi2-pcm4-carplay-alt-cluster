@@ -71,6 +71,7 @@ motion=1
 zoom=1
 tbt=1
 aggr=0
+early=0
 wait=15
 navwait=20" ] || fail "default flag state"
 stop
@@ -211,20 +212,20 @@ keep() {
 fstate() { awk '{ s = s (NR > 1 ? " " : "") $0 } END { print s }' "$t/r/tmp/pcm4-flags-state"; }
 : > "$t/out.log"
 keep
-[ "$(fstate)" = "vehicle=1 eap=0 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "keeper defaults: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=0 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "keeper defaults: $(fstate)"
 printf 'vehicle=0\neap=1\nmotion=0\nzoom=0\ntbt=0\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/vehicle-wireless.disabled" ] && [ -f "$state/iap2-eap-wireless.enabled" ] &&
     [ -f "$state/iap2-motion.disabled" ] && [ -f "$state/cluster-zoom.disabled" ] &&
     [ -f "$state/cluster-tbt.disabled" ] || fail "flags not applied"
 [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "request not consumed"
-[ "$(fstate)" = "vehicle=0 eap=1 motion=0 zoom=0 tbt=0 aggr=0 wait=15 navwait=20" ] || fail "state after request: $(fstate)"
+[ "$(fstate)" = "vehicle=0 eap=1 motion=0 zoom=0 tbt=0 aggr=0 early=0 wait=15 navwait=20" ] || fail "state after request: $(fstate)"
 printf 'motion=1\nvehicle=1\nzoom=1\ntbt=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -f "$state/vehicle-wireless.disabled" ] && [ ! -f "$state/iap2-motion.disabled" ] &&
     [ ! -f "$state/cluster-zoom.disabled" ] && [ ! -f "$state/cluster-tbt.disabled" ] &&
     [ -f "$state/iap2-eap-wireless.enabled" ] || fail "partial request"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "state after partial request: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "state after partial request: $(fstate)"
 printf 'eap=0;touch /x\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/iap2-eap-wireless.enabled" ] && [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "odd request applied or kept"
@@ -234,12 +235,12 @@ keep
     fail "linked request followed"
 printf 'eap=2\nvehicle=yes\n' > "$t/r/tmp/pcm4-flags-request"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "invalid values applied: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "invalid values applied: $(fstate)"
 # 0.7.9: Wireless start wait (wait=1|5|10|15 -> wifi-settle.conf seconds=N)
 printf 'wait=5\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/wifi-settle.conf")" = "seconds=5" ] || fail "wait=5 not written"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=5 navwait=20" ] || fail "state after wait=5: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=5 navwait=20" ] || fail "state after wait=5: $(fstate)"
 grep -q 'setting wait=5: wifi-settle.conf written' "$t/out.log" || fail "wait log"
 printf 'tbt=0\nwait=10\n' > "$t/r/tmp/pcm4-flags-request"
 keep
@@ -252,25 +253,25 @@ done
 printf 'wait=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/wifi-settle.conf")" = "seconds=1" ] || fail "wait=1 not written"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=0 aggr=0 wait=1 navwait=20" ] || fail "state after wait=1: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=0 aggr=0 early=0 wait=1 navwait=20" ] || fail "state after wait=1: $(fstate)"
 printf 'tbt=1\nwait=15\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/wifi-settle.conf" ] || fail "wait=15 kept the file"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "state after wait=15: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "state after wait=15: $(fstate)"
 echo 'seconds=99' > "$state/wifi-settle.conf"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "odd file shown: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "odd file shown: $(fstate)"
 rm -f "$state/wifi-settle.conf"
 # 0.7.18: Navigation start wait (navwait=3|5|10|20 -> nav-wait.conf ms=N000)
 printf 'navwait=3\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/nav-wait.conf")" = "ms=3000" ] || fail "navwait=3 not written"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=3" ] || fail "state after navwait=3: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=3" ] || fail "state after navwait=3: $(fstate)"
 grep -q 'setting navwait=3: nav-wait.conf written' "$t/out.log" || fail "navwait log"
 printf 'wait=5\nnavwait=10\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/nav-wait.conf")" = "ms=10000" ] && [ "$(cat "$state/wifi-settle.conf")" = "seconds=5" ] || fail "navwait=10 with wait"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=5 navwait=10" ] || fail "state after navwait=10: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=5 navwait=10" ] || fail "state after navwait=10: $(fstate)"
 for bad in 'navwait=1' 'navwait=0' 'navwait=3;rm' 'navwait=' 'navwait=30' 'navwait=03' 'wait=3' 'xnavwait=5'; do
     printf '%s\n' "$bad" > "$t/r/tmp/pcm4-flags-request"
     keep
@@ -283,10 +284,10 @@ printf 'navwait=20\nwait=15\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/nav-wait.conf" ] && [ ! -e "$state/wifi-settle.conf" ] || fail "navwait=20 kept the file"
 grep -q 'setting navwait=20: nav-wait.conf removed' "$t/out.log" || fail "navwait remove log"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "state after navwait=20: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "state after navwait=20: $(fstate)"
 echo 'ms=4000' > "$state/nav-wait.conf"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "odd nav file shown: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "odd nav file shown: $(fstate)"
 rm -f "$state/nav-wait.conf"
 # 0.8.4: aggr=1|0 (Wi-Fi video bundling, off by default) -> wifi-video-aggr.enabled
 [ ! -e "$state/wifi-video-aggr.enabled" ] || fail "video bundling on by default"
@@ -294,7 +295,7 @@ printf 'aggr=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/wifi-video-aggr.enabled" ] || fail "aggr=1 did not create the flag"
 grep -q 'setting aggr=1: wifi-video-aggr.enabled created' "$t/out.log" || fail "aggr=1 log"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=1 wait=15 navwait=20" ] || fail "state after aggr=1: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=1 early=0 wait=15 navwait=20" ] || fail "state after aggr=1: $(fstate)"
 printf 'aggr=2\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/wifi-video-aggr.enabled" ] || fail "invalid aggr value applied"
@@ -302,7 +303,21 @@ printf 'aggr=0\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/wifi-video-aggr.enabled" ] || fail "aggr=0 kept the flag"
 grep -q 'setting aggr=0: wifi-video-aggr.enabled removed' "$t/out.log" || fail "aggr=0 log"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 wait=15 navwait=20" ] || fail "state after aggr=0: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=15 navwait=20" ] || fail "state after aggr=0: $(fstate)"
+# 0.8.5: early=1|0 (CarPlay before navigation, off by default) -> startup-before-navi.enabled
+[ ! -e "$state/startup-before-navi.enabled" ] || fail "before navigation on by default"
+printf 'early=1\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ -f "$state/startup-before-navi.enabled" ] || fail "early=1 did not create the flag"
+grep -q 'setting early=1: startup-before-navi.enabled created' "$t/out.log" || fail "early=1 log"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=1 wait=15 navwait=20" ] || fail "state after early=1: $(fstate)"
+printf 'early=x\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ -f "$state/startup-before-navi.enabled" ] || fail "invalid early value applied"
+printf 'early=0\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ ! -e "$state/startup-before-navi.enabled" ] || fail "early=0 kept the flag"
+grep -q 'setting early=0: startup-before-navi.enabled removed' "$t/out.log" || fail "early=0 log"
 # calibration: handed over to flash, restored to /tmp at boot; odd content refused
 printf 'motion-calibration 1\nlong_scale=1.0 long_sign=+1\nn_long=40 n_lat=35\n' > "$t/r/tmp/pcm4-motion-calibration"
 keep

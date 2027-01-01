@@ -73,18 +73,26 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * the switches; the keeper creates or removes wifi-video-aggr.enabled and
  * start-ap.sh reads it at the next hotspot start (the firmware takes the
  * table only before a phone joins). Unavailable with the wired package.
+ *
+ * 0.8.5: "CarPlay before navigation" (after Navigation start wait), a switch,
+ * off by default: the stock HMI start-up starts its CarPlay app right after
+ * Search, before navigation, instead of 22nd in its list. Sent as early=0|1
+ * with the switches; the keeper creates or removes startup-before-navi.enabled
+ * and lsd.sh points the HMI at the profile's reordered start-up list at the
+ * next PCM start. Unavailable with the wired package (no list there).
  */
 public final class Pcm4acPage {
     private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles",WAIT_POPUP="pcm4ac-page-waits",NAV_WAIT_POPUP="pcm4ac-page-navwaits";
     /* Item ids (rows[] index): 0-3 cluster controls, 4 cluster display
-     * profile, 5-10 the wireless and cluster switches in Flags.KEYS order
-     * (10 Wi-Fi video bundling, 0.8.4), 11 Connect Wireless CarPlay, 12 Version,
-     * 13 Wireless start wait, 14 Navigation start wait. ORDER is the list order:
+     * profile, 5-11 the wireless and cluster switches in Flags.KEYS order
+     * (10 Wi-Fi video bundling, 0.8.4; 11 CarPlay before navigation, 0.8.5),
+     * 12 Connect Wireless CarPlay, 13 Version, 14 Wireless start wait,
+     * 15 Navigation start wait. ORDER is the list order:
      * connect | cluster map, cluster view, cluster display, turn-by-turn | speed
      * limit, ETA, map zoom | vehicle data, app channel, motion, video bundling,
-     * start wait, navigation wait | version. */
-    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,AGGR=FLAG_ROW+5,PAIR=11,VERSION=12,WAIT=13,NAV_WAIT=14,ROWS=15;
-    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,AGGR,WAIT,NAV_WAIT,VERSION};
+     * start wait, navigation wait, CarPlay before navigation | version. */
+    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,AGGR=FLAG_ROW+5,EARLY=FLAG_ROW+6,PAIR=12,VERSION=13,WAIT=14,NAV_WAIT=15,ROWS=16;
+    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,AGGR,WAIT,NAV_WAIT,EARLY,VERSION};
     static final String INSTALL_RECORD="/mnt/persist/pcm4-carplay/installed";
     /** The install record's version and package, or null when absent or unreadable. */
     static String[] installed(String path) {
@@ -315,6 +323,8 @@ public final class Pcm4acPage {
             {"Experimental · next hotspot start","Experimentell · nächster WLAN-Start","Expérimental · prochain Wi-Fi","Sperimentale · prossimo avvio Wi-Fi","Experimental · próximo inicio Wi-Fi","实验性 · 下次热点启动后生效","實驗性 · 下次熱點啟動後生效","試験的 · 次回 Wi-Fi 起動後","Эксперимент · со след. запуска Wi-Fi"},
             {"Wireless start wait","WLAN-Startwartezeit","Attente démarrage sans fil","Attesa avvio wireless","Espera de inicio inalámbrico","无线启动等待","無線啟動等待","ワイヤレス開始待ち","Ожид. беспроводного вкл."},
             {"Navigation start wait","Navi-Startwartezeit","Attente démarrage navigation","Attesa avvio navigazione","Espera de inicio de navegación","导航启动等待","導航啟動等待","ナビ起動待ち","Ожид. запуска навигации"},
+            {"CarPlay before navigation","CarPlay vor Navigation","CarPlay avant la navigation","CarPlay prima della navigazione","CarPlay antes que la navegación","CarPlay 先于导航启动","CarPlay 先於導航啟動","ナビより先に CarPlay","CarPlay до навигации"},
+            {"Experimental · next PCM start","Experimentell · nächster PCM-Start","Expérimental · prochain démarrage PCM","Sperimentale · prossimo avvio PCM","Experimental · próximo inicio del PCM","实验性 · 下次 PCM 启动后生效","實驗性 · 下次 PCM 啟動後生效","試験的 · 次回 PCM 起動後","Эксперимент · со след. запуска PCM"},
             {"%s s · next start","%s s · nächster Start","%s s · prochain démarrage","%s s · prossimo avvio","%s s · próximo arranque","%s 秒 · 下次启动生效","%s 秒 · 下次啟動生效","%s 秒 · 次回起動時","%s с · при след. запуске"},
             {"%s s","%s s","%s s","%s s","%s s","%s 秒","%s 秒","%s 秒","%s с"},
             {"%s s (default)","%s s (Standard)","%s s (par défaut)","%s s (predefinito)","%s s (predeterminado)","%s 秒（默认）","%s 秒（預設）","%s 秒（標準）","%s с (по умолч.)"},
@@ -364,6 +374,7 @@ public final class Pcm4acPage {
                 case FLAG_ROW+3: return t("Map zoom");
                 case FLAG_ROW+4: return t("Turn guidance");
                 case AGGR: return t("Wi-Fi video bundling");
+                case EARLY: return t("CarPlay before navigation");
                 case VERSION: return t("Version");
                 case WAIT: return t("Wireless start wait");
                 case NAV_WAIT: return t("Navigation start wait");
@@ -632,6 +643,9 @@ public final class Pcm4acPage {
             // 0.8.4: Wi-Fi video bundling; only the wireless package starts the hotspot overlay.
             rows[AGGR].describe(wired?labels.t("Wireless CarPlay not installed"):labels.t("Experimental · next hotspot start"));
             rows[AGGR].setEnabled(!wired);
+            // 0.8.5: CarPlay before navigation; the reordered start-up list ships with the wireless package.
+            rows[EARLY].describe(wired?labels.t("Wireless CarPlay not installed"):labels.t("Experimental · next PCM start"));
+            rows[EARLY].setEnabled(!wired);
             // Unknown profile: only the first item stays live, to load the settings.
             rows[CLUSTER].setEnabled(!busy);
             for(int i=MODE;i<=ETA;i++)rows[i].setEnabled(known && !busy);
@@ -1211,9 +1225,10 @@ public final class Pcm4acPage {
          * (ClusterZoom reads the same state file); applies at the next zoom.
          * tbt (r4): iPhone route guidance on the cluster's navigation page
          * (ClusterTbt reads the same state file); applies within seconds.
-         * aggr (0.8.4): Wi-Fi video bundling; applies at the next hotspot start. */
-        static final String[] KEYS={"vehicle","eap","motion","zoom","tbt","aggr"};
-        static final boolean[] DEFAULTS={true,false,true,true,true,false};
+         * aggr (0.8.4): Wi-Fi video bundling; applies at the next hotspot start.
+         * early (0.8.5): CarPlay before navigation; applies at the next PCM start. */
+        static final String[] KEYS={"vehicle","eap","motion","zoom","tbt","aggr","early"};
+        static final boolean[] DEFAULTS={true,false,true,true,true,false,false};
         static final long PENDING_MS=15000L;
         static String statePath="/tmp/pcm4-flags-state",requestPath="/tmp/pcm4-flags-request";
         private final boolean[] pending=new boolean[KEYS.length],requested=new boolean[KEYS.length];

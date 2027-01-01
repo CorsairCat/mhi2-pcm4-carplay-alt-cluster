@@ -842,9 +842,15 @@ const UPLINK_WAIT_FALLBACK_MS: u64 = 75_000;
 /// TerminalMode, ~26s before HMI finishes booting and DSICarplay::startService
 /// is ready). Fails open after 35s from stream start (~t=46s) or immediately on
 /// an explicit manual HMI tap.
+///
+/// 0.8.5: the add-on's `/tmp/pcm4-carplay-app-started` (written when the stock
+/// CarPlay app enters its first state, the point where the stock wired path
+/// starts activating a cable phone) opens it as well. With "CarPlay before
+/// navigation" that is ~18-20 s instead of ~40 s; with the stock order it comes
+/// a few seconds before startupFinishedFlag. The SI's own settle still applies.
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 struct HmiStartupGate {
-    flag_path: std::path::PathBuf,
+    flags: Vec<(std::path::PathBuf, &'static str)>,
     started_ms: u64,
     ready: bool,
     logged_wait: bool,
@@ -852,9 +858,9 @@ struct HmiStartupGate {
 
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 impl HmiStartupGate {
-    fn new(flag_path: std::path::PathBuf, started_ms: u64) -> Self {
+    fn new(flags: Vec<(std::path::PathBuf, &'static str)>, started_ms: u64) -> Self {
         Self {
-            flag_path,
+            flags,
             started_ms,
             ready: false,
             logged_wait: false,
@@ -872,9 +878,9 @@ impl HmiStartupGate {
         if self.ready {
             return false;
         }
-        if self.flag_path.exists() {
+        if let Some((_, name)) = self.flags.iter().find(|(path, _)| path.exists()) {
             self.ready = true;
-            eprintln!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
+            eprintln!("[wireless-bt] HMI {name} seen; cold-boot connect enabled");
             return false;
         }
         if now_ms >= self.started_ms.saturating_add(HMI_WAIT_FALLBACK_MS) {
@@ -884,7 +890,7 @@ impl HmiStartupGate {
         }
         if !self.logged_wait {
             self.logged_wait = true;
-            eprintln!("[wireless-bt] deferring cold-boot connect until HMI startupFinishedFlag");
+            eprintln!("[wireless-bt] deferring cold-boot connect until the HMI CarPlay app starts or startupFinishedFlag");
         }
         true
     }
@@ -1836,7 +1842,10 @@ fn serve_stream_inner<
     let mut pause_reset_gen: Option<u32> = None;
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut hmi_gate = HmiStartupGate::new(
-        std::path::PathBuf::from("/tmp/startupFinishedFlag"),
+        vec![
+            (std::path::PathBuf::from("/tmp/pcm4-carplay-app-started"), "CarPlay app started"),
+            (std::path::PathBuf::from("/tmp/startupFinishedFlag"), "startupFinishedFlag"),
+        ],
         time_ms(),
     );
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
@@ -5721,9 +5730,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let flag = dir.join("startupFinishedFlag");
+        let app = dir.join("pcm4-carplay-app-started");
+        let flags = || vec![(app.clone(), "CarPlay app started"), (flag.clone(), "startupFinishedFlag")];
 
         // Waiting while flag is absent (even if carplay_settings exists elsewhere).
-        let mut gate = HmiStartupGate::new(flag.clone(), 5_000);
+        let mut gate = HmiStartupGate::new(flags(), 5_000);
         assert!(gate.is_waiting(5_000));
         assert!(gate.is_waiting(39_999));
 
@@ -5735,12 +5746,20 @@ mod tests {
         assert!(!gate.is_waiting(21_000));
 
         // Fallback opens at started_ms + 35_000 ms if flag never appears.
-        let mut fallback_gate = HmiStartupGate::new(flag.clone(), 10_000);
+        let mut fallback_gate = HmiStartupGate::new(flags(), 10_000);
         assert!(fallback_gate.is_waiting(44_999));
         assert!(!fallback_gate.is_waiting(45_000));
 
+        // 0.8.5: the CarPlay app started flag alone opens it too.
+        let mut app_gate = HmiStartupGate::new(flags(), 10_000);
+        assert!(app_gate.is_waiting(12_000));
+        std::fs::write(&app, b"").unwrap();
+        assert!(!app_gate.is_waiting(18_000));
+        let _ = std::fs::remove_file(&app);
+        assert!(!app_gate.is_waiting(18_001));
+
         // Explicit manual HMI tap opens the gate immediately.
-        let mut manual_gate = HmiStartupGate::new(flag, 10_000);
+        let mut manual_gate = HmiStartupGate::new(flags(), 10_000);
         assert!(manual_gate.is_waiting(12_000));
         manual_gate.mark_ready("manual HMI tap");
         assert!(!manual_gate.is_waiting(12_001));

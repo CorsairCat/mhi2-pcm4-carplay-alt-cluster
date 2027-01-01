@@ -33,6 +33,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from card_zip import checked_card, write_card
+import startup_order
 from gem_gate import gate_release_rule, gate_wireless_release
 from package import HERE, SD, digest
 from wired_names import FULL, KIT, OLD_NAME, gate_names, rename_tree, shell_text
@@ -70,6 +71,9 @@ SKIP_TRACK = "de/audi/app/combi/bap/app/audio/ServiceManagerAudio.class"
 CLUSTER_SOURCE = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi$ActiveDeviceStateListener.class",
                   "local/pcm4/Pcm4acClusterSource.class")
 # 0.6.15: boot audio hand-back (PatchBootAudio).
+# 0.8.5: the three PatchNavi classes (route guidance while CarPlay owns navigation), all or none.
+NAVI_GUARD = ("de/audi/app/terminalmode/NaviAppHandler.class", "de/audi/app/terminalmode/NaviAppHandler$1.class",
+              "de/audi/app/terminalmode/statemachine/StateHandlerImpl.class")
 LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
 BOOT_AUDIO = "local/pcm4/Pcm4acBootAudio.class"
 ZOOM_HELPER = "local/pcm4/ClusterZoom.class"
@@ -90,6 +94,8 @@ REGION_KEYS = {
     "hmi_addon_jar", "hmi_addon_sha256", "hmi_extra_class",
     "hmi_known_addon_sha256", "identity_nvss_video_sha256", "identity_nvmedia_audio_sha256",
     "identity_mm_ipod_sha256", "identity_iap2client_sha256", "identity_libutil_sha256", "identity_lsd_jxe_sha256",
+    # 0.8.5: the stock hmi_startup.json inside this profile's lsd.jxe, and the jxe's size.
+    "hmi_startup_stock", "hmi_startup_stock_sha256", "identity_lsd_jxe_size",
 }
 SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
                                                "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher", "mdnsd_wireless",
@@ -147,6 +153,9 @@ ALIGN = "pcm4ac-iap2-align.sh"
 WIFI_AP_FILES = ("pcm4ac-wifi-ap.sh", "pcm4ac-start-ap.sh", "pcm4ac-start-ap.stock")
 # 0.8.0: stock uaputl builds (first 8 hex digits of their sha256) with a patched copy.
 UAPUTL_BUILDS = ("5eac78c3", "e0bf1966")
+# 0.8.5: the reordered start-up list and the lsd.jxe size it was made for (STARTUP_DIR).
+STARTUP_LIST = "startup/hmi_startup.json"
+STARTUP_SIZE = "startup/lsd.jxe.size"
 START_AP_STOCK_SHA256 = "23efb658a8f734b10da67423ab72445db8555be38996527f45ece8b198e90f10"
 # 0.6.5 boot-time restore (pcm4-bootcard.sh, pcm4-restore.txt on the SD card):
 # the card-only restore files are installed under restore-kit/ so the restore
@@ -559,6 +568,12 @@ def package(region, output):
             or b"sys_cfg_scan_channels" in evidence or b"wifi-driver.txt" not in evidence):
         raise ValueError("collect-evidence.sh would copy secrets or lost the Wi-Fi driver section.")
 
+    # 0.8.5: CarPlay before navigation; lsd.sh uses these only while the setting is on.
+    if not re.fullmatch(r"[1-9][0-9]{6,8}", conf["identity_lsd_jxe_size"]):
+        raise ValueError(f"identity_lsd_jxe_size: {conf['identity_lsd_jxe_size']!r}")
+    put(files, PREFIX + STARTUP_LIST, startup_order.move(pinned(conf, "hmi_startup_stock")), DATA)
+    put(files, PREFIX + STARTUP_SIZE, f"{conf['identity_lsd_jxe_size']}\n".encode(), DATA)
+
     markers = conf["markers"].split(",")
     for name in markers:
         put(files, PREFIX + name, MARKERS[name], DATA)
@@ -573,7 +588,8 @@ def package(region, output):
             shell_gate(name, body)
     update_payload_manifest(files, tuple(n[len(PREFIX):] for n in binaries) + (BOOTCARD,)
                             + ((ALIGN,) if conf["iap2_align"] == "on" else ())
-                            + WIFI_AP_FILES + tuple(markers) + ("region.conf", conf["feature"]))
+                            + WIFI_AP_FILES + (STARTUP_LIST, STARTUP_SIZE)
+                            + tuple(markers) + ("region.conf", conf["feature"]))
     if carried - {name[len(PREFIX):] for name in files}:
         raise ValueError(f"Renamed files missing from this build: {sorted(carried - {n[len(PREFIX):] for n in files})}")
     update_payload_manifest(files, tuple(sorted(carried)))
@@ -631,6 +647,11 @@ def package(region, output):
             if not skip:
                 raise ValueError("The wired add-on has the PatchSkipTrack class without PatchSkip.")
             hooked.add(SKIP_TRACK)
+        # 0.8.5: all three PatchNavi classes or none.
+        navi = set(NAVI_GUARD) & set(built.namelist())
+        if navi and len(navi) != len(NAVI_GUARD):
+            raise ValueError(f"The wired add-on has only some PatchNavi classes: {sorted(navi)}")
+        hooked |= navi
         # 0.7.19: both cluster source classes or neither (PatchActivating).
         source = set(CLUSTER_SOURCE) & set(built.namelist())
         if len(source) == 1:
@@ -926,13 +947,48 @@ if [ -f /mnt/persist/pcm4-wireless/nav-wait.conf ] && [ -r /mnt/persist/pcm4-wir
 fi
 VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=$PCM4_NAV_WAIT"
 """
+# The 0.7.18-0.8.4 lsd.sh (STOCK_NAV_WAIT replaced + LSD_WATCHER): installed on cars now, a known variant.
+WIRED_LSD_0718 = "ebb6fb5aac937f14923787dd55b2309bb6669e15c50bb6e6e6c44cb820d26822"
+# 0.8.5: CarPlay before navigation (settings page -> keeper -> startup-before-navi.enabled).
+# The stock HMI reads hmi_startup.json from this folder when one is there (a stock unit has
+# none), else the copy inside lsd.jxe. With the setting on, the folder is the wireless
+# package's startup/, whose hmi_startup.json is this profile's stock list with TerminalMode
+# moved to right after Search (startup_order.py). Only when lsd.jxe is the stock one and
+# has the size that list was made for; a developer-mode unit or a unit with its own list
+# in lsd/ stays stock. A missing or broken file makes the HMI use the stock list.
+STOCK_HMI_STARTUP = b'VMOPTIONS="$VMOPTIONS -Dipl.config.dir.hmi_startup=$BASE_DIR/lsd"\n'
+STARTUP_DIR = "/mnt/app/root/pcm4-wireless/startup"
+LSD_HMI_STARTUP = f"""# PCM4 (0.8.5): CarPlay before navigation from the CarPlay settings page (stock: off).
+# Anything unexpected: the stock folder. /tmp/pcm4-startup-order says which was used.
+PCM4_STARTUP_DIR=$BASE_DIR/lsd
+PCM4_STARTUP_WHY=off
+if [ -f /mnt/persist/pcm4-wireless/startup-before-navi.enabled ]; then
+	PCM4_STARTUP_WHY=unchecked
+	if [ -f {STARTUP_DIR}/hmi_startup.json ] && [ -r {STARTUP_DIR}/hmi_startup.json ] &&
+		[ -r {STARTUP_DIR}/lsd.jxe.size ] && [ ! -f "$DEV_ACTIVATED" ] &&
+		[ ! -e $BASE_DIR/lsd/hmi_startup.json ] && [ -f $LSD_DIR/lsd.jxe ]; then
+		PCM4_STARTUP_SIZE=
+		{{ read PCM4_STARTUP_SIZE; }} 2>/dev/null < {STARTUP_DIR}/lsd.jxe.size
+		PCM4_STARTUP_NOW=$(ls -lL $LSD_DIR/lsd.jxe 2>/dev/null | awk 'NR == 1 && $5 ~ /^[0-9]+$/ {{ print $5 }}' 2>/dev/null)
+		PCM4_STARTUP_WHY="lsd.jxe size $PCM4_STARTUP_NOW, list for $PCM4_STARTUP_SIZE"
+		if [ -n "$PCM4_STARTUP_SIZE" ] && [ "$PCM4_STARTUP_NOW" = "$PCM4_STARTUP_SIZE" ]; then
+			PCM4_STARTUP_DIR={STARTUP_DIR}
+			PCM4_STARTUP_WHY="before navigation"
+		fi
+	fi
+fi
+echo "$PCM4_STARTUP_WHY" > /tmp/pcm4-startup-order 2>/dev/null
+VMOPTIONS="$VMOPTIONS -Dipl.config.dir.hmi_startup=$PCM4_STARTUP_DIR"
+""".encode()
 
 
 def replace_wired_lsd(files, record):
     """v0.6.7: the wired lsd.sh (the wired package) also starts
     the installed boot-time SD card check, after the j9 start. 0.7.18: it
-    also passes the kept Navigation start wait to the HMI. The v0.4.2 and the
-    0.6.7-0.7.17 wired lsd.sh stay known variants, so an installed one is an upgrade."""
+    also passes the kept Navigation start wait to the HMI. 0.8.5: it points the
+    HMI at the reordered start-up list when CarPlay before navigation is on. The
+    v0.4.2, 0.6.7-0.7.17 and 0.7.18-0.8.4 wired lsd.sh stay known variants, so an
+    installed one is an upgrade."""
     new = None
     path = FULL
     old, mode = files[path + WIRED_LSD]
@@ -944,9 +1000,17 @@ def replace_wired_lsd(files, record):
         raise ValueError("The v0.4.2 lsd.sh with the watcher is not the 0.6.7-0.7.17 one.")
     if old.count(STOCK_NAV_WAIT) != 1 or old.count(b"WAIT_FOR_MAP_AVAILABLE") != 1:
         raise ValueError("The wired lsd.sh does not set the stock navigation wait once.")
-    new = old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT) + LSD_WATCHER
+    if digest(old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT) + LSD_WATCHER) != WIRED_LSD_0718:
+        raise ValueError("The v0.4.2 lsd.sh with the navigation wait is not the 0.7.18-0.8.4 one.")
+    if old.count(STOCK_HMI_STARTUP) != 1 or old.count(b"-Dipl.config.dir.hmi_startup=") != 1:
+        raise ValueError("The wired lsd.sh does not set the stock start-up list folder once.")
+    if old.index(b"DEV_ACTIVATED=") > old.index(STOCK_HMI_STARTUP) or old.index(b"export LSD_DIR=") > old.index(STOCK_HMI_STARTUP):
+        raise ValueError("The wired lsd.sh sets DEV_ACTIVATED or LSD_DIR after the start-up list folder.")
+    new = old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT).replace(STOCK_HMI_STARTUP, LSD_HMI_STARTUP) + LSD_WATCHER
     if new.count(b"-DWAIT_FOR_MAP_AVAILABLE=") != 1:
         raise ValueError("The navigation wait is not set once.")
+    if new.count(b"-Dipl.config.dir.hmi_startup=") != 1:
+        raise ValueError("The start-up list folder is not set once.")
     new_digest = digest(new)
     files[path + WIRED_LSD] = (new, mode)
     manifest, mmode = files[path + "manifest"]
@@ -966,7 +1030,7 @@ def replace_wired_lsd(files, record):
     lines = registry.decode().splitlines()
     if f"{WIRED_LSD_PATH}|{WIRED_LSD_BASE}" not in lines:
         raise ValueError("The wired installer does not know the v0.4.2 wired lsd.sh.")
-    for known in (WIRED_LSD_0617, new_digest):
+    for known in (WIRED_LSD_0617, WIRED_LSD_0718, new_digest):
         if f"{WIRED_LSD_PATH}|{known}" not in lines:
             registry += f"{WIRED_LSD_PATH}|{known}\n".encode()
     files[REGISTRY] = (registry, rmode)

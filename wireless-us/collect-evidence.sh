@@ -69,6 +69,9 @@ hmi_copy() {
     hmi_copy pcm4-db-settings-b 20
     hmi_copy pcm4-boot-audio.log 60
     hmi_copy pcm4-pair-window.log 60
+    # 0.8.5: which start-up list lsd.sh used, and the route guidance guard.
+    hmi_copy pcm4-startup-order 3
+    hmi_copy pcm4-navi-guard.log 40
     # 0.6.5: stock start-up / last mode / display manager lines, if logged.
     echo '-- system log: start-up, last mode, display manager'
     if command -v sloginfo >/dev/null 2>&1; then

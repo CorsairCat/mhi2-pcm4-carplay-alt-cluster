@@ -73,6 +73,9 @@
 #     0.8.4: aggr=0|1 (Wi-Fi video bundling, off by default) creates or removes
 #     wifi-video-aggr.enabled; pcm4ac-start-ap.sh reads it at the next hotspot
 #     start. The state file gains aggr=N.
+#     0.8.5: early=0|1 (CarPlay before navigation, off by default) creates or
+#     removes startup-before-navi.enabled; lsd.sh reads it at the next PCM
+#     start. The state file gains early=N.
 #   - Motion calibration: /tmp/pcm4-motion-calibration (from the HMI; small,
 #     numbers only) is kept in motion-calibration; at boot the kept file is
 #     copied back to /tmp before the HMI looks for it.
@@ -563,12 +566,14 @@ flag_state() {
     z=1; [ ! -f "$state/cluster-zoom.disabled" ] || z=0
     t=1; [ ! -f "$state/cluster-tbt.disabled" ] || t=0
     a=0; [ ! -f "$state/wifi-video-aggr.enabled" ] || a=1
+    b=0; [ ! -f "$state/startup-before-navi.enabled" ] || b=1
     echo "vehicle=$v"
     echo "eap=$e"
     echo "motion=$m"
     echo "zoom=$z"
     echo "tbt=$t"
     echo "aggr=$a"
+    echo "early=$b"
     echo "wait=$(settle_wait)"
     echo "navwait=$(nav_wait)"
 }
@@ -581,6 +586,7 @@ keep_once() {
         apply_flag zoom cluster-zoom.disabled 0
         apply_flag tbt cluster-tbt.disabled 0
         apply_flag aggr wifi-video-aggr.enabled 1
+        apply_flag early startup-before-navi.enabled 1
         apply_wait
         apply_navwait
     fi
