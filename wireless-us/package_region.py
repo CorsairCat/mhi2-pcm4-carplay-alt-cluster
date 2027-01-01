@@ -460,7 +460,10 @@ def package(region, output):
     # Shared and region-built binaries.
     binaries = {
         DAEMON: arm_elf(pinned(shared, "daemon"), "wireless-daemon", (
-            b"CP_CAR_NAME_FILE", b"CP_EAP_SOCKET", b"CP_LOCATION_MOTION")),
+            b"CP_CAR_NAME_FILE", b"CP_EAP_SOCKET", b"CP_LOCATION_MOTION"),
+            # 0.8.4: no Wi-Fi tuning in the daemon (window 32 gone; bundling is the
+            # pcm4ac-start-ap.sh setting).
+            absent=(b"addbapara", b"aggrpriotbl")),
         HOOK: arm_elf(pinned(shared, "hook"), "libcarplay_hook.so", (
             b"nvmedia AAC-LC ready", b"two-finger touch: dio_manager touch report layout matches",
             b"voice input: Opus limited to the stock voice rate")),

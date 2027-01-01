@@ -84,7 +84,11 @@ lay_overlay() {
     }
     $link_cmd "$overlay" "$target" 2>/dev/null || { say "link over start-ap.sh failed; stock kept"; return 0; }
     if same_file "$target" "$overlay"; then
-        say "start-ap.sh overlay active (video aggregation table at each hotspot start)"
+        if [ -f "$state/wifi-video-aggr.enabled" ]; then
+            say "start-ap.sh overlay active (video bundling setting on: video aggregation table at each hotspot start)"
+        else
+            say "start-ap.sh overlay active (video bundling setting off: stock table)"
+        fi
     else
         say "start-ap.sh overlay did not take; stock kept"
     fi

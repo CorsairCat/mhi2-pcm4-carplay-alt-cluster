@@ -514,7 +514,7 @@ fn run() -> std::io::Result<()> {
     let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<wireless_daemon::native_api_mfi::NativeApiMfi>::default();
     #[cfg(not(target_os = "nto"))]
     let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<UnavailableAuth>::default();
-    // Keep Wi-Fi IE + WMM/TX power tuning daemon-lifetime (once per process, never
+    // Keep Wi-Fi IE + TX power tuning daemon-lifetime (once per process, never
     // torn down and re-applied mid-stream when btstack reconnects after iAP2 link dead).
     #[cfg(target_os = "nto")]
     let mut wifi_ie_guard: Option<WifiIeGuard> = None;
