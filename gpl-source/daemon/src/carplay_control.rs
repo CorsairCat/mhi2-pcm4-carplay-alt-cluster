@@ -370,6 +370,10 @@ fn run_task<O: ConnectorOps>(
                         if probe {
                             eprintln!("[carplay-control] peer {peer_key} reachability accepted");
                         } else {
+                            if crate::jp_devices::ENABLED && status == 200
+                                && spec.claim.get() == (spec.generation, StartOwner::WiFi) {
+                                crate::jp_devices::JP20_HTTP.store(spec.generation, Ordering::Release);
+                            }
                             eprintln!(
                                 "[carplay-control] connect accepted: HTTP {status} (peer {peer_key}, start claim Wi-Fi generation {:#x})",
                                 spec.generation

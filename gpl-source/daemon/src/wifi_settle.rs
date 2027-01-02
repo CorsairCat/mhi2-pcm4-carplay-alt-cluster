@@ -6,7 +6,8 @@
 //! within seconds. Every session that started 22 s or more after the join
 //! worked. Now an RFCOMM CarPlay offer waits until a station has been on the
 //! car's Wi-Fi for `SETTLE_MS` (seen by the 2 s `uap0 sta_list` sampler, so the
-//! real age is up to 2 s more), at most `MAX_HOLD_MS` from the first check.
+//! real age is up to 2 s more), at most `HOLD_EXTRA_MS` past the wait from the
+//! first check.
 //! The offer goes through the existing deferral path (defer_offer /
 //! resume_deferred), so the receiver is not started while it waits.
 //!
@@ -16,7 +17,11 @@
 //! 0.7.9: the wait is set on the CarPlay settings page (15, 10, 5 or 1 s; the
 //! root keeper writes `wifi-settle.conf`, `seconds=N`, next to the policy
 //! store). Read when a hold begins, so a change applies to the next start.
-//! The cap stays `MAX_HOLD_MS` past the wait. While a hold runs the stall
+//! The cap stays `HOLD_EXTRA_MS` past the wait.
+//!
+//! 0.8.5-rc2: the default (no file, or a value not offered) is 1 s, was 15 s.
+//! The 15 s came from the 0.7.0/0.7.1 CN first-session drops, whose logs also
+//! had the Bluetooth close 0.1 s after streaming that 0.7.1 fixed (handover.rs). While a hold runs the stall
 //! watchdog stands aside (`holding`): the phone's 0x4300 is waiting on us.
 //!
 //! Logged (no identifiers): when a station joins and leaves the car Wi-Fi with
@@ -25,8 +30,13 @@
 
 use std::sync::Mutex;
 
-pub(crate) const SETTLE_MS: u64 = 15_000;
-pub(crate) const MAX_HOLD_MS: u64 = 25_000;
+pub(crate) const SETTLE_MS: u64 = 1_000;
+// JP requires a real station. Keep the existing, separate join deadline
+// for slow association. Only the wait after association is shortened.
+const MAX_HOLD_MS: u64 = 25_000;
+/// How long past the wait a hold may last when the phone never settles
+/// (10 s, as 0.7.2-0.8.5-rc1: 25 s cap for the 15 s wait).
+pub(crate) const HOLD_EXTRA_MS: u64 = 10_000;
 /// The settings page offers these waits (seconds).
 pub(crate) const CHOICES: [u64; 4] = [1, 5, 10, 15];
 
@@ -184,7 +194,7 @@ impl WifiSettle {
             self.settle_ms = settle_ms.unwrap_or(SETTLE_MS);
         }
         let wait = self.wait_ms();
-        let cap = MAX_HOLD_MS - SETTLE_MS + wait;
+        let cap = wait + HOLD_EXTRA_MS;
         if age.is_some_and(|a| a >= wait) || now.saturating_sub(began) >= cap {
             self.released = Some(generation);
             self.held = None;
@@ -291,7 +301,7 @@ pub(crate) fn hold(generation: u32, now: u64) -> bool {
                 ),
                 None => eprintln!(
                     "[wifi-settle] generation {generation}: holding the CarPlay start; phone not on the car Wi-Fi yet (need {wait_s} s, at most {} s)",
-                    (MAX_HOLD_MS - SETTLE_MS) / 1000 + wait_s
+                    HOLD_EXTRA_MS / 1000 + wait_s
                 ),
             }
             true
@@ -336,10 +346,27 @@ mod tests {
     }
 
     #[test]
+    fn jp181_settle_only_after_association_and_never_after_expiry() {
+        for ms in [None, Some(1_000), Some(5_000), Some(10_000), Some(15_000)] {
+            let mut s = WifiSettle::default();
+            let delay = ms.unwrap_or(1_000);
+            assert_eq!(s.check_jp(1,Some(0),0,ms),Verdict::HoldBegan(None));
+            assert_eq!(s.check_jp(1,Some(1),24_999,None),Verdict::Holding);
+            assert_eq!(s.check_jp(1,Some(1),24_998+delay,None),Verdict::Holding);
+            assert_eq!(s.check_jp(1,Some(1),24_999+delay,None),
+                       Verdict::Released { held_ms:24_999+delay, age_ms:Some(delay) });
+            assert_eq!(s.check_jp(1,Some(0),41_000,ms),Verdict::HoldBegan(None));
+            assert_eq!(s.check_jp(1,Some(1),66_000,None),Verdict::Holding);
+            assert!(s.expired(1,66_000));
+        }
+    }
+
+    // Reproduce the original field timelines with the selectable 15 s policy.
+    #[test]
     fn jp8_black_screen_trace_requires_settle_before_start() {
         let mut s = WifiSettle::default();
         s.observe(Some(1), 93967);
-        assert!(matches!(s.check_jp(1,Some(1),99158,None),Verdict::HoldBegan(Some(_))));
+        assert!(matches!(s.check_jp(1,Some(1),99158,Some(15_000)),Verdict::HoldBegan(Some(_))));
         assert_eq!(s.check_jp(1,Some(1),108966,None),Verdict::Holding);
         assert!(matches!(s.check_jp(1,Some(1),108978,None),Verdict::Released{..}));
         assert_eq!(s.check_jp(1,Some(1),110734,None),Verdict::Done);
@@ -366,7 +393,7 @@ mod tests {
         assert!(!r.jp_tapped(1) && r.resume_deferred(1,true).is_none());
         r.reset(Some(2));
         r.defer_offer(2,vec![44]);
-        assert_eq!(s.check_jp(2,None,111000,None),Verdict::HoldBegan(None));
+        assert_eq!(s.check_jp(2,None,111000,Some(15_000)),Verdict::HoldBegan(None));
         assert!(r.jp_wait_for_station(2,true));
         assert_eq!(s.check_jp(2,Some(1),135000,None),Verdict::Holding);
         assert!(!s.expired(2,139000));
@@ -380,7 +407,7 @@ mod tests {
         let mut s = WifiSettle::default();
         s.observe(Some(0), 0);
         s.observe(Some(1), 44_000); // phone joins
-        assert_eq!(s.check(1, Some(1), 50_000), Verdict::HoldBegan(Some(6_000)));
+        assert_eq!(s.check_with(1, Some(1), 50_000, Some(15_000)), Verdict::HoldBegan(Some(6_000)));
         assert_eq!(s.check(1, Some(1), 58_999), Verdict::Holding);
         assert_eq!(
             s.check(1, Some(1), 59_000),
@@ -401,14 +428,15 @@ mod tests {
 
     #[test]
     fn configured_wait_parses_and_applies() {
-        assert_eq!(parse_settle_ms(None), 15_000);
+        assert_eq!(parse_settle_ms(None), 1_000);
         assert_eq!(parse_settle_ms(Some("seconds=5\n")), 5_000);
         assert_eq!(parse_settle_ms(Some("seconds=10")), 10_000);
         assert_eq!(parse_settle_ms(Some("seconds=1")), 1_000);
-        assert_eq!(parse_settle_ms(Some("seconds=2")), 15_000);
-        assert_eq!(parse_settle_ms(Some("seconds=7")), 15_000, "only the page's choices");
-        assert_eq!(parse_settle_ms(Some("seconds=0")), 15_000);
-        assert_eq!(parse_settle_ms(Some("junk")), 15_000);
+        assert_eq!(parse_settle_ms(Some("seconds=15")), 15_000);
+        assert_eq!(parse_settle_ms(Some("seconds=2")), 1_000);
+        assert_eq!(parse_settle_ms(Some("seconds=7")), 1_000, "only the page's choices");
+        assert_eq!(parse_settle_ms(Some("seconds=0")), 1_000);
+        assert_eq!(parse_settle_ms(Some("junk")), 1_000);
         let mut s = WifiSettle::default();
         s.observe(Some(0), 0);
         s.observe(Some(1), 10_000);
@@ -436,9 +464,24 @@ mod tests {
     }
 
     #[test]
+    fn default_wait_is_one_second() {
+        // 0.8.5-rc2: no file -> 1 s after the join; 11 s cap when the phone never joins.
+        let mut s = WifiSettle::default();
+        s.observe(Some(0), 0);
+        s.observe(Some(1), 10_000);
+        assert_eq!(s.check(1, Some(1), 10_300), Verdict::HoldBegan(Some(300)));
+        assert_eq!(s.check(1, Some(1), 10_999), Verdict::Holding);
+        assert_eq!(s.check(1, Some(1), 11_000), Verdict::Released { held_ms: 700, age_ms: Some(1_000) });
+        let mut s = WifiSettle::default();
+        assert_eq!(s.check(2, Some(0), 0), Verdict::HoldBegan(None));
+        assert_eq!(s.check(2, Some(0), 10_999), Verdict::Holding);
+        assert_eq!(s.check(2, Some(0), 11_000), Verdict::Released { held_ms: 11_000, age_ms: None });
+    }
+
+    #[test]
     fn hold_is_capped_when_the_phone_never_joins() {
         let mut s = WifiSettle::default();
-        assert_eq!(s.check(2, Some(0), 40_000), Verdict::HoldBegan(None));
+        assert_eq!(s.check_with(2, Some(0), 40_000, Some(15_000)), Verdict::HoldBegan(None));
         assert_eq!(s.check(2, Some(0), 64_999), Verdict::Holding);
         assert_eq!(s.check(2, Some(0), 65_000), Verdict::Released { held_ms: 25_000, age_ms: None });
     }
@@ -451,7 +494,7 @@ mod tests {
         assert_eq!(s.observe(Some(0), 30_000), Change::Left(30_000)); // phone left
         assert_eq!(s.observe(Some(1), 40_000), Change::Joined); // and came back
         assert_eq!(s.observe(Some(1), 41_000), Change::None);
-        assert_eq!(s.check(2, Some(1), 42_000), Verdict::HoldBegan(Some(2_000)));
+        assert_eq!(s.check_with(2, Some(1), 42_000, Some(15_000)), Verdict::HoldBegan(Some(2_000)));
         assert_eq!(s.check(2, Some(1), 55_000), Verdict::Released { held_ms: 13_000, age_ms: Some(15_000) });
     }
 }

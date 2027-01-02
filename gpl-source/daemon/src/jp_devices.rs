@@ -3,6 +3,10 @@
 use crate::{bt_reconnect::sdk_address, recovery};
 use std::{fs, io::Read, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
+// These are observations, never permission to connect. Synthetic generations
+// are unique for the lifetime of this process, including graft reconnects.
+pub(crate) static JP20_HTTP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static JP20_OWNER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub(crate) static SI_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) const RAM: &str = "/ramdisk/var/run/pcm4-wireless";
 pub(crate) const ENABLED: bool = option_env!("PCM4_JP_DEVICES").is_some();
@@ -13,6 +17,32 @@ fn read(path: &Path, max: u64) -> Option<String> {
     if !f.metadata().ok()?.is_file() {return None;}
     f.take(max+1).read_to_string(&mut body).ok()?;
     (body.len() <= max as usize).then(||body.trim().to_string())
+}
+
+// Same-boot fallback disconnect. The HMI writes this only under the
+// supervisor gate. Never treat a malformed refusal as permission to dial.
+#[cfg(any(target_os = "nto",test))]
+pub(crate) fn inherit_pause(dir: &Path, rejects: &mut crate::coordinator::Rejects) -> std::io::Result<bool> {
+    let file=dir.join("jp191-hold");
+    let meta=match fs::symlink_metadata(&file) {
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    let invalid=||std::io::Error::new(std::io::ErrorKind::InvalidData,"JP191 invalid manual hold");
+    if !meta.is_file() || meta.len()!=21 {return Err(invalid());}
+    let mut body=String::new();
+    fs::File::open(&file)?.take(22).read_to_string(&mut body)?;
+    let key=body.strip_suffix('\n').filter(|s|s.len()==20).ok_or_else(invalid)?;
+    // Rust's unsigned radix parser also accepts "+1". Require the exact
+    // shape written by the CAR page, including all five separators.
+    if !key.starts_with("bt:") || !key.as_bytes()[3..].iter().enumerate()
+        .all(|(i,b)| if i%3==2 {*b==b':'} else {b.is_ascii_hexdigit()}) {
+        return Err(invalid());
+    }
+    let addr=sdk_address(key).ok_or_else(invalid)?;
+    rejects.reject(addr,crate::coordinator::RejectReason::PopupThisDrive,"JP191");
+    fs::remove_file(file)?;
+    Ok(true)
 }
 
 pub(crate) fn preferred(policy: &Path) -> Option<String> {
@@ -128,6 +158,28 @@ mod tests {
         let policy=dir.join("wireless_policy.conf");
         fs::write(&policy,format!("auto=1\nwireless=1\nlast_used={A}\nknown={B}\n")).unwrap();
         (dir,policy)
+    }
+    #[test]
+    fn jp191_manual_hold_is_private_and_one_shot() {
+        let (d,_)=fixture("hold");
+        let f=d.join("jp191-hold");
+        let mut r=crate::coordinator::Rejects::default();
+        assert!(!inherit_pause(&d,&mut r).unwrap());
+        for data in [format!("{A} {B}"),format!("{A} "),format!("{A}\\n"),format!("{}\n",A.replace("AB","XZ")),format!("{}\n",A.replace("01","+1")),format!("{}\n",A.replace("AB","+B"))] {
+            fs::write(&f,data).unwrap();
+            assert!(inherit_pause(&d,&mut r).is_err() && !r.contains(sdk_address(A).unwrap()));
+        }
+        fs::write(&f,format!("{A}\n")).unwrap();
+        assert!(inherit_pause(&d,&mut r).unwrap());
+        assert!(r.contains(sdk_address(A).unwrap()) && !r.contains(sdk_address(B).unwrap()));
+        assert!(!inherit_pause(&d,&mut r).unwrap());
+        #[cfg(unix)] {
+            let other=d.join("old");
+            fs::write(&other,format!("{B}\n")).unwrap();
+            std::os::unix::fs::symlink(&other,&f).unwrap();
+            assert!(inherit_pause(&d,&mut r).is_err());
+        }
+        fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn jp14_streaming_and_pause_order(){

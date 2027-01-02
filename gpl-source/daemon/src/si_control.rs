@@ -179,10 +179,16 @@ struct WiredWatch {
     pending: Option<u32>,
     manual_counter: u32,
     manual_pending: Option<u32>,
+    release_time: Option<Instant>,
 }
 impl WiredWatch {
     fn observe(&mut self, reply: &Reply) {
         self.wired_active = reply.wired_active;
+        if reply.wired_active || self.epoch != reply.epoch || self.manual_counter != reply.manual_connect {
+            self.release_time = None;
+        } else if self.counter != reply.wired_release && crate::jp_devices::ENABLED {
+            self.release_time = Some(Instant::now());
+        }
         if self.epoch != reply.epoch {
             self.epoch = reply.epoch;
             self.counter = reply.wired_release;
@@ -381,6 +387,49 @@ struct Binding {
     awaiting_restart_start: bool,
     ready_at: Instant,
 }
+#[derive(Clone)]
+struct PostUsb {
+    release:u32,
+    manual:u32,
+    since:Option<Instant>,
+}
+
+// Action 2 starts a continuous wait after HTTP success. Action 4 abandons
+// the fast path, 5 asks the existing idle-only cancellation path to recheck.
+#[inline(never)]
+extern "C" fn jp20_idle_action(g:u32, http:u32, owner:u32, age:u32)->u32 {
+    if g<=0x8000_0000 {return 4;}
+    if age==u32::MAX {
+        if g==http && g==owner {2} else {0}
+    } else if g!=http || g!=owner {4}
+    else if age>=12000 {5} else {0}
+}
+impl PostUsb {
+    fn check(&mut self,now:Instant,g:u32,unchanged:bool,http:u32,owner:u32)->u32 {
+        if !unchanged {return 4;}
+        let age=self.since.map_or(u32::MAX,|t|now.saturating_duration_since(t)
+            .as_millis().min((u32::MAX-1) as u128) as u32);
+        let action=jp20_idle_action(g,http,owner,age);
+        if action==2 {self.since=Some(now);}
+        action
+    }
+}
+#[test]
+fn jp20_accepted_usb_wait_is_continuous_and_owned() {
+    let g=0x8000_0001;
+    let mut p=PostUsb{release:3,manual:4,since:None};
+    let now=Instant::now();
+    assert_eq!(p.check(now,g,true,0,g),0);
+    assert_eq!(p.check(now,g,true,g,0),0);
+    assert_eq!(p.check(now,g,true,g,g),2);
+    assert_eq!(p.check(now+Duration::from_millis(11999),g,true,g,g),0);
+    let due=now+Duration::from_secs(12);
+    assert_eq!(p.check(due,g,false,g,g),4);
+    assert_eq!(p.check(due,g,true,g,g+1),4);
+    assert_eq!(p.check(due,g,true,g+1,g),4);
+    assert_eq!(p.check(due,g,true,g,g),5);
+    assert_eq!(jp20_idle_action(1,1,1,13000),4);
+}
 /// A watchdog may replace the first child, but admission cannot follow a crash loop.
 #[derive(Default)]
 struct AdmissionChild {
@@ -578,6 +627,7 @@ pub struct SiReceiverControl {
     cleanup_retry_at: Instant,
     cleanup_reissues: u32,
     idle_live_since: Option<Instant>,
+    post_usb: Option<PostUsb>,
 }
 impl SiReceiverControl {
     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
@@ -602,6 +652,7 @@ impl SiReceiverControl {
             cleanup_retry_at: Instant::now(),
             cleanup_reissues: 0,
             idle_live_since: None,
+            post_usb: None,
         })
     }
     fn update_receipt(&mut self, streaming: bool) {
@@ -818,6 +869,17 @@ impl SiReceiverControl {
             } else {
                 None
             }
+        });
+        // A release belongs to exactly one fresh admission. Don't reuse it on
+        // a watchdog replacement, manual connection, or a later retry.
+        self.post_usb = self.client.wired.lock().ok().and_then(|mut w| {
+            let edge=w.release_time.take()?;
+            if generation <= 0x8000_0000 || edge.elapsed()>Duration::from_secs(12)
+                || w.wired_active || existing!=0 || prev_binding.is_some() || w.manual_pending.is_some() {
+                return None;
+            }
+            eprintln!("[JP20] usb action=1 elapsed=0");
+            Some(PostUsb {release:w.counter, manual:w.manual_counter, since:None})
         });
         let mut binding = Binding {
             peer,
@@ -1392,6 +1454,13 @@ impl ReceiverControl for SiReceiverControl {
 
     fn poll(&mut self) -> io::Result<ReceiverPhase> {
         let phase = self.poll_binding();
+        if !matches!(phase, Ok(ReceiverPhase::Waiting)) && self.post_usb.take().is_some() {
+            let action = match phase {
+                Ok(ReceiverPhase::Connecting | ReceiverPhase::Streaming) => 3,
+                _ => 4,
+            };
+            eprintln!("[JP20] usb action={action} elapsed=0");
+        }
         if MapTrial::enabled() {
             self.jp_map.tick(MapTrial::root(),Instant::now());
             if matches!(phase,Ok(ReceiverPhase::Connecting | ReceiverPhase::Streaming))
@@ -1617,14 +1686,39 @@ impl SiReceiverControl {
         /* Must exceed the daemon's 2x25s AwaitingMedia retry + bounce schedule (50s) so
          * Retry #2 gets its full 25s window and Attempt #3 can cleanly bounce the receiver.
          * Only triggers on truly idle Waiting (0), never during active AirPlay SETUP (5). */
-        let startup_idle =
-            phase == ReceiverPhase::Waiting && binding.ready_at.elapsed() > Duration::from_secs(55);
+        let mut fast=false;
+        if phase == ReceiverPhase::Waiting && let Some(ref mut gate)=self.post_usb {
+            let g=binding.caller_link;
+            let unchanged=state.wired_release==gate.release && state.manual_connect==gate.manual
+                && !state.wired_active && state.epoch==binding.epoch && state.child!=0;
+            let now=Instant::now();
+            let decision=gate.check(now, g, unchanged,
+                crate::jp_devices::JP20_HTTP.load(std::sync::atomic::Ordering::Acquire),
+                crate::jp_devices::JP20_OWNER.load(std::sync::atomic::Ordering::Acquire));
+            if decision!=0 {
+                let elapsed=gate.since.map_or(0,|a| now.duration_since(a).as_millis());
+                eprintln!("[JP20] usb action={decision} elapsed={elapsed}");
+            }
+            if decision==4 || decision==5 {self.post_usb=None;}
+            if decision==5 {
+                // Last observation is serialized against START by the receiver's
+                // idle-only stop below. Never switch phone, re-dial or force a stop.
+                fast=crate::jp_devices::JP20_OWNER.load(std::sync::atomic::Ordering::Acquire)==g
+                    && !Path::new(crate::jp_devices::RAM).join("jp-request").exists()
+                    && !Path::new(crate::jp_devices::RAM).join("jp191-hold").exists();
+                if !fast {eprintln!("[JP20] usb action=4 elapsed=0");}
+            }
+        }
+        let startup_idle = phase == ReceiverPhase::Waiting &&
+            (fast || binding.ready_at.elapsed() > Duration::from_secs(55));
+        if crate::jp_devices::ENABLED && startup_idle && !fast {eprintln!("[JP20] usb action=8 elapsed={}",binding.ready_at.elapsed().as_millis());}
         if phase == ReceiverPhase::Ended || startup_idle {
             // Serialized idle-stop checks the context again; a newly arriving
             // media SETUP wins over the startup timeout, never forcibly drains.
             if !already_stopped {
                 match self.receiver.stop(binding.link) {
                     Ok(()) => {
+                        if fast {eprintln!("[JP20] usb action=6 elapsed=0");}
                         if MapTrial::enabled() && startup_idle && pid_alive(binding.child) {
                             self.jp_map.finish(MapTrial::root(),binding.epoch,binding.link,binding.session,true);
                         }
@@ -1633,6 +1727,7 @@ impl SiReceiverControl {
                     // pre-RECORD deadline remains authoritative; do not emit
                     // an error or cancel a context merely for existing.
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        if fast {eprintln!("[JP20] usb action=7 elapsed=0");}
                         return Ok(ReceiverPhase::Waiting);
                     }
                     Err(error) if is_bad_request(&error) => (),

@@ -64,7 +64,8 @@ HOOKED = {
 HELPERS = (b"local/pcm4/Pcm4acSmiProbe", b"local/pcm4/Pcm4acWirelessFix", b"local/pcm4/Pcm4acBluetoothProbe",
            b"local/pcm4/Pcm4acVehicleData", b"local/pcm4/ClusterZoom", b"local/pcm4/Pcm4acBootAudio",
            b"local/pcm4/Pcm4acPairWindow", b"local/pcm4/Pcm4acCarplaySkip",   # 0.7.17: cluster skip (CN family)
-           b"local/pcm4/Pcm4acClusterSource")   # 0.7.19: cluster CarPlay source (wireless)
+           b"local/pcm4/Pcm4acClusterSource",   # 0.7.19: cluster CarPlay source (wireless)
+           b"local/pcm4/Pcm4acNaviGuard")   # 0.8.5: route guidance while CarPlay owns navigation
 
 ARM = (b"\x7fELF\x01\x01", b"\x28\x00")
 UNAVAILABLE = re.compile(rb"\b(?:cmp|date|hexdump|od|printf|rmdir|tr|xxd)\b")
@@ -200,9 +201,18 @@ def check_jar(jar):
     for marker in (b"/tmp/pcm4-flags-request", b"/tmp/pcm4-flags-state", b"Vehicle data",
                    b"Car app", b"Motion data", b"Turn guidance",  # 0.6.7 short labels
                    b"Wireless start wait",  # 0.7.9 row; 0.7.11 shipped without it (stale base jar)
-                   b"Navigation start wait", b"navwait"):  # 0.7.18 row
+                   b"Navigation start wait", b"navwait",  # 0.7.18 row
+                   b"Wi-Fi video bundling", b"aggr",  # 0.8.4 switch
+                   b"CarPlay before navigation", b"early"):  # 0.8.5 switch
         if marker not in page:
             raise ValueError(f"{jar}: Pcm4acPage lacks {marker.decode()!r}.")
+    # 0.8.5: the CarPlay app started flag (daemon start gate) and the route guidance guard.
+    _require(jar, PROBE, classes[PROBE], (b"/tmp/pcm4-carplay-app-started",))
+    guard = "local/pcm4/Pcm4acNaviGuard.class"
+    if guard not in classes:
+        raise ValueError(f"{jar}: {guard} is missing.")
+    guards = b"".join(body for name, body in classes.items() if name.startswith("local/pcm4/Pcm4acNaviGuard"))
+    _require(jar, guard, guards, (b"/mnt/persist/pcm4-wireless/startup-before-navi.enabled", b"stopRouteGuidance"))
 
 
 def helpers_for(files, jar, extra):

@@ -847,9 +847,15 @@ const UPLINK_WAIT_FALLBACK_MS: u64 = 75_000;
 /// TerminalMode, ~26s before HMI finishes booting and DSICarplay::startService
 /// is ready). Fails open after 35s from stream start (~t=46s) or immediately on
 /// an explicit manual HMI tap.
+///
+/// 0.8.5: the add-on's `/tmp/pcm4-carplay-app-started` (written when the stock
+/// CarPlay app enters its first state, the point where the stock wired path
+/// starts activating a cable phone) opens it as well. With "CarPlay before
+/// navigation" that is ~18-20 s instead of ~40 s; with the stock order it comes
+/// a few seconds before startupFinishedFlag. The SI's own settle still applies.
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 struct HmiStartupGate {
-    flag_path: std::path::PathBuf,
+    flags: Vec<(std::path::PathBuf, &'static str)>,
     started_ms: u64,
     ready: bool,
     logged_wait: bool,
@@ -857,9 +863,9 @@ struct HmiStartupGate {
 
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 impl HmiStartupGate {
-    fn new(flag_path: std::path::PathBuf, started_ms: u64) -> Self {
+    fn new(flags: Vec<(std::path::PathBuf, &'static str)>, started_ms: u64) -> Self {
         Self {
-            flag_path,
+            flags,
             started_ms,
             ready: false,
             logged_wait: false,
@@ -877,9 +883,9 @@ impl HmiStartupGate {
         if self.ready {
             return false;
         }
-        if self.flag_path.exists() {
+        if let Some((_, name)) = self.flags.iter().find(|(path, _)| path.exists()) {
             self.ready = true;
-            eprintln!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
+            eprintln!("[wireless-bt] HMI {name} seen; cold-boot connect enabled");
             return false;
         }
         if now_ms >= self.started_ms.saturating_add(HMI_WAIT_FALLBACK_MS) {
@@ -889,7 +895,7 @@ impl HmiStartupGate {
         }
         if !self.logged_wait {
             self.logged_wait = true;
-            eprintln!("[wireless-bt] deferring cold-boot connect until HMI startupFinishedFlag");
+            eprintln!("[wireless-bt] deferring cold-boot connect until the HMI CarPlay app starts or startupFinishedFlag");
         }
         true
     }
@@ -1858,6 +1864,11 @@ fn serve_stream_inner<
     let mut jp_pair = jp_devices::PairSettle::default();
     let mut jp_redials = jp_devices::JoinRetry::default();
     let mut rejects = coordinator::Rejects::default();
+    #[cfg(target_os = "nto")]
+    if jp_devices::ENABLED && jp_devices::inherit_pause(std::path::Path::new(jp_devices::RAM), &mut rejects)? {
+        bt_reconnect.set_rejected(rejects.addresses());
+        eprintln!("[JP191] recovery action=5 reason=0 round=0");
+    }
     // 0.6.17 (as 0.7.23): phones that reported CarPlay unavailable or declined
     // (0x4E0D Unavailable, 0x4300 available=false) this drive. Only the stall
     // watchdog reads it (no stall probe or redial); the dialler and a phone offer
@@ -1889,7 +1900,10 @@ fn serve_stream_inner<
     let mut pause_reset_gen: Option<u32> = None;
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut hmi_gate = HmiStartupGate::new(
-        std::path::PathBuf::from("/tmp/startupFinishedFlag"),
+        vec![
+            (std::path::PathBuf::from("/tmp/pcm4-carplay-app-started"), "CarPlay app started"),
+            (std::path::PathBuf::from("/tmp/startupFinishedFlag"), "startupFinishedFlag"),
+        ],
         time_ms(),
     );
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
@@ -1909,6 +1923,7 @@ fn serve_stream_inner<
     let mut streamed_this_drive = false;
     // The car came out of In-Use (wired) into Available: the search is the release one.
     let mut after_wired_release = false;
+    let mut jp20_automatic=None::<u32>;
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
     // 0.8.4-rc2: one start request per attempt (carplay_control::StartClaim).
@@ -3013,8 +3028,12 @@ fn serve_stream_inner<
                 Some(jp_devices::Action::Dial(key)) => {
                     if let Some(addr) = bt_reconnect::sdk_address(&key)
                         && !deleted_this_trip.contains(&addr) {
-                        rejects.clear(addr, &key, "JP CAR tap");
-                        eprintln!("[JP14] manual resume");
+                        // JP19: the supervisor may forget a past pause only on explicit
+                        // re-admission of that peer with no other outstanding refusals.
+                        let paused = matches!(rejects.reason(addr), Some(coordinator::RejectReason::PopupThisDrive));
+                        let cleared = rejects.clear(addr, &key, "JP CAR tap");
+                        eprintln!("[JP14] manual resume cleared={} remaining={}",
+                            u8::from(paused && cleared), rejects.addresses().len());
                         stall_unavailable.retain(|p| *p != addr);
                         bt_reconnect.set_rejected(rejects.addresses());
                         bt_runtime.clear_fallback(&key);
@@ -3024,6 +3043,8 @@ fn serve_stream_inner<
                     }
                 }
                 Some(jp_devices::Action::Pause(key)) => {
+                    jp20_automatic=None;
+                    jp_devices::JP20_OWNER.store(0, std::sync::atomic::Ordering::Release);
                     if let Some(addr) = bt_reconnect::sdk_address(&key) {
                         rejects.reject(addr, coordinator::RejectReason::PopupThisDrive, &key);
                         eprintln!("[JP14] manual pause");
@@ -3201,6 +3222,7 @@ fn serve_stream_inner<
                                     "[wireless-recovery] probing {:?} (generation {generation:#x})",
                                     keys
                                 );
+                                jp20_automatic=(!lost_link.has_manual_priority()).then_some(generation);
                                 connector.probe_any(config.clone(), keys, generation);
                             }
                         }
@@ -3478,6 +3500,19 @@ fn serve_stream_inner<
             if !rfcomm_disconnecting {
                 stream.write_all(&frame.encode()?)?;
             }
+        }
+        // Only an accepted Wi-Fi start still owned by the automatic synthetic
+        // session may shorten an idle wait. BT, UI decisions and USB always win.
+        if jp_devices::ENABLED {
+            let (g, source) = start_claim.get();
+            let eligible = jp20_automatic==Some(g) && source == carplay_control::StartOwner::WiFi
+                && lost_link.active_generation() == Some(g)
+                && lost_link.active_peer().is_some_and(|p| !jp_rejected(&rejects, &p.key))
+                && !lost_link.has_manual_priority() && !awaiting_user && !waiting_for_hmi
+                && !waiting_for_bss_now && !receiver.is_standby() && !receiver.is_wired_active()
+                && !receiver.is_streaming() && !receiver.cleanup_pending()
+                && tunnel.generation().is_none();
+            jp_devices::JP20_OWNER.store(if eligible {g} else {0}, std::sync::atomic::Ordering::Release);
         }
         // 0.8.0: the phone lifecycle (log, and the budgets reset on Steady).
         {
@@ -5895,9 +5930,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let flag = dir.join("startupFinishedFlag");
+        let app = dir.join("pcm4-carplay-app-started");
+        let flags = || vec![(app.clone(), "CarPlay app started"), (flag.clone(), "startupFinishedFlag")];
 
         // Waiting while flag is absent (even if carplay_settings exists elsewhere).
-        let mut gate = HmiStartupGate::new(flag.clone(), 5_000);
+        let mut gate = HmiStartupGate::new(flags(), 5_000);
         assert!(gate.is_waiting(5_000));
         assert!(gate.is_waiting(39_999));
 
@@ -5909,12 +5946,20 @@ mod tests {
         assert!(!gate.is_waiting(21_000));
 
         // Fallback opens at started_ms + 35_000 ms if flag never appears.
-        let mut fallback_gate = HmiStartupGate::new(flag.clone(), 10_000);
+        let mut fallback_gate = HmiStartupGate::new(flags(), 10_000);
         assert!(fallback_gate.is_waiting(44_999));
         assert!(!fallback_gate.is_waiting(45_000));
 
+        // 0.8.5: the CarPlay app started flag alone opens it too.
+        let mut app_gate = HmiStartupGate::new(flags(), 10_000);
+        assert!(app_gate.is_waiting(12_000));
+        std::fs::write(&app, b"").unwrap();
+        assert!(!app_gate.is_waiting(18_000));
+        let _ = std::fs::remove_file(&app);
+        assert!(!app_gate.is_waiting(18_001));
+
         // Explicit manual HMI tap opens the gate immediately.
-        let mut manual_gate = HmiStartupGate::new(flag, 10_000);
+        let mut manual_gate = HmiStartupGate::new(flags(), 10_000);
         assert!(manual_gate.is_waiting(12_000));
         manual_gate.mark_ready("manual HMI tap");
         assert!(!manual_gate.is_waiting(12_001));
