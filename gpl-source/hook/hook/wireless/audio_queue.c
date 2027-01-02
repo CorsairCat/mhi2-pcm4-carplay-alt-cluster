@@ -24,6 +24,9 @@ struct cp_audio_queue {
     uint32_t cursor, input_end;
     unsigned pcm_frames, pcm_offset;
     uint32_t pcm_stamp;
+    uint64_t gap_at_ns[CP_AUDIO_GAP_LOG];
+    uint32_t gap_len[CP_AUDIO_GAP_LOG];
+    uint32_t gap_count;   /* gaps begun; atomic, the entry is written first */
     int16_t pcm[CP_AUDIO_SAMPLES_MAX];
     struct au au[AU_COUNT];
     /* A permutation of all slots: [0,count) is timestamp ordered, the
@@ -68,6 +71,24 @@ void cp_audio_queue_get_stats(const cp_audio_queue *q, struct cp_audio_queue_sta
     if (!out) return;
     if (!q) { memset(out, 0, sizeof(*out)); return; }
     *out = q->stats;
+}
+unsigned cp_audio_queue_take_gaps(cp_audio_queue *q, uint32_t *cursor,
+                                  uint64_t *at_ns, uint32_t *frames, unsigned max)
+{
+    uint32_t end, first;
+    unsigned n = 0;
+    if (!q || !cursor || !at_ns || !frames || !max) return 0;
+    end = __atomic_load_n(&q->gap_count, __ATOMIC_ACQUIRE);
+    first = *cursor;
+    if ((int32_t)(end - first) < 0) first = end;   /* a new queue restarted at 0 */
+    if (end - first > CP_AUDIO_GAP_LOG) first = end - CP_AUDIO_GAP_LOG;
+    if (end - first > max) first = end - max;
+    for (; first != end; ++first, ++n) {
+        at_ns[n] = q->gap_at_ns[first % CP_AUDIO_GAP_LOG];
+        frames[n] = q->gap_len[first % CP_AUDIO_GAP_LOG];
+    }
+    *cursor = end;
+    return n;
 }
 uint32_t cp_audio_queue_take_decode_max(cp_audio_queue *q)
 {
@@ -159,12 +180,18 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
     return 0;
 }
 static void emit_gap_silence(struct cp_audio_queue *q, int16_t *out,
-                             unsigned n, unsigned channels)
+                             unsigned n, unsigned channels, uint64_t now)
 {
+    uint32_t g = q->gap_count;
     if (!q->in_gap) {
         q->in_gap = 1;
         q->stats.gap_events++;
+        q->gap_at_ns[g % CP_AUDIO_GAP_LOG] = now;
+        q->gap_len[g % CP_AUDIO_GAP_LOG] = 0;
+        __atomic_store_n(&q->gap_count, g + 1u, __ATOMIC_RELEASE);
+        g++;
     }
+    if (g) q->gap_len[(g - 1u) % CP_AUDIO_GAP_LOG] += n;
     q->stats.gap_frames += n;
     if (n && (q->last_sample[0] || q->last_sample[1])) {
         unsigned ramp = n < RAMP_FRAMES ? n : RAMP_FRAMES;
@@ -205,7 +232,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             }
             if(gap>0) {
                 n=(uint32_t)gap;if(n>remaining)n=(unsigned)remaining;
-                emit_gap_silence(q,out,n,channels);
+                emit_gap_silence(q,out,n,channels,now);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
             }
             q->in_gap=0;
@@ -292,7 +319,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
              * the remaining gap slots that still have time before playout. */
             if (ahead>0) {
                 n=(uint32_t)ahead;if(n>remaining)n=(unsigned)remaining;
-                emit_gap_silence(q,out,n,channels);
+                emit_gap_silence(q,out,n,channels,now);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
             }
             /* Never feed a retransmitted/overlapping AU to a predictive

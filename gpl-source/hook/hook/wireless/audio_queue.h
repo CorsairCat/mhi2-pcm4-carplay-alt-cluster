@@ -24,6 +24,12 @@ void cp_audio_queue_reset(cp_audio_queue *queue);
 void cp_audio_queue_get_stats(const cp_audio_queue *queue, struct cp_audio_queue_stats *out);
 /* rc5: returns the slowest decode since the previous call and starts a new period. */
 uint32_t cp_audio_queue_take_decode_max(cp_audio_queue *queue);
+/* 0.8.5-rc6: start time (the read clock, ns) and length (frames) of the gaps
+ * that began since the caller's *cursor, at most max of the latest ones.
+ * Written by the output thread without a lock: log use only. */
+#define CP_AUDIO_GAP_LOG 8u
+unsigned cp_audio_queue_take_gaps(cp_audio_queue *queue, uint32_t *cursor,
+                                  uint64_t *at_ns, uint32_t *frames, unsigned max);
 /* Timestamps are in negotiated sample-rate units, time in monotonic ns.
  * Calls are serialized by the owning stream, never by an audio device lock. */
 int cp_audio_queue_put(cp_audio_queue *queue, uint32_t timestamp,
