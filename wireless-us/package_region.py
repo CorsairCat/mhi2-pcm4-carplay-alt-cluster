@@ -931,10 +931,11 @@ fi
 """.encode()
 # The 0.6.7-0.7.17 lsd.sh (v0.4.2 + LSD_WATCHER): installed on cars now, so a known variant.
 WIRED_LSD_0617 = "a6609df058807e06f213060e6650fc81875f342ae651709cd730f9ea56b0a94f"
-# 0.7.18: Navigation start wait (settings page -> keeper -> nav-wait.conf). The stock HMI
-# start-up waits up to WAIT_FOR_MAP_AVAILABLE ms for navigation before it starts the rest of
-# the HMI; the stock lsd.sh sets it to 20000 once. That line is replaced by these, which set
-# it once to the kept value (else 20000); navigation still loads after a shorter wait.
+# 0.7.18-0.8.5: Navigation start wait (settings page -> keeper -> nav-wait.conf). The stock
+# HMI start-up waits up to WAIT_FOR_MAP_AVAILABLE ms for navigation; the stock lsd.sh sets it
+# to 20000 once, and 0.7.18-0.8.5 replaced that line with LSD_NAV_WAIT. Removed in 0.8.6 (no
+# gain in the car): the stock line stays. LSD_NAV_WAIT is kept only to recognise the
+# 0.7.18-0.8.5 lsd.sh installed on cars.
 STOCK_NAV_WAIT = b'VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=20000"\n'
 LSD_NAV_WAIT = b"""# PCM4 (0.7.18): Navigation start wait from the CarPlay settings page (stock 20000 ms).
 # No file, an unreadable file or any other value: stock. Built-ins only.
@@ -950,6 +951,8 @@ VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=$PCM4_NAV_WAIT"
 """
 # The 0.7.18-0.8.4 lsd.sh (STOCK_NAV_WAIT replaced + LSD_WATCHER): installed on cars now, a known variant.
 WIRED_LSD_0718 = "ebb6fb5aac937f14923787dd55b2309bb6669e15c50bb6e6e6c44cb820d26822"
+# The 0.8.5 lsd.sh (0.7.18 + LSD_HMI_STARTUP): installed on cars now, a known variant.
+WIRED_LSD_085 = "28bf0e44c54cd5b1d4bf75ab79a8a4a767827b6f8f8e46c184cb269e28c3e2e6"
 # 0.8.5: CarPlay before navigation (settings page -> keeper -> startup-before-navi.enabled).
 # The stock HMI reads hmi_startup.json from this folder when one is there (a stock unit has
 # none), else the copy inside lsd.jxe. With the setting on, the folder is the wireless
@@ -985,11 +988,11 @@ VMOPTIONS="$VMOPTIONS -Dipl.config.dir.hmi_startup=$PCM4_STARTUP_DIR"
 
 def replace_wired_lsd(files, record):
     """v0.6.7: the wired lsd.sh (the wired package) also starts
-    the installed boot-time SD card check, after the j9 start. 0.7.18: it
-    also passes the kept Navigation start wait to the HMI. 0.8.5: it points the
-    HMI at the reordered start-up list when CarPlay before navigation is on. The
-    v0.4.2, 0.6.7-0.7.17 and 0.7.18-0.8.4 wired lsd.sh stay known variants, so an
-    installed one is an upgrade."""
+    the installed boot-time SD card check, after the j9 start. 0.8.5: it points
+    the HMI at the reordered start-up list when CarPlay before navigation is on.
+    0.8.6: the stock navigation wait line is no longer replaced (0.7.18-0.8.5
+    did). The v0.4.2, 0.6.7-0.7.17, 0.7.18-0.8.4 and 0.8.5 wired lsd.sh stay known
+    variants, so an installed one is an upgrade."""
     new = None
     path = FULL
     old, mode = files[path + WIRED_LSD]
@@ -1003,13 +1006,15 @@ def replace_wired_lsd(files, record):
         raise ValueError("The wired lsd.sh does not set the stock navigation wait once.")
     if digest(old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT) + LSD_WATCHER) != WIRED_LSD_0718:
         raise ValueError("The v0.4.2 lsd.sh with the navigation wait is not the 0.7.18-0.8.4 one.")
+    if digest(old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT).replace(STOCK_HMI_STARTUP, LSD_HMI_STARTUP) + LSD_WATCHER) != WIRED_LSD_085:
+        raise ValueError("The v0.4.2 lsd.sh with the navigation wait and start-up list is not the 0.8.5 one.")
     if old.count(STOCK_HMI_STARTUP) != 1 or old.count(b"-Dipl.config.dir.hmi_startup=") != 1:
         raise ValueError("The wired lsd.sh does not set the stock start-up list folder once.")
     if old.index(b"DEV_ACTIVATED=") > old.index(STOCK_HMI_STARTUP) or old.index(b"export LSD_DIR=") > old.index(STOCK_HMI_STARTUP):
         raise ValueError("The wired lsd.sh sets DEV_ACTIVATED or LSD_DIR after the start-up list folder.")
-    new = old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT).replace(STOCK_HMI_STARTUP, LSD_HMI_STARTUP) + LSD_WATCHER
-    if new.count(b"-DWAIT_FOR_MAP_AVAILABLE=") != 1:
-        raise ValueError("The navigation wait is not set once.")
+    new = old.replace(STOCK_HMI_STARTUP, LSD_HMI_STARTUP) + LSD_WATCHER
+    if new.count(STOCK_NAV_WAIT) != 1 or new.count(b"-DWAIT_FOR_MAP_AVAILABLE=") != 1 or b"nav-wait.conf" in new:
+        raise ValueError("The navigation wait is not the stock line, once.")
     if new.count(b"-Dipl.config.dir.hmi_startup=") != 1:
         raise ValueError("The start-up list folder is not set once.")
     new_digest = digest(new)
@@ -1031,7 +1036,7 @@ def replace_wired_lsd(files, record):
     lines = registry.decode().splitlines()
     if f"{WIRED_LSD_PATH}|{WIRED_LSD_BASE}" not in lines:
         raise ValueError("The wired installer does not know the v0.4.2 wired lsd.sh.")
-    for known in (WIRED_LSD_0617, WIRED_LSD_0718, new_digest):
+    for known in (WIRED_LSD_0617, WIRED_LSD_0718, WIRED_LSD_085, new_digest):
         if f"{WIRED_LSD_PATH}|{known}" not in lines:
             registry += f"{WIRED_LSD_PATH}|{known}\n".encode()
     files[REGISTRY] = (registry, rmode)

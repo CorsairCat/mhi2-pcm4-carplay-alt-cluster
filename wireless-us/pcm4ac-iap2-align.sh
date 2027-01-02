@@ -66,10 +66,8 @@
 #     the car Wi-Fi before CarPlay starts) writes wifi-settle.conf
 #     (seconds=N; the default removes it: 1 s from 0.8.5-rc2, 15 s before);
 #     the daemon reads it when its next hold begins. The state file gains wait=N.
-#     0.7.18: navwait=3|5|10|20 (Navigation start wait, seconds the stock HMI
-#     start-up waits for navigation) writes nav-wait.conf (ms=N000; 20, the
-#     default, removes it); lsd.sh passes it to the HMI as
-#     -DWAIT_FOR_MAP_AVAILABLE at the next start. The state file gains navwait=N.
+#     0.7.18-0.8.5 also took navwait= (Navigation start wait, nav-wait.conf);
+#     removed in 0.8.6: navwait= is ignored and a kept nav-wait.conf deleted.
 #     0.8.4: aggr=0|1 (Wi-Fi video bundling, off by default) creates or removes
 #     wifi-video-aggr.enabled; pcm4ac-start-ap.sh reads it at the next hotspot
 #     start. The state file gains aggr=N.
@@ -532,26 +530,11 @@ apply_wait() {
     esac
 }
 
-# 0.7.18: navwait=3|5|10|20 -> nav-wait.conf (20 = stock = no file).
-apply_navwait() {
-    v=$(sed -n 's/^navwait=\([0-9][0-9]*\)$/\1/p' "$flags_request" 2>/dev/null | sed -n '$p')
-    case $v in
-    3|5|10)
-        [ "$(nav_wait)" = "$v" ] && return 0
-        { echo "ms=${v}000" > "$state/nav-wait.conf.new" &&
-            mv -f "$state/nav-wait.conf.new" "$state/nav-wait.conf"; } 2>/dev/null &&
-            say "setting navwait=$v: nav-wait.conf written" ;;
-    20)
-        [ ! -f "$state/nav-wait.conf" ] ||
-            { rm -f "$state/nav-wait.conf" 2>/dev/null && say "setting navwait=20: nav-wait.conf removed"; } ;;
-    esac
-}
-
-# The navigation wait lsd.sh will pass at the next start: 3, 5 or 10 from
-# nav-wait.conf, else 20 (stock).
-nav_wait() {
-    w=$(sed -n 's/^ms=\([0-9][0-9]*\)000$/\1/p' "$state/nav-wait.conf" 2>/dev/null | sed -n '$p')
-    case $w in 3|5|10) echo "$w" ;; *) echo 20 ;; esac
+# 0.8.6: the Navigation start wait is gone; a nav-wait.conf kept by
+# 0.7.18-0.8.5 is deleted (lsd.sh no longer reads it either).
+drop_navwait() {
+    [ ! -f "$state/nav-wait.conf" ] ||
+        { rm -f "$state/nav-wait.conf" 2>/dev/null && say "nav-wait.conf removed (Navigation start wait gone in 0.8.6)"; }
 }
 
 # The wait the daemon will use: 5, 10 or 15 from wifi-settle.conf, else 1
@@ -577,7 +560,6 @@ flag_state() {
     echo "aggr=$a"
     echo "early=$b"
     echo "wait=$(settle_wait)"
-    echo "navwait=$(nav_wait)"
 }
 
 keep_once() {
@@ -590,8 +572,8 @@ keep_once() {
         apply_flag aggr wifi-video-aggr.enabled 1
         apply_flag early startup-before-navi.enabled 1
         apply_wait
-        apply_navwait
     fi
+    drop_navwait
     [ ! -e "$flags_request" ] || rm -f "$flags_request" 2>/dev/null
     flag_state > "$flags_state.new" 2>/dev/null && mv -f "$flags_state.new" "$flags_state" 2>/dev/null
     rgd_keep

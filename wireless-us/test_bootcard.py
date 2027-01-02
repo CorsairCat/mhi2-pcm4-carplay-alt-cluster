@@ -547,37 +547,16 @@ def lsd_gating(work):
 
 
 def lsd_nav_wait(work):
-    """0.7.18: the Navigation start wait lines that replace the stock
-    WAIT_FOR_MAP_AVAILABLE=20000 line of the wired lsd.sh: the option is set
-    once, to 3000|5000|10000 from nav-wait.conf, else to the stock 20000."""
-    from package_region import LSD_NAV_WAIT
-    text = LSD_NAV_WAIT.decode()
-    assert text.count("/mnt/persist/pcm4-wireless/nav-wait.conf") == 3 and text.count("-DWAIT_FOR_MAP_AVAILABLE=") == 1
-    checks = []
-    cases = {None: 20000, "ms=3000\n": 3000, "ms=5000\n": 5000, "ms=10000\n": 10000, "ms=3000": 3000,
-             "ms=4000\n": 20000, "ms=20000\n": 20000, "": 20000, "ms=3000;touch x\n": 20000, "ms=3000 x\n": 20000,
-             "seconds=3\n": 20000, "ms=$(touch x)\n": 20000, "ms=3000\nms=5000\n": 3000, "dir": 20000, "unreadable": 20000}
-    for i, (body, want) in enumerate(cases.items()):
-        unit = work / f"navwait-{i}"
-        state = unit / "mnt/persist/pcm4-wireless"
-        state.mkdir(parents=True)
-        conf = state / "nav-wait.conf"
-        if body == "dir":
-            conf.mkdir()
-        elif body == "unreadable":
-            conf.write_text("ms=3000\n"); conf.chmod(0)
-        elif body is not None:
-            conf.write_text(body)
-        lsd = unit / "lsd.sh"
-        lsd.write_text('VMOPTIONS="-Xstock"\n' + text.replace("/mnt/persist", f"{unit}/mnt/persist")
-                       + 'echo "VMOPTIONS=$VMOPTIONS"\n')
-        result = subprocess.run(["sh", str(lsd)], cwd=unit, text=True, capture_output=True, timeout=10)
-        if body == "unreadable" and os.geteuid() == 0:
-            want = 3000   # root reads it anyway
-        assert result.returncode == 0 and result.stdout == f"VMOPTIONS=-Xstock -DWAIT_FOR_MAP_AVAILABLE={want}\n", (body, result)
-        assert result.stderr == "" and not (unit / "x").exists(), (body, result)
-        checks.append(f"{body!r}: {want}")
-    print("PASS lsd.sh navigation wait: " + "; ".join(checks))
+    """0.8.6: the Navigation start wait is gone. The wired lsd.sh keeps the
+    stock WAIT_FOR_MAP_AVAILABLE=20000 line, and the 0.7.18-0.8.4 and 0.8.5
+    lsd.sh (which replaced it) stay known variants, so an installed one is an
+    upgrade."""
+    import package_region as pr
+    assert pr.WIRED_LSD_085 != pr.WIRED_LSD_0718
+    source = open(pr.__file__).read()
+    assert "for known in (WIRED_LSD_0617, WIRED_LSD_0718, WIRED_LSD_085, new_digest)" in source
+    assert "new = old.replace(STOCK_HMI_STARTUP, LSD_HMI_STARTUP) + LSD_WATCHER" in source
+    print("PASS lsd.sh navigation wait: stock 20000 line kept; 0.7.18-0.8.4 and 0.8.5 lsd.sh known")
 
 
 def alt_main(card, firmware, stock, work, upgrade_from=None):
@@ -624,9 +603,9 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     lsd = unit / "mnt/app/eso/hmi/lsd/lsd.sh"
     assert (copy / "pcm4-bootcard.sh").is_file() and (copy / "restore-kit/pcm4ac-kit/wired/action.sh").is_file()
     assert not root.exists() and lsd.read_bytes().endswith(LSD_WATCHER)
-    from package_region import LSD_NAV_WAIT
-    assert lsd.read_bytes().count(LSD_NAV_WAIT) == 1 and lsd.read_bytes().count(b"-DWAIT_FOR_MAP_AVAILABLE=") == 1, \
-        "0.7.18 navigation wait lines"
+    from package_region import LSD_NAV_WAIT, STOCK_NAV_WAIT
+    assert lsd.read_bytes().count(STOCK_NAV_WAIT) == 1 and lsd.read_bytes().count(b"-DWAIT_FOR_MAP_AVAILABLE=") == 1 \
+        and LSD_NAV_WAIT not in lsd.read_bytes(), "0.8.6: stock navigation wait line"
     assert (unit / "mnt/app/root/pcm4-projection/enabled").exists()
     rows = (copy / "payload.sha256").read_text().splitlines()
     for row in rows:

@@ -688,25 +688,16 @@ public final class Pcm4acPageTest {
             Pcm4acPage.Flags.requestPath = new File(dir, "missing/req").getPath();
             check(!g.requestWait(5, 60000L) && g.currentWait(60001L) == 10, "failed wait request");
             Pcm4acPage.Flags.requestPath = request.getPath();
-            /* 0.7.18: the navigation start wait (navwait=20|10|5|3) rides on the same request. */
-            check(Pcm4acPage.Flags.parseChoice(null, 1) == 20 && Pcm4acPage.Flags.parseChoice("navwait=3\n", 1) == 3
-                && Pcm4acPage.Flags.parseChoice("wait=5\nnavwait=10\n", 1) == 10 && Pcm4acPage.Flags.parseChoice("navwait=1\n", 1) == 20
-                && Pcm4acPage.Flags.parseChoice("wait=3\n", 1) == 20 && Pcm4acPage.Flags.parseWait("navwait=5\n") == 1
-                && Pcm4acPage.Flags.parseChoice("navwait=3;x\n", 1) == 20 && Pcm4acPage.Flags.parse("navwait=5\n")[0], "parse navwait");
+            /* 0.8.6: the navigation start wait is gone: navwait= in the state is ignored
+             * and never requested. */
             request.delete();
-            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=15\nnavwait=20\n");
+            check(Pcm4acPage.Flags.CHOICE_KEYS.length == 1 && Pcm4acPage.Flags.parseWait("navwait=5\n") == 1
+                && Pcm4acPage.Flags.parse("navwait=5\n")[0], "no navwait choice");
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=15\nnavwait=3\n");
             Pcm4acPage.Flags nw = new Pcm4acPage.Flags();
-            check(nw.currentChoice(1, 40000L) == 20 && nw.currentWait(40000L) == 15, "navwait from state");
-            check(nw.requestChoice(1, 3, 40000L) && read(request).equals("navwait=3\n"), "navwait request " + read(request));
-            check(nw.requestWait(5, 40001L) && read(request).equals("wait=5\nnavwait=3\n"), "both choices " + read(request));
-            check(nw.request(0, false, 40002L) && read(request).equals("vehicle=0\nwait=5\nnavwait=3\n"), "switch keeps both " + read(request));
-            check(nw.currentChoice(1, 40003L) == 3 && nw.currentWait(40003L) == 5, "both pending shown");
-            check(request.delete(), "keeper takes both");
-            Pcm4acSettings.write(state.getPath(), "vehicle=0\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=5\nnavwait=3\n");
-            check(nw.currentChoice(1, 41000L) == 3, "navwait applied");
-            Pcm4acPage.Flags.requestPath = new File(dir, "missing/req").getPath();
-            check(!nw.requestChoice(1, 10, 60000L) && nw.currentChoice(1, 60001L) == 3, "failed navwait request");
-            Pcm4acPage.Flags.requestPath = request.getPath();
+            check(nw.currentWait(40000L) == 15, "old navwait line ignored");
+            check(nw.requestWait(5, 40001L) && read(request).equals("wait=5\n"), "wait alone " + read(request));
+            check(nw.request(0, false, 40002L) && read(request).equals("vehicle=0\nwait=5\n"), "no navwait in request " + read(request));
             request.delete();
 
             /* The page: the stock list place, 3 items a page, stock item tree, Connect first (0.6.16, no Back item). */
@@ -921,14 +912,12 @@ public final class Pcm4acPageTest {
                     if (Pcm4acPage.ORDER[i] == Pcm4acPage.WAIT) w = i;
                 }
                 check(a == m + 1 && w == a + 1, "video bundling after Motion data, before Wireless start wait");
-                int n = -1, e = -1;
-                for (int i = 0; i < Pcm4acPage.ORDER.length; i++) {
-                    if (Pcm4acPage.ORDER[i] == Pcm4acPage.NAV_WAIT) n = i;
+                int e = -1;
+                for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                     if (Pcm4acPage.ORDER[i] == Pcm4acPage.EARLY) e = i;
-                }
-                check(e == n + 1 && e == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Navigation start wait, before Version");
+                check(e == w + 1 && e == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Wireless start wait, before Version");
             }
-            check(panel.rows.length == 16, "no status or hint items");
+            check(panel.rows.length == 15, "no status or hint items");
             // 0.7.7: the Version row, last, from the install record.
             check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION
                 && panel.rows[Pcm4acPage.VERSION].tick == null, "version row last, no switch");
@@ -1023,62 +1012,15 @@ public final class Pcm4acPageTest {
                     && !panel.rows[Pcm4acPage.EARLY].isEnabled(), "wired: no before navigation");
                 panel.record = null; request.delete(); panel.refresh();
             }
-            /* 0.7.18: Navigation start wait, after the start wait, before Version; a popup with 20 / 10 / 5 / 3 s. */
+            /* 0.8.6: no Navigation start wait row or popup. */
             {
-                Pcm4acPage.Row nav = panel.rows[Pcm4acPage.NAV_WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 3] == Pcm4acPage.NAV_WAIT
-                    && Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION && nav.tick == null
-                    && nav.text.getText().equals("Navigation start wait"), "nav wait row place");
-                request.delete(); state.delete();
-                panel.record = null; panel.refresh();
-                check(nav.subtitle().equals("20 s · next start") && nav.isEnabled(), "nav wait default " + nav.subtitle());
-                Pcm4acPage.Popup navs = panel.navWaits;
-                check(navs.getParent() == root && !navs.isVisible() && navs != panel.waits, "nav wait popup attached, hidden");
-                nav.fireEvent();
-                check(navs.open && navs.isVisible() && Widget.focus == navs.list && panel.shownPopup() == navs
-                    && !panel.waits.open && !panel.popup.open && !panel.profiles.open && !request.exists(), "nav wait popup open, nothing queued");
-                check(navs.getX() == 5 && navs.getY() == 20 && navs.getWidth() == 790 && navs.getHeight() == 417, "nav wait popup geometry");
-                check(navs.heading.getText().equals("Navigation start wait") && navs.names.length == 4
-                    && navs.names[0].getText().equals("20 s (default)") && navs.names[1].getText().equals("10 s")
-                    && navs.names[2].getText().equals("5 s") && navs.names[3].getText().equals("3 s"), "nav wait choices");
-                check(navs.ticks[0].isChecked() && !navs.ticks[3].isChecked(), "20 ticked");
-                {
-                    java.util.ArrayList kids = root.getChildren();
-                    check(kids.get(kids.size() - 1) == navs, "nav wait popup topmost");
-                }
-                check(Pcm4acPage.back(root, new KeyEvent(15), true) && !navs.isVisible() && panel.open && Widget.focus == panel
-                    && !request.exists(), "back closes nav wait popup");
-                nav.fireEvent();
-                navs.choices[0].fireEvent();
-                check(!navs.isVisible() && !request.exists(), "same nav wait: nothing queued");
-                nav.fireEvent();
-                navs.choices[3].fireEvent();
-                check(!navs.isVisible() && Widget.focus == panel && read(request).equals("navwait=3\n")
-                    && nav.subtitle().equals("3 s · next start") && panel.rows[Pcm4acPage.WAIT].subtitle().equals("1 s"), "choose 3 " + read(request));
-                check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED navwait=3") >= 0, "nav wait health");
-                nav.fireEvent();
-                check(navs.ticks[3].isChecked() && !navs.ticks[0].isChecked(), "pending 3 ticked");
-                navs.closer.fireEvent();
-                panel.rows[Pcm4acPage.WAIT].fireEvent();
-                panel.waits.choices[2].fireEvent();
-                check(read(request).equals("wait=5\nnavwait=3\n"), "wait and nav wait together " + read(request));
-                nav.fireEvent();
-                navs.choices[0].fireEvent();
-                check(read(request).equals("wait=5\nnavwait=20\n") && nav.subtitle().equals("20 s · next start"), "choose 20 " + read(request));
-                check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).navWaitName(3).equals("3 秒 · 下次启动生效")
-                    && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).choiceName(1, 20, true).equals("20 秒（默认）")
-                    && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).choiceName(1, 15, true).equals("15 秒")
-                    && new Pcm4acPage.Text(java.util.Locale.JAPANESE).heading(Pcm4acPage.NAV_WAIT).equals("ナビ起動待ち"), "nav wait text");
-                panel.record = new String[]{"0.7.18", "alt-screen"}; panel.refresh();
-                check(nav.subtitle().equals("Wireless CarPlay not installed") && !nav.isEnabled(), "wired: no nav wait");
-                panel.record = null; panel.refresh();
-                /* Back to the defaults, so nothing stays pending for the switch taps below. */
-                panel.rows[Pcm4acPage.WAIT].fireEvent();
-                panel.waits.choices[3].fireEvent();
-                check(read(request).equals("wait=1\nnavwait=20\n"), "defaults again " + read(request));
+                for (int i = 0; i < panel.rows.length; i++)
+                    check(!panel.rows[i].text.getText().equals("Navigation start wait"), "no nav wait row");
+                java.util.ArrayList kids = root.getChildren();
+                for (int i = 0; i < kids.size(); i++)
+                    check(!"pcm4ac-page-navwaits".equals(((Widget) kids.get(i)).getWidgetName()), "no nav wait popup");
                 request.delete(); state.delete(); panel.refresh();
-                check(panel.flags.currentWait(System.currentTimeMillis()) == 1
-                    && panel.flags.currentChoice(1, System.currentTimeMillis()) == 20, "nothing pending");
+                check(panel.flags.currentWait(System.currentTimeMillis()) == 1, "nothing pending");
             }
             check(panel.rows[Pcm4acPage.MODE].tick == null && panel.rows[Pcm4acPage.PAIR].tick == null
                 && panel.rows[Pcm4acPage.CLUSTER].tick != null && panel.rows[Pcm4acPage.SPEED].tick != null, "ticks");
