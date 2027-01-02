@@ -202,7 +202,8 @@ def check_jar(jar):
                    b"Car app", b"Motion data", b"Turn guidance",  # 0.6.7 short labels
                    b"Wireless start wait",  # 0.7.9 row; 0.7.11 shipped without it (stale base jar)
                    b"Wi-Fi video bundling", b"aggr",  # 0.8.4 switch
-                   b"CarPlay before navigation", b"early"):  # 0.8.5 switch
+                   b"CarPlay before navigation", b"early",  # 0.8.5 switch
+                   b"Spatial audio (5.1, BOSE/Burmester)", b"spatialok"):  # spatial audio switch
         if marker not in page:
             raise ValueError(f"{jar}: Pcm4acPage lacks {marker.decode()!r}.")
     # 0.8.6: the 0.7.18 Navigation start wait row is gone (a stale jar still has it).

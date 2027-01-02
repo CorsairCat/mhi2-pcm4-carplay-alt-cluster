@@ -72,7 +72,9 @@ zoom=1
 tbt=1
 aggr=0
 early=0
-wait=1" ] || fail "default flag state"
+wait=1
+spatial=0
+spatialok=0" ] || fail "default flag state"
 stop
 
 # 2. Motion opt-in: PAGCD,PAACD appended.
@@ -211,20 +213,20 @@ keep() {
 fstate() { awk '{ s = s (NR > 1 ? " " : "") $0 } END { print s }' "$t/r/tmp/pcm4-flags-state"; }
 : > "$t/out.log"
 keep
-[ "$(fstate)" = "vehicle=1 eap=0 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "keeper defaults: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=0 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "keeper defaults: $(fstate)"
 printf 'vehicle=0\neap=1\nmotion=0\nzoom=0\ntbt=0\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/vehicle-wireless.disabled" ] && [ -f "$state/iap2-eap-wireless.enabled" ] &&
     [ -f "$state/iap2-motion.disabled" ] && [ -f "$state/cluster-zoom.disabled" ] &&
     [ -f "$state/cluster-tbt.disabled" ] || fail "flags not applied"
 [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "request not consumed"
-[ "$(fstate)" = "vehicle=0 eap=1 motion=0 zoom=0 tbt=0 aggr=0 early=0 wait=1" ] || fail "state after request: $(fstate)"
+[ "$(fstate)" = "vehicle=0 eap=1 motion=0 zoom=0 tbt=0 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after request: $(fstate)"
 printf 'motion=1\nvehicle=1\nzoom=1\ntbt=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -f "$state/vehicle-wireless.disabled" ] && [ ! -f "$state/iap2-motion.disabled" ] &&
     [ ! -f "$state/cluster-zoom.disabled" ] && [ ! -f "$state/cluster-tbt.disabled" ] &&
     [ -f "$state/iap2-eap-wireless.enabled" ] || fail "partial request"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "state after partial request: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after partial request: $(fstate)"
 printf 'eap=0;touch /x\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/iap2-eap-wireless.enabled" ] && [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "odd request applied or kept"
@@ -234,12 +236,12 @@ keep
     fail "linked request followed"
 printf 'eap=2\nvehicle=yes\n' > "$t/r/tmp/pcm4-flags-request"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "invalid values applied: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "invalid values applied: $(fstate)"
 # 0.7.9: Wireless start wait (wait=1|5|10|15 -> wifi-settle.conf seconds=N)
 printf 'wait=5\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/wifi-settle.conf")" = "seconds=5" ] || fail "wait=5 not written"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=5" ] || fail "state after wait=5: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=5 spatial=0 spatialok=0" ] || fail "state after wait=5: $(fstate)"
 grep -q 'setting wait=5: wifi-settle.conf written' "$t/out.log" || fail "wait log"
 printf 'tbt=0\nwait=10\n' > "$t/r/tmp/pcm4-flags-request"
 keep
@@ -252,18 +254,18 @@ done
 printf 'wait=15\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ "$(cat "$state/wifi-settle.conf")" = "seconds=15" ] || fail "wait=15 not written"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=0 aggr=0 early=0 wait=15" ] || fail "state after wait=15: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=0 aggr=0 early=0 wait=15 spatial=0 spatialok=0" ] || fail "state after wait=15: $(fstate)"
 # 0.8.5-rc2: 1 s is the default: wait=1 removes the file; an old seconds=1 file reads as 1.
 printf 'tbt=1\nwait=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/wifi-settle.conf" ] || fail "wait=1 kept the file"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "state after wait=1: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after wait=1: $(fstate)"
 echo 'seconds=1' > "$state/wifi-settle.conf"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "old seconds=1 file: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "old seconds=1 file: $(fstate)"
 echo 'seconds=99' > "$state/wifi-settle.conf"
 keep
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "odd file shown: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "odd file shown: $(fstate)"
 rm -f "$state/wifi-settle.conf"
 # 0.8.6: the Navigation start wait is gone: navwait= is ignored, and a
 # nav-wait.conf kept by 0.7.18-0.8.5 is deleted.
@@ -281,7 +283,7 @@ printf 'aggr=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/wifi-video-aggr.enabled" ] || fail "aggr=1 did not create the flag"
 grep -q 'setting aggr=1: wifi-video-aggr.enabled created' "$t/out.log" || fail "aggr=1 log"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=1 early=0 wait=1" ] || fail "state after aggr=1: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=1 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after aggr=1: $(fstate)"
 printf 'aggr=2\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/wifi-video-aggr.enabled" ] || fail "invalid aggr value applied"
@@ -289,14 +291,14 @@ printf 'aggr=0\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/wifi-video-aggr.enabled" ] || fail "aggr=0 kept the flag"
 grep -q 'setting aggr=0: wifi-video-aggr.enabled removed' "$t/out.log" || fail "aggr=0 log"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "state after aggr=0: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after aggr=0: $(fstate)"
 # 0.8.5: early=1|0 (CarPlay before navigation, off by default) -> startup-before-navi.enabled
 [ ! -e "$state/startup-before-navi.enabled" ] || fail "before navigation on by default"
 printf 'early=1\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/startup-before-navi.enabled" ] || fail "early=1 did not create the flag"
 grep -q 'setting early=1: startup-before-navi.enabled created' "$t/out.log" || fail "early=1 log"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=1 wait=1" ] || fail "state after early=1: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=1 wait=1 spatial=0 spatialok=0" ] || fail "state after early=1: $(fstate)"
 printf 'early=x\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ -f "$state/startup-before-navi.enabled" ] || fail "invalid early value applied"
@@ -304,6 +306,38 @@ printf 'early=0\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/startup-before-navi.enabled" ] || fail "early=0 kept the flag"
 grep -q 'setting early=0: startup-before-navi.enabled removed' "$t/out.log" || fail "early=0 log"
+# Spatial audio: spatial=1|0 -> spatial-audio.enabled, only where region.conf enables it
+[ ! -e "$state/spatial-audio.enabled" ] || fail "spatial audio on by default"
+printf 'spatial=1\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ ! -e "$state/spatial-audio.enabled" ] || fail "spatial=1 taken without region.conf"
+grep -q 'setting spatial=1 refused: not enabled for this firmware' "$t/out.log" || fail "spatial refusal log"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after refused spatial=1: $(fstate)"
+mkdir -p "$t/r/mnt/app/root/pcm4-wireless"
+printf 'region=mu0815\nspatial_audio=off\n' > "$t/r/mnt/app/root/pcm4-wireless/region.conf"
+printf 'spatial=1\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ ! -e "$state/spatial-audio.enabled" ] || fail "spatial=1 taken with spatial_audio=off"
+: > "$state/spatial-audio.enabled"
+keep
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "left-over flag shown on an unverified firmware: $(fstate)"
+rm -f "$state/spatial-audio.enabled"
+printf 'region=mu1476\nspatial_audio=on\n' > "$t/r/mnt/app/root/pcm4-wireless/region.conf"
+keep
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=1" ] || fail "state with spatial available: $(fstate)"
+printf 'spatial=1\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ -f "$state/spatial-audio.enabled" ] || fail "spatial=1 did not create the flag"
+grep -q 'setting spatial=1: spatial-audio.enabled created' "$t/out.log" || fail "spatial=1 log"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=1 spatialok=1" ] || fail "state after spatial=1: $(fstate)"
+printf 'spatial=2\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ -f "$state/spatial-audio.enabled" ] || fail "invalid spatial value applied"
+printf 'spatial=0\n' > "$t/r/tmp/pcm4-flags-request"
+keep
+[ ! -e "$state/spatial-audio.enabled" ] || fail "spatial=0 kept the flag"
+grep -q 'setting spatial=0: spatial-audio.enabled removed' "$t/out.log" || fail "spatial=0 log"
+rm -f "$t/r/mnt/app/root/pcm4-wireless/region.conf"
 # calibration: handed over to flash, restored to /tmp at boot; odd content refused
 printf 'motion-calibration 1\nlong_scale=1.0 long_sign=+1\nn_long=40 n_lat=35\n' > "$t/r/tmp/pcm4-motion-calibration"
 keep

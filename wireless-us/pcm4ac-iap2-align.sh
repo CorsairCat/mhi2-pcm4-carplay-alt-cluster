@@ -74,6 +74,11 @@
 #     0.8.5: early=0|1 (CarPlay before navigation, off by default) creates or
 #     removes startup-before-navi.enabled; lsd.sh reads it at the next PCM
 #     start. The state file gains early=N.
+#     Spatial audio (5.1 buffered media, off by default): spatial=0|1 creates
+#     or removes spatial-audio.enabled, which the receiver hook reads at the
+#     next CarPlay session. Taken only where this package's region.conf says
+#     spatial_audio=on (a firmware whose receiver seams are verified); the
+#     state file gains spatial=N and spatialok=0|1 (what the page may offer).
 #   - Motion calibration: /tmp/pcm4-motion-calibration (from the HMI; small,
 #     numbers only) is kept in motion-calibration; at boot the kept file is
 #     copied back to /tmp before the HMI looks for it.
@@ -514,6 +519,21 @@ apply_flag() {
     fi
 }
 
+# Spatial audio is offered only by a package built for a verified firmware.
+spatial_ok() {
+    [ -n "$(sed -n 's/^spatial_audio=on$/1/p' "$root/region.conf" 2>/dev/null | sed -n '1p')" ]
+}
+
+apply_spatial() {
+    v=$(sed -n 's/^spatial=\([01]\)$/\1/p' "$flags_request" 2>/dev/null | sed -n '$p')
+    [ -n "$v" ] || return 0
+    if [ "$v" = 1 ] && ! spatial_ok; then
+        say "setting spatial=1 refused: not enabled for this firmware"
+        return 0
+    fi
+    apply_flag spatial spatial-audio.enabled 1
+}
+
 # 0.7.9: wait=1|5|10|15 -> wifi-settle.conf. 0.8.5-rc2: 1 = default = no file
 # (15 before); a kept seconds=1 file still reads as 1.
 apply_wait() {
@@ -560,6 +580,10 @@ flag_state() {
     echo "aggr=$a"
     echo "early=$b"
     echo "wait=$(settle_wait)"
+    so=0; ! spatial_ok || so=1
+    sp=0; [ "$so" = 0 ] || [ ! -f "$state/spatial-audio.enabled" ] || sp=1
+    echo "spatial=$sp"
+    echo "spatialok=$so"
 }
 
 keep_once() {
@@ -572,6 +596,7 @@ keep_once() {
         apply_flag aggr wifi-video-aggr.enabled 1
         apply_flag early startup-before-navi.enabled 1
         apply_wait
+        apply_spatial
     fi
     drop_navwait
     [ ! -e "$flags_request" ] || rm -f "$flags_request" 2>/dev/null
