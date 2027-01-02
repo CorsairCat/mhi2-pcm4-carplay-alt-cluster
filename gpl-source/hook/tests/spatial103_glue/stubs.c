@@ -14,6 +14,9 @@ struct obj { int type; char *s; int64_t n; uint8_t *bytes; long len; struct obj 
 struct stub_state stub = { .nv_max_channels = 6 };
 const char kCFLDictionaryKeyCallBacksCFLTypes = 1, kCFLDictionaryValueCallBacksCFLTypes = 1, kCFLArrayCallBacksCFLTypes = 1;
 static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+/* libairplay exports kCFLBooleanTrue as a pointer to the singleton. */
+static struct obj true_obj = { .type = T_NUM, .n = 1 };
+const void *kCFLBooleanTrue = &true_obj;
 
 static obj *make(int type) { obj *o = calloc(1, sizeof(*o)); o->type = type; return o; }
 void *CFStringCreateWithCString(void *a, const char *s, unsigned e) { obj *o = make(T_STR); (void)a; (void)e; o->s = strdup(s); return o; }

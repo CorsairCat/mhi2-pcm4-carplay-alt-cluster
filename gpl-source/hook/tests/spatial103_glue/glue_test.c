@@ -173,6 +173,16 @@ static void stereo_only(void)
     CHECK(spa_buffered_wireless_validate(session, descriptor(66)) != 0);
     CHECK(spa_buffered_wireless_validate(session, descriptor(65)) != 0);
     CHECK(spa_buffered_wireless_validate(session, descriptor(23)) == 0);
+    {   /* 0.8.6: stereo only (no APAC) -> mainBufferedInfo without the Dolby label flag. */
+        hook_setup_ctx_t setup;
+        void *req = dict(), *resp = dict(), *features = array();
+        CFArrayAppendValue(features, S("mainBuffered")); setv(req, "features", features);
+        memset(&setup, 0, sizeof(setup)); setup.session = session; setup.request = req; setup.response = resp;
+        cp_spatial103_setup_response(&setup);
+        info = fresh_info();
+        CHECK(cp_spatial103_info(session, info) == 1 && getv(info, "mainBufferedInfo"));
+        CHECK(!getv(getv(info, "mainBufferedInfo"), "DCXEnabled"));
+    }
     cp_spatial103_teardown(session, NULL);
 }
 
@@ -204,6 +214,8 @@ static void full(int six_refused)
     CHECK(has_string(getv(resp, "enabledFeatures"), "mainBuffered") && has_string(getv(resp, "enabledFeatures"), "screen"));
     info = fresh_info();
     CHECK(cp_spatial103_info(session, info) == 1 && getv(info, "mainBufferedInfo"));
+    /* 0.8.6: APAC offered -> Dolby label flag set to the CF true singleton. */
+    CHECK(getv(getv(info, "mainBufferedInfo"), "DCXEnabled") == kCFLBooleanTrue);
     /* A request before any stream exists is answered, never an error. */
     params = dict(); seti(params, "rate", 1);
     request("GETANCHOR", "rtsp://x", params, &handled); CHECK(handled && stub.reply_status == 200);

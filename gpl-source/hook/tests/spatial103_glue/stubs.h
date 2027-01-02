@@ -19,6 +19,7 @@ void *CFArrayGetValueAtIndex(const void *, long);
 void *stub_data(const void *bytes, long length);
 int64_t stub_number(const void *number);
 extern const char kCFLDictionaryKeyCallBacksCFLTypes, kCFLDictionaryValueCallBacksCFLTypes, kCFLArrayCallBacksCFLTypes;
+extern const void *kCFLBooleanTrue;
 int AudioStreamPrepare(void *stream);
 void AudioStreamStop(void *stream, unsigned char drain);
 struct stub_state {

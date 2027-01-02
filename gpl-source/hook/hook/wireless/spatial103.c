@@ -145,6 +145,22 @@ static void st_resolve(void)
 }
 static int st_ok(void) { pthread_once(&st_once, st_resolve); return st.ready; }
 
+/* 0.8.6: the CF true singleton for mainBufferedInfo["DCXEnabled"]. libairplay
+ * exports kCFLBooleanTrue as a pointer to it (as Apple's kCFBooleanTrue), so
+ * dereference once. Optional: without it the label stays "Spatial Audio". */
+static const void *cf_true(void)
+{
+    static const void *value;
+    static int done;
+    if (!done) {
+        const void *const *p = (const void *const *)dlsym(RTLD_DEFAULT, "kCFLBooleanTrue");
+        if (!p) p = (const void *const *)dlsym(RTLD_DEFAULT, "kCFBooleanTrue");
+        value = p ? *p : NULL;
+        done = 1;
+    }
+    return value;
+}
+
 static void *K(const char *s) { return st.string(NULL, s, 0x08000100); }
 static void *d_get(const void *dict, const char *name)
 {
@@ -478,9 +494,18 @@ int cp_spatial103_info(void *session, void *info)
     contract = session && g.contract_session == session;
     pthread_mutex_unlock(&lock);
     if (contract) {
-        /* The phone checks the negotiated feature against /info. */
-        void *empty = st.dict(NULL, 0, st.keys, st.values);
-        if (empty) { d_put(info, "mainBufferedInfo", empty); st.release(empty); }
+        /* The phone checks the negotiated feature against /info. 0.8.6: with
+         * APAC offered, DCXEnabled=true: without it iOS labels every
+         * multichannel item "Spatial Audio"; with it "Dolby Atmos" (5.1.2) or
+         * "Dolby Audio" (5.1), so the label shows what is playing. It changes
+         * only the label, not the stream (upstream's note on AirPlaySender). */
+        void *mbi = st.dict(NULL, 0, st.keys, st.values);
+        const void *yes = cp103_offer_has_apac(&o) ? cf_true() : NULL;
+        if (mbi) {
+            if (yes) d_put(mbi, "DCXEnabled", yes);
+            d_put(info, "mainBufferedInfo", mbi);
+            st.release(mbi);
+        }
     }
     return 1;
 }
@@ -1077,7 +1102,8 @@ void cp_spatial103_setup_response(hook_setup_ctx_t *setup)
         pthread_mutex_lock(&lock);
         g.contract_session = setup->session;
         pthread_mutex_unlock(&lock);
-        LOG_WARN(LOG_MODULE, "buffered media negotiated for this session");
+        LOG_WARN(LOG_MODULE, "buffered media negotiated for this session (Dolby label %s)",
+                 cp103_offer_has_apac(&o) && cf_true() ? "on" : "off");
         return;
     }
     if (!find_stream(setup->request, CP103_STREAM_TYPE)) return;
