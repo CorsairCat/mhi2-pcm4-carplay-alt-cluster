@@ -258,16 +258,22 @@ def verify(archive):
         (ram / "active").touch()
         runtime = (project / W / "runtime.sh").read_text()
         require("jp_confirm || :" in runtime, "observer")
-        observer = runtime[runtime.index("# JP trial.") : runtime.index("jp_restart_allowed()")]
+        observer = runtime[runtime.index("# JP trial.") : runtime.index("# Start once in the existing runtime")]
         restart = runtime[
-            runtime.index("jp_restart_allowed()") : runtime.index("# 0.8.3: an unexpected")
+            runtime.index("jp17_policy()") : runtime.index("jp19_safe()")
         ]
         policy = tmp / "policy.sh"
-        policy.write_text("set -eu\nram=$1\nlog=$ram/test.log\n" + restart + "\njp_restart_allowed\n")
+        policy.write_text("set -eu\nram=$1\nlog=$ram/test.log\n" + restart + "\njp17_policy\n")
         (ram / "test.log").write_text("normal\n")
         run(policy, ram)
         (ram / "test.log").write_text("[JP14] manual pause\n")
         run(policy, ram, ok=False)
+        with (ram / "test.log").open("a") as stream:
+            stream.write("[JP14] manual resume cleared=1 remaining=1\n")
+        run(policy, ram, ok=False)
+        with (ram / "test.log").open("a") as stream:
+            stream.write("[JP14] manual resume cleared=1 remaining=0\n")
+        run(policy, ram)
         (ram / "test.log").unlink()
         probe = tmp / "trial.sh"
         probe.write_text(

@@ -1,0 +1,318 @@
+# JP17. Failure path only. Keep the first validated anchor snapshot for
+# comparisons. No PF writes, signal only the child created by this script.
+jp17_safe() {
+    running && [ -f "$state/enabled" ] && [ ! -L "$state/enabled" ] &&
+        [ ! -e "$state/jp-quarantine" ] && [ ! -e "$state/trial.pending" ] &&
+        [ -f "$ram/filter.applied" ] && [ -s "$ram/filter.applied" ] &&
+        [ ! -L "$ram/filter.applied" ] && [ -f "$root/jp15-all" ] &&
+        [ ! -L "$root/jp15-all" ] && [ "$(cat "$root/jp15-all")" = jp971-public-v2 ] &&
+        [ -f "$ram/jp15-ready" ] && [ ! -L "$ram/jp15-ready" ] &&
+        [ "$(cat "$ram/jp15-ready")" = jp971-public-v2 ]
+}
+jp17_policy() {
+    # Only an explicit JP CAR tap lifting a this-drive refusal with an
+    # empty daemon reject list may close a previous pause. Never infer
+    # consent from media, UAP, idle, USB release, a new peer or a timeout.
+    [ -f "$log" ] && [ -s "$log" ] && [ ! -L "$log" ] &&
+        [ ! -e "$log.1" ] && [ ! -L "$log.1" ] || { echo 'JP19 policy reason=2'; return 1; }
+    [ ! -e "$ram/jp-request" ] && [ ! -L "$ram/jp-request" ] ||
+        { echo 'JP19 policy reason=3'; return 1; }
+    LC_ALL=C awk '
+        /Runtime log rotated/ {rotated=1}
+        /\[JP14\] manual pause|rejected \(declined on the PCM this drive\)|probe suppressed/ {block=1}
+        /^(\[ *[0-9]+\.[0-9][0-9][0-9]\] )?\[JP14\] manual resume cleared=1 remaining=0$/ {
+            if(block)resumed=1
+            block=0
+        }
+        END{
+            if(!NR || rotated){print "JP19 policy reason=2";exit 1}
+            if(block){print "JP19 policy reason=4";exit 1}
+            print "JP19 policy reason=" (resumed?5:0)
+        }' "$log"
+}
+jp19_safe() {
+    jp17_safe || { echo 'JP19 policy reason=1'; return 1; }
+}
+# A resident iPod process alone is not evidence of a USB session after an
+# actual detach. Only accept a new ordered shutdown witnessed during recovery.
+# Never stop an OEM process. Never use a stale release after a new activation.
+jp21_tail() {
+    jp21_log=$prefix/tmp/pcm4-smi-callback.log
+    [ -f "$jp21_log" ] && [ ! -L "$jp21_log" ] || return 1
+    tail -n 128 "$jp21_log" | LC_ALL=C awk -v since="${jp21_since:-0}" '
+        $1~/^[0-9]+$/ {
+            last=$1+0
+            if(last<=since)next
+            if(/ tm ActivatingSubsystem.connectionStateStarted/ || / fix CarPlay DSI available/ ||
+               / dsi discovered valid=1 .* type=1 method=0x4 / ||
+               / dsi connection device=.* state=[12] method=0x[24] valid=1/){stop=down=gone=0}
+            if(/ np activation session ended/){stop=last;down=gone=0}
+            if(stop && / fix CarPlay DSI unavailable/){down=last;gone=0}
+            if(down && / dsi connection device=.* state=0 method=0x4 valid=1/){gone=last}
+        }
+        END{if(!since && last>0){print last;exit}
+            if(since && stop>since && down>=stop && gone>=down && gone-stop<15000 && last>=gone){print gone;exit}
+            exit 1}'
+}
+# Only this supervisor's captured loss receipt can outlive a verified detach.
+# A hold, a different owner or a missing half of the pair still blocks.
+jp22_orphan() {
+    [ "${jp22_capture:-0}" = 1 ] &&
+        [ -f "$ram/jp191-owner" ] && [ ! -L "$ram/jp191-owner" ] &&
+        [ -f "$ram/jp18-control-lost" ] && [ ! -L "$ram/jp18-control-lost" ] &&
+        [ "$(cat "$ram/jp191-owner")" = "${jp191_peer:-}" ] &&
+        [ -n "${jp191_peer:-}" ] &&
+        [ "$(cat "$ram/jp18-control-lost")" = "${jp191_peer%% *}" ]
+}
+jp22_owner_ok() {
+    if [ "${jp22_capture:-0}" = 1 ]; then
+        jp22_orphan
+    else
+        [ ! -e "$ram/jp191-owner" ] && [ ! -L "$ram/jp191-owner" ] &&
+            [ ! -e "$ram/jp18-control-lost" ] && [ ! -L "$ram/jp18-control-lost" ]
+    fi
+}
+jp17_idle() {
+    jp19_busy=1
+    # Bind the teardown sequence to the most recent observed USB occupancy.
+    # Never carry an earlier disconnect through a new attachment, even if
+    # the new device vanishes without logging any activation callbacks.
+    jp21_nodes=
+    for jp21_n in 0 1 2 3; do
+        if [ -e "$prefix/dev/ipod$jp21_n" ]; then jp21_nodes="$jp21_nodes.$jp21_n"; fi
+    done
+    if [ -n "$jp21_nodes" ]; then
+        if [ "$jp21_nodes" != "${jp21_attached:-}" ]; then
+            jp21_attached=$jp21_nodes
+            jp21_seen_usb=0
+            jp21_last_end=0
+            jp21_since=0
+            jp21_since=$(jp21_tail) || jp21_since=0
+            case "$jp21_nodes" in .[0123]) jp21_seen_usb=1 ;; esac
+        fi
+        return 1
+    fi
+    jp21_attached=
+    if ! jp22_owner_ok; then
+        jp21_seen_usb=0
+        jp21_last_end=0
+        jp19_busy=5
+        return 1
+    fi
+    for jp21_guard in jp-request session.media session.verified jp-state jp191-hold; do
+        if [ -e "$ram/$jp21_guard" ] || [ -L "$ram/$jp21_guard" ]; then
+            jp21_seen_usb=0
+            jp21_last_end=0
+            # Only the dedicated hold can be transferred to a confirmed
+            # idle restart. A new live receipt or tap always cancels it.
+            if [ "$jp21_guard" != jp191-hold ]; then jp19_busy=5; return 1; fi
+            break
+        fi
+    done
+    # On JP1102 the SI process label is not stable. Use the very same
+    # control socket as the confirmed-media check in runtime.sh.
+    jp19_busy=2
+    [ -S "$prefix/tmp/carplay_si_control.sock" ] || return 1
+    jp19_busy=3
+    jp17_procs=$(pidin -F '%a|%N' 2>/dev/null) || return 1
+    jp19_busy=4
+    # The production sh has no printf. Supply pidin data directly to awk.
+    jp21_flags=$(LC_ALL=C awk -F'|' '
+        {gsub(/ /,"",$1);gsub(/^ +| +$/,"",$2);sub(/^.*\//,"",$2)}
+        NF==2 && tolower($1)=="pid" && NR==1 {next}
+        NF!=2 || $1!~/^[0-9]+$/ || $2=="" {bad=1;next}
+        NF==2 && $1~/^[0-9]+$/ {
+            valid++
+            if($2=="btstack")bt=1
+            if($2=="mm-ipod" || $2=="mm-ipod.stock")ip++
+            if($2=="dio_manager")dio=1
+            if($2=="dio_owner_exec")owner=1
+            if($2=="wireless-daemon")daemon=1
+            if($2=="wireless_runtime")runtime=1
+        }
+        END{if(!valid || bad)exit 1;print (!bt)+2*(ip>0)+4*dio+8*owner+16*daemon+32*runtime+64*(ip>1)}' <<JP22PS
+$jp17_procs
+JP22PS
+    ) || {
+        if [ "${jp21_last_flags:--1}" != -2 ]; then echo "JP22 process status=2"; fi
+        jp21_last_flags=-2
+        return 1
+    }
+    if [ "$jp21_flags" != "${jp21_last_flags:--1}" ]; then
+        echo "JP21 idle mask=$jp21_flags step=1"
+        jp21_last_flags=$jp21_flags
+    fi
+    case "$jp21_flags" in
+        0) jp22_owner_ok ;;
+        2) [ "${jp21_seen_usb:-0}" = 1 ] && [ "${jp21_since:-0}" -gt 0 ] &&
+            jp22_owner_ok && [ ! -e "$ram/jp191-hold" ] &&
+            [ ! -e "$ram/jp-request" ] && [ ! -e "$ram/session.media" ] &&
+            [ ! -e "$ram/session.verified" ] && [ ! -e "$ram/jp-state" ] || return 1
+            jp21_end=$(jp21_tail) || return 1
+            if [ "$jp21_end" != "${jp21_last_end:-0}" ]; then
+                jp21_last_end=$jp21_end
+                echo 'JP21 idle mask=2 step=2'
+                return 1
+            fi
+            if jp22_orphan; then echo 'JP22 process status=3'; fi
+            echo 'JP21 idle mask=2 step=3'
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+# The emergency button and restart commit share a short exclusive gate.
+# Only numeric outcomes are logged. The peer identity stays in RAM.
+jp191_event() {
+    echo "JP191 recovery action=$1 reason=$2 round=$jp17_restarts"
+}
+jp191_capture() {
+    jp22_capture=0
+    [ -f "$ram/jp18-control-lost" ] && [ ! -L "$ram/jp18-control-lost" ] &&
+        [ -f "$ram/jp-state" ] && [ ! -L "$ram/jp-state" ] || return 1
+    jp191_peer=$(LC_ALL=C awk '
+        NR==1 && NF==1 && $1~/^[0-9]+-[0-9]+-[0-9]+$/ && length($1)<60{t=$1}
+        NR==2 && t!="" && $1==t && length($2)==20 && $2~/^bt:/ {
+            k=substr($2,4); if(split(k,a,":")!=6)exit 1
+            for(i=1;i<=6;i++)if(a[i]!~/^[0-9a-fA-F][0-9a-fA-F]$/)exit 1
+            value=t " " $2
+        }
+        END{if(NR!=2 || value=="")exit 1;print value}' "$ram/jp18-control-lost" "$ram/jp-state") || return 1
+    jp191_tmp="$ram/.jp191-owner.$$"
+    (umask 077;set -C;echo "$jp191_peer" > "$jp191_tmp") &&
+        mv -f "$jp191_tmp" "$ram/jp191-owner" || return 1
+    jp22_capture=1
+}
+jp191_commit() {
+    jp19_safe && jp17_policy && jp17_idle || return 1
+    if [ -e "$ram/jp191-hold" ] || [ -L "$ram/jp191-hold" ]; then
+        for jp191_name in jp191-hold jp191-owner jp18-control-lost; do
+            [ -f "$ram/$jp191_name" ] && [ ! -L "$ram/$jp191_name" ] || return 1
+        done
+        LC_ALL=C awk '
+           NR==1 && NF==1 && $1~/^[0-9]+-[0-9]+-[0-9]+$/{t=$1}
+           NR==2 && NF==2 && $1==t && t!="" && $2~/^bt:/ && length($2)==20{k=toupper($2)}
+           NR==3 && NF==1 && k!="" && k==toupper($1){ok=1}
+           END{exit !(NR==3 && ok)}' "$ram/jp18-control-lost" "$ram/jp191-owner" "$ram/jp191-hold" || return 1
+        jp191_event 4 0
+    fi
+    jp22_owner_ok || return 1
+    rm -f "$ram/jp191-owner" "$ram/jp18-control-lost"
+}
+jp17_recover() {
+    jp19_safe && jp17_policy || { echo "JP17 recovery blocked";return 1; }
+    [ "$jp17_restarts" -lt 2 ] || { echo "JP17 recovery limit"; return 1; }
+    # Stale UI ownership and old receipts cannot confirm a new session.
+    rm -f "$ram/jp-state" "$ram/session.media" "$ram/session.verified" || return 1
+    jp21_since=0
+    jp21_attached=
+    jp21_seen_usb=0
+    jp21_last_flags=-1
+    jp21_last_end=0
+    jp191_wait=0
+    jp17_checks=0
+    jp17_good=0
+    jp17_last=
+    while [ "$jp17_checks" -lt 300 ]; do
+        jp17_checks=$((jp17_checks+1))
+        sleep 3
+        jp19_safe || { echo 'JP17 recovery blocked'; return 1; }
+        if ! jp17_idle; then
+            jp17_good=0
+            [ "$jp17_last" = "busy$jp19_busy" ] || echo "JP17 recovery busy reason=$jp19_busy"
+            # Do not spend the whole PF retry budget while the phone
+            # still owns the receiver. No signal, no PF change, no takeover.
+            if [ -s "$ram/jp191-owner" ] && [ "$jp191_wait" -lt 1200 ] &&
+                    { [ "$jp19_busy" = 4 ] || [ "$jp19_busy" = 1 ]; }; then
+                jp191_wait=$((jp191_wait+1))
+                jp17_checks=$((jp17_checks-1))
+                case "$jp191_wait" in 1|300|600|900|1200) jp191_event 2 "$jp19_busy";; esac
+            fi
+            jp17_last=busy$jp19_busy
+            continue
+        fi
+        case "$jp17_last" in busy*) jp191_event 3 0; jp17_last=idle;; esac
+        # Unlike the normal warning path, status 75 is never a green light.
+        jp17_rc=0
+        sh "$root/saved-readback.sh" monitor || jp17_rc=$?
+        if [ "$jp17_rc" != 0 ]; then
+            jp17_good=0
+            echo "JP17 recovery PF failed rc=$jp17_rc"
+            jp17_last=pf
+            continue
+        fi
+        # Re-evaluate availability on both sides of a slow PF read.
+        if ! jp17_idle; then jp17_good=0; echo "JP17 recovery busy reason=$jp19_busy"; continue; fi
+        jp17_good=$((jp17_good+1))
+        echo "JP17 recovery PF verified pass=$jp17_good"
+        [ "$jp17_good" -ge 2 ] || continue
+        jp19_safe && jp17_policy || { echo 'JP17 recovery blocked';return 1; }
+        jp17_idle || { jp17_good=0;continue; }
+        if ! (set -C;umask 077;echo "$$" > "$ram/jp191-gate") 2>/dev/null; then
+            jp191_event 6 1; jp17_good=0;continue
+        fi
+        if ! jp191_commit; then
+            rm -f "$ram/jp191-gate" || :
+            jp191_event 6 2; echo "JP17 recovery blocked";return 1
+        fi
+        rm -f "$ram/jp191-gate" || return 1
+        jp17_restarts=$((jp17_restarts+1))
+        "$root/wireless_runtime" "$root/wireless-daemon" &
+        child=$!
+        echo "JP17 recovery restarted pid=$child attempt=$jp17_restarts"
+        return 0
+    done
+    echo 'JP17 recovery exhausted'
+    return 1
+}
+# Report confirmed controller loss only for a wireless media owner.
+# This receipt carries time-pid-sequence, never peer names or addresses.
+jp18_lost() {
+    [ -s "$ram/jp-state" ] && [ ! -L "$ram/jp-state" ] || return 0
+    jp18_token=$(LC_ALL=C awk 'NR==1 && $1~/^[0-9]+-[0-9]+-[0-9]+$/ && length($1)<60 && $2~/^bt:/ && length($2)==20 {print $1}' "$ram/jp-state") || return 0
+    [ -n "$jp18_token" ] || return 0
+    jp18_tmp="$ram/.jp18-control.$$"
+    (umask 077; set -C; echo "$jp18_token" > "$jp18_tmp") &&
+        mv -f "$jp18_tmp" "$ram/jp18-control-lost" &&
+        echo 'JP18 control lost' || echo 'JP18 control receipt unavailable'
+}
+# JP17 supervision
+jp17_restarts=0
+while running; do
+    ticks=0
+    result=0
+    while kill -0 "$child" 2>/dev/null && running; do
+        sleep 2
+        running || exit 0
+        ticks=$((ticks+1))
+        [ "$ticks" -ge 5 ] || continue
+        ticks=0
+        rotate_log || :
+        jp19_rc=0
+        sh "$root/pcm4ac-firewall.sh" check || jp19_rc=$?
+        if [ "$jp19_rc" != 0 ]; then
+            running || exit 0
+            echo "JP17 monitor failure rc=$jp19_rc"
+            kill -TERM "$child" 2>/dev/null || :
+            result=78
+            break
+        fi
+        jp_confirm || :
+    done
+    running || exit 0
+    jp17_status=0
+    wait "$child" || jp17_status=$?
+    child=
+    echo "JP17 child ended rc=$jp17_status"
+    [ "$result" != 0 ] || result=$jp17_status
+    # Even a zero status is unexpected if a streaming owner was left behind.
+    jp18_lost
+    if jp191_capture; then
+        jp191_event 1 "$result"
+        [ "$result" != 0 ] || result=78
+    else
+        [ "$result" != 0 ] || exit 0
+        jp191_event 1 0
+    fi
+    [ "$result" != 75 ] || exit "$result"
+    jp17_recover || exit "$result"
+done

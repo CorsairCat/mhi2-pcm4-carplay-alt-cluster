@@ -40,8 +40,10 @@ dio_manager (relinked), libutil (two bytes) and lsd.jxe differ. Parent: the
 MU1101 base card.
 
 MU1302 (seen on train MHI2_CN_POG11_P1302, 5.51.6 SR1; export from a CN-market
-car; 0.8.0) is the MU1101 code relinked: libairplay, NvSS, NvMedia audio, the
-PF profiles, mm-ipod, the iAP2 files and the Wi-Fi files equal MU1101. Its
+car; 0.8.0) is the MU1101 code relinked: libairplay, NvSS, NvMedia audio,
+mm-ipod, the iAP2 files and the Wi-Fi files equal MU1101. Its PF profiles do
+not: they are the MU1476/MU1502 set, in that export too (0.8.0 assumed MU1101's;
+fix_mu1302_pf.py replaces them, 0.8.4). Its
 btstack (build strings and the two trace immediates), smartphone_integrator
 (MU1101 + 8; the car's file carries the third-party FEC word, the base card
 records the file with it restored, b829f359), dio_manager (relinked),

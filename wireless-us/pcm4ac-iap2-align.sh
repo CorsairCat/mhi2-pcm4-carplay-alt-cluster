@@ -64,12 +64,18 @@
 #     ClusterTbt) within a few seconds.
 #     0.7.9: wait=1|5|10|15 (Wireless start wait, seconds the phone must be on
 #     the car Wi-Fi before CarPlay starts) writes wifi-settle.conf
-#     (seconds=N; 15, the default, removes it); the daemon reads it when its
-#     next hold begins. The state file gains wait=N.
+#     (seconds=N; the default removes it: 1 s from 0.8.5-rc2, 15 s before);
+#     the daemon reads it when its next hold begins. The state file gains wait=N.
 #     0.7.18: navwait=3|5|10|20 (Navigation start wait, seconds the stock HMI
 #     start-up waits for navigation) writes nav-wait.conf (ms=N000; 20, the
 #     default, removes it); lsd.sh passes it to the HMI as
 #     -DWAIT_FOR_MAP_AVAILABLE at the next start. The state file gains navwait=N.
+#     0.8.4: aggr=0|1 (Wi-Fi video bundling, off by default) creates or removes
+#     wifi-video-aggr.enabled; pcm4ac-start-ap.sh reads it at the next hotspot
+#     start. The state file gains aggr=N.
+#     0.8.5: early=0|1 (CarPlay before navigation, off by default) creates or
+#     removes startup-before-navi.enabled; lsd.sh reads it at the next PCM
+#     start. The state file gains early=N.
 #   - Motion calibration: /tmp/pcm4-motion-calibration (from the HMI; small,
 #     numbers only) is kept in motion-calibration; at boot the kept file is
 #     copied back to /tmp before the HMI looks for it.
@@ -510,18 +516,19 @@ apply_flag() {
     fi
 }
 
-# 0.7.9: wait=1|5|10|15 -> wifi-settle.conf (15 = default = no file).
+# 0.7.9: wait=1|5|10|15 -> wifi-settle.conf. 0.8.5-rc2: 1 = default = no file
+# (15 before); a kept seconds=1 file still reads as 1.
 apply_wait() {
     v=$(sed -n 's/^wait=\([0-9][0-9]*\)$/\1/p' "$flags_request" 2>/dev/null | sed -n '$p')
     case $v in
-    1|5|10)
-        [ "$(settle_wait)" = "$v" ] && return 0
+    5|10|15)
+        [ "$(settle_wait)" = "$v" ] && [ -f "$state/wifi-settle.conf" ] && return 0
         { echo "seconds=$v" > "$state/wifi-settle.conf.new" &&
             mv -f "$state/wifi-settle.conf.new" "$state/wifi-settle.conf"; } 2>/dev/null &&
             say "setting wait=$v: wifi-settle.conf written" ;;
-    15)
+    1)
         [ ! -f "$state/wifi-settle.conf" ] ||
-            { rm -f "$state/wifi-settle.conf" 2>/dev/null && say "setting wait=15: wifi-settle.conf removed"; } ;;
+            { rm -f "$state/wifi-settle.conf" 2>/dev/null && say "setting wait=1: wifi-settle.conf removed"; } ;;
     esac
 }
 
@@ -547,10 +554,11 @@ nav_wait() {
     case $w in 3|5|10) echo "$w" ;; *) echo 20 ;; esac
 }
 
-# The wait the daemon will use: 1, 5 or 10 from wifi-settle.conf, else 15.
+# The wait the daemon will use: 5, 10 or 15 from wifi-settle.conf, else 1
+# (0.8.5-rc2 default; a seconds=1 file is 1 too).
 settle_wait() {
     w=$(sed -n 's/^seconds=\([0-9][0-9]*\)$/\1/p' "$state/wifi-settle.conf" 2>/dev/null | sed -n '$p')
-    case $w in 1|5|10) echo "$w" ;; *) echo 15 ;; esac
+    case $w in 5|10|15) echo "$w" ;; *) echo 1 ;; esac
 }
 
 flag_state() {
@@ -559,11 +567,15 @@ flag_state() {
     m=1; [ ! -f "$state/iap2-motion.disabled" ] || m=0
     z=1; [ ! -f "$state/cluster-zoom.disabled" ] || z=0
     t=1; [ ! -f "$state/cluster-tbt.disabled" ] || t=0
+    a=0; [ ! -f "$state/wifi-video-aggr.enabled" ] || a=1
+    b=0; [ ! -f "$state/startup-before-navi.enabled" ] || b=1
     echo "vehicle=$v"
     echo "eap=$e"
     echo "motion=$m"
     echo "zoom=$z"
     echo "tbt=$t"
+    echo "aggr=$a"
+    echo "early=$b"
     echo "wait=$(settle_wait)"
     echo "navwait=$(nav_wait)"
 }
@@ -575,6 +587,8 @@ keep_once() {
         apply_flag motion iap2-motion.disabled 0
         apply_flag zoom cluster-zoom.disabled 0
         apply_flag tbt cluster-tbt.disabled 0
+        apply_flag aggr wifi-video-aggr.enabled 1
+        apply_flag early startup-before-navi.enabled 1
         apply_wait
         apply_navwait
     fi

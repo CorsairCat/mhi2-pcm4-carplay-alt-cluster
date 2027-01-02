@@ -335,6 +335,17 @@ stock_hmi_lines() {
         tail -n 160 | redact_ids
 }
 
+# 0.8.4: mDNS responder start/stop and error lines (the stock mdnsd and the
+# wireless pcm4ac-mdnsd both log as mDNSResponder), with the system log's own
+# times, so a responder that died or hung can be matched to the runtime log.
+mdns_lines() {
+    echo '== mDNS responder lines (system log)'
+    if ! command -v sloginfo >/dev/null 2>&1; then echo 'sloginfo unavailable'; return 0; fi
+    sloginfo -t 2>/dev/null |
+        grep -E 'mDNSResponder.*(starting|stopping|[Ee]rror|[Ff]ail|[Uu]nable|WARNING|[Ss]ocket|bind|SIG)' |
+        tail -n 40 | redact_ids
+}
+
 # 0.7.5: the PCM's own start-up trace. The system log is a fixed-size ring (a
 # busy boot had lost its first 13 s by 86 s), so the lines are taken early and
 # often into RAM ($gate/startup.txt) and merged: a line already kept is not
@@ -481,6 +492,7 @@ write_logs() {
     fi
     {
         status_snapshot
+        mdns_lines
         echo '== this boot'
         cat "$gate/result.txt" 2>/dev/null
     } > "$dir/snap-${label}s.txt" 2>/dev/null || { say "cannot write snap-${label}s (card removed?)"; return 0; }

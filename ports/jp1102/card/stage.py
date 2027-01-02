@@ -4,17 +4,19 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 from cross import A, D, P, S, T, Z
 
 sys.path.insert(0, str(S.parent))
 if not (S.parent / "build_hmi.py").is_file():
-    raise SystemExit("This opt-in builder requires #41, #42 and #43 in the same checkout.")
+    raise SystemExit("This opt-in builder requires the updated #42 and #43 on a base containing #41.")
 from build_hmi import JXE, check_inputs  # noqa: E402
 from test_native import bt, require, si  # noqa: E402
 
@@ -153,6 +155,18 @@ def replace_stock(src, orig):
     return src
 
 
+def startup_order():
+    # Reuse the upstream mover. Both checks bind the generated order to this JXE.
+    with zipfile.ZipFile(D / "lsd.jxe") as z:
+        stock = z.read("resources/hmi_startup.json")
+    require(sha(stock) == "20d4192440d801a027a197a5261d19d5036838fa135d4c0f1835c252bdd3e5e9",
+            "JP startup resource")
+    moved = runpy.run_path(str(A / "wireless-us/startup_order.py"))["move"](stock)
+    require(sha(moved) == "98716188caf161970a2ae1b23e757423a689ff67552499319ffbff9bf391ca79",
+            "JP startup order")
+    return moved
+
+
 def jp_lsd(r):
     stock = (D / "lsd.sh").read_bytes()
     old = r[FULL + "lsd.sh"]
@@ -165,6 +179,9 @@ def jp_lsd(r):
         ]
         + b'VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=$PCM4_NAV_WAIT"'
     )
+    order = one((S / "startup.sh.in").read_bytes().rstrip(), b"@SHA@", sha(startup_order()).encode())
+    order = one(order, b"@SIZE@", str((D / "lsd.jxe").stat().st_size).encode())
+    stock = one(stock, b'VMOPTIONS="$VMOPTIONS -Dipl.config.dir.hmi_startup=$BASE_DIR/lsd"', order)
     stock = one(stock, b"# Java home:", boot + b"# Java home:")
     stock = one(stock, b'VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=20000"', nav)
     return stock + b"\n" + old[old.index(b"# PCM4 (v0.6.7)") :]
@@ -326,12 +343,18 @@ def runtime(files, work):
         b"@JP_LIB_SHA256@",
         sha(files[W + "libpcm4-carplay.so"]).encode(),
     )
-    scripts = ["boot", "carplay-child", "pcm4ac-iap2-align", "runtime", "manage", "carplay"]
+    scripts = [
+        "boot", "carplay-child", "pcm4ac-iap2-align", "runtime", "manage", "carplay",
+        "pcm4ac-start-ap", "pcm4ac-wifi-ap", "pcm4ac-firewall", "saved-readback",
+    ]
     (work / W).mkdir()
     for script in scripts:
         path = W + script + ".sh"
         (work / path).write_bytes(files[path])
     subprocess.run(["git", "apply", "--whitespace=error", "-"], input=patch, cwd=work, check=True)
+    runtime_path = work / W / "runtime.sh"
+    runtime_path.write_bytes(one(runtime_path.read_bytes(), b"@JP_SUPERVISOR@",
+                                 (S / "supervisor.sh.in").read_bytes().rstrip()))
     for script in scripts:
         path = W + script + ".sh"
         subprocess.run(["sh", "-n", work / path], check=True)
@@ -357,10 +380,11 @@ def stage(r):
         runtime(f, Path(tmp))
     daemon = (T / "wireless-daemon").read_bytes()
     require(
-        all(x in daemon for x in [b"jp-request", b"jp-state", b"jp-priority"]), "JP devices missing"
+        all(x in daemon for x in [b"jp-request", b"jp-state", b"jp-priority", b"jp191-hold"]), "JP devices missing"
     )
     f[W + "wireless-daemon"] = daemon
-    f[W + "payload.sha256"] += b"0  factory.sha256\n"
+    f[W + "startup/hmi_startup.json"] = startup_order()
+    f[W + "payload.sha256"] += b"0  factory.sha256\n0  startup/hmi_startup.json\n"
     f[W + "region.conf"] = (
         r[E + W + "region.conf"]
         .replace(b"region=mu1394", b"region=jp1102")

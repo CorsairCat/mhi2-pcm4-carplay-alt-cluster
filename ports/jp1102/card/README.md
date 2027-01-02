@@ -1,8 +1,8 @@
 # JP MU1102 universal SD builder · 日规 MU1102 通用卡构建
 
-**实验性开发工具，仅限本地构建。** 需要在同一份源码中合入 #41、#42、#43。适用范围为 Panamera 971、日规 PCM 4.1、MHI2_JP_POG24_P1102、HW 055，已有原厂有线 CarPlay 和匹配的宽屏组件。车型或 MU 版本相同不足以确认兼容。构建器不会激活授权或安装宽屏组件。请勿分享生成的卡包、备份、固件、配置、日志或 JAR。
+**实验性开发工具，仅限本地构建。** 请使用已包含 #41 的上游代码，并合入更新后的 #42、#43。适用范围为 Panamera 971、日规 PCM 4.1、MHI2_JP_POG24_P1102、HW 055，已有原厂有线 CarPlay 和匹配的宽屏组件。车型或 MU 版本相同不足以确认兼容。构建器不会激活授权或安装宽屏组件。请勿分享生成的卡包、备份、固件、配置、日志或 JAR。
 
-**Experimental local developer build.** Apply #41, #42 and #43 to the same checkout before using it.
+**Experimental local developer build.** Use a checkout containing merged #41 and the updated #42 and #43.
 The target is Panamera 971, Japanese PCM 4.1, MHI2_JP_POG24_P1102, HW 055, with functioning factory
 wired CarPlay and the matching widescreen component already present. This builder provides no activation
 or widescreen installation. An MU number alone cannot establish compatibility. No change to the default release job.
@@ -44,6 +44,7 @@ python3 -B ports/jp1102/card/assemble.py "$UNIVERSAL_ZIP"
 python3 -B ports/jp1102/test_hmi.py
 python3 -B ports/jp1102/test_native.py "$JP1102_EXPORT" "$JP1102_LAB/.tools" --loopback
 python3 -B ports/jp1102/card/test_card.py "$UNIVERSAL_ZIP"
+python3 -B ports/jp1102/card/test_supervisor.py
 ```
 
 The output directory is `$JP1102_LAB/private/cards`. The build starts from a pinned archive. It shares
@@ -52,6 +53,14 @@ so each original profile still materializes its original program tree. The JP ov
 stock filters with the upstream CarPlay anchor and the original USB receiver. The experimental wired
 arrow bridge and HUD are excluded. The full 29-row manifest includes optional checks for installed
 files. No identity is inferred from the head unit name.
+
+## Wireless recovery and startup · 无线恢复与启动顺序
+
+* `supervisor.sh.in` runs inside the JP runtime. After an unexpected exit it checks the install, manual pause history, SI socket, live processes, USB nodes and two consecutive packet-filter readbacks. It can relaunch its own runtime at most twice. A single resident iPod process is eligible only after the supervisor saw one USB node and then a complete matching teardown sequence twice. It never terminates a factory iPod process or edits the device list.
+* The HMI and supervisor exchange a boot-local owner token. The gate excludes a restart while the user is disconnecting. The daemon consumes a valid hold for that phone on start. Missing, inconsistent or rotated evidence blocks the corresponding recovery path.
+* CarPlay before navigation is off by default. The keeper persists the selection. On the next eligible PCM boot, the launcher checks the matching build and startup file and uses the reordered resource derived from the local JXE. If a check fails, PCM keeps the original startup directory. Video bundling retains this JP card's default and changes at hotspot startup. The default post-association delay follows upstream at 1 s.
+* 控制服务退出后先检查本次行程的手动暂停、USB 节点、进程和连续两次防火墙回读。只有确认原厂已释放设备才会重启自己的服务，最多两次。保留原厂 iPod 进程和设备列表。
+* “CarPlay 早于导航”默认关闭。选择会保存，下次符合条件的 PCM 启动时生效。启动文件校验失败时沿用原厂目录。视频聚合沿用本日规卡的默认值，修改后在下次热点启动时生效。
 
 ## Bench acceptance · 台架验收
 
