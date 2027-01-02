@@ -37,8 +37,11 @@ def checked_card(path, wrapped=False):
     return files
 
 
-def write_card(files, output):
-    if "pcm4-wireless/payload.sha256" in files:
+def write_card(files, output, gate=True):
+    # gate=False only for a host test view of the legacy restore card
+    # (package_region.py --activate): its payload was gated before the install
+    # items were taken off, and the GEM gate exercises Install.
+    if gate and "pcm4-wireless/payload.sha256" in files:
         gate_wireless_release({name: data for name, (data, _) in files.items()}, SD)
     checksums = "".join(f"{digest(data)}  {name}\n" for name, (data, _) in sorted(files.items()))
     files["SHA256SUMS"] = (checksums.encode(), 0o100644 << 16)
