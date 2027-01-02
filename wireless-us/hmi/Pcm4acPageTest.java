@@ -968,7 +968,7 @@ public final class Pcm4acPageTest {
             /* 0.7.9: Wireless start wait, no switch; a popup with 15 / 10 / 5 / 1 s (1 s the default from 0.8.5-rc2). */
             {
                 Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 5] == Pcm4acPage.WAIT && wait.tick == null
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 4] == Pcm4acPage.WAIT && wait.tick == null
                     && wait.text.getText().equals("Wireless start wait"), "wait row place");
                 request.delete(); state.delete();
                 panel.record = null; panel.refresh();
