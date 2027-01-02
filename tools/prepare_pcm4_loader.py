@@ -12,6 +12,8 @@ from compare_audi_interfaces import file_offset
 EXPECTED={'0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706',
           '68d4ba4758b0b94cbd1a8ddee5374d64fe87fdd6cf00f44ccb52891ea78083e9',
           '16ce48ead8d6d9f20fd725dd185348189759183881090fe575af3fc261d23eef',
+          # CN POG24 P1102: verified 327B /home/jenkins DT_RPATH slot.
+          '6595dfe602b68e2aaf0b268562575f0484e605037576b9998aa197fc9560b33a',
           # 0.7.5: MU0816 (MU0815 relinked; same RPATH form, output a044eb2e)
           # and MU1101 (MU1394 relinked; output c0e5d47a). The same edit on
           # the MU0815 stock (c5e2503c) gives its wired 6321ba7b.
