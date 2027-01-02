@@ -1516,7 +1516,8 @@ if __name__ == "__main__":
         if args.region != "all" or args.activate[0] not in UNIVERSAL:
             parser.error("--activate needs --region all and a universal profile")
         view = activate(checked_card(Path(args.activate[1])), args.activate[0])
-        write_card(view, args.output)
+        legacy = b" - legacy restore card\"" in view[MENU][0]
+        write_card(view, args.output, gate=not legacy)
         print("activated", args.activate[0], digest(args.output.read_bytes()))
         raise SystemExit(0)
     if args.region == "all":
