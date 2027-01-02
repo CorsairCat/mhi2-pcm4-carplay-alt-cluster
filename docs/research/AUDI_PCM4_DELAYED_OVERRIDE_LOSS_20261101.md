@@ -40,7 +40,7 @@ freeze requiring reboot on VW MU1161. The reporter attributes it to diagnostic
 logs filling a20MB RAM disk shared with a16MB video ring, and reports improvement
 after redirecting those logs to /dev/null. This is different software/hardware
 configuration and the report is not proof of our cause.
-https://github.com/omonob/MHI2-Carplay-Maps/issues/48
+https://github.com/omonob/VW-MHI2-Wireless-Carplay-Maps/issues/48
 
 Our data queue is capped at4MiB/16entries; we do not use that16MB file ring.
 Native flight logs cap at262144bytes each, HMI trace at65536bytes. However,
