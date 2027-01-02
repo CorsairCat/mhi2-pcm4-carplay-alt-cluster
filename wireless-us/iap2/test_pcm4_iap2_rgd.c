@@ -460,8 +460,22 @@ static uint8_t sent[8][64];
 static size_t sent_len[8];
 static int nsent;
 static int dummy_handle = 3;
-static void *fake_connect(const char *path, int flags) { (void)flags; return strstr(path, "/ipod0") ? &dummy_handle : NULL; }
-static void fake_disconnect(void *h) { (void)h; }
+static void feed_msg(uint8_t seq, const uint8_t *m, size_t n);
+static int opens, closes, refuse_open, restart_on_open;
+static void *fake_connect(const char *path, int flags)
+{
+    (void)flags;
+    if (!strstr(path, "/ipod0")) return NULL;
+    opens++;
+    if (refuse_open) return NULL;
+    if (restart_on_open) {
+        uint8_t m[16];
+        restart_on_open = 0;
+        feed_msg(19, m, msg(m, 0x1d00, 0));
+    }
+    return &dummy_handle;
+}
+static void fake_disconnect(void *h) { CHECK(h == &dummy_handle); closes++; }
 static int fake_raw(void *h, const void *buf, size_t len)
 {
     (void)h;
@@ -546,6 +560,26 @@ static void test_integration(void)
     }
     rgd_test_reset();
     rgd_test_client(fake_connect, fake_disconnect, fake_raw);
+
+    /* An acceptance is already queued when the next identification starts.
+     * The worker must not open even a transient client for the old event. */
+    refuse_open = 1;  /* count spurious attempts without leaking a handle into the next case */
+    feed_msg(13, m, msg(m, 0x1d00, 0));
+    feed_msg(14, m, msg(m, 0x1d02, 0));
+    feed_msg(15, m, msg(m, 0x1d00, 0));
+    rgd_test_pass();
+    CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 0 && !acc);
+    CHECK(opens == 0 && closes == 0 && nsent == 0);
+    refuse_open = 0;
+    opens = 0;
+
+    /* Identification can also restart during an unlocked client connect. */
+    restart_on_open = 1;
+    feed_msg(18, m, msg(m, 0x1d02, 0));
+    rgd_test_pass();
+    restart_on_open = 0;
+    CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 0 && !acc);
+    CHECK(opens == 1 && closes == 1 && nsent == 0);
 
     /* [ident] lists */
     cfg_stock_value[0] = 0;
@@ -761,6 +795,9 @@ static void test_integration(void)
     CHECK(rgd_test_cfg(fake_cfg, "ident", "sendmsgs") == NULL);
     CHECK(!exists_in_dir("usbid.rejected"));
 
+    /* The old client must be retired even if the device path still exists. */
+    CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 0 && !acc);
+    CHECK(opens == closes);
     /* Accepted without route guidance: 0x4E0E still works. */
     feed_msg(9, m, msg(m, 0x1d02, 0));
     feed_msg(10, m, transport_msg(m, "11:22:33:44:55:66"));
@@ -769,6 +806,21 @@ static void test_integration(void)
         char buf[64];
         read_in_dir("usb-phone", buf, sizeof(buf));
         CHECK(strcmp(buf, "bt:11:22:33:44:55:66\n") == 0);
+    }
+
+    /* A complete new handshake fits between two passes, using the same path. */
+    {
+        int old = opens;
+        CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 1 && acc);
+        feed_msg(26, m, msg(m, 0x1d00, 0));
+        feed_msg(27, m, msg(m, 0x1d02, 0));
+        rgd_test_pass();
+        CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 1 && acc);
+        CHECK(opens == old + 1 && closes == old);
+        feed_msg(28, m, msg(m, 0x1d00, 0));
+        rgd_test_pass();
+        CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 0 && !acc);
+        CHECK(closes == opens);
     }
 
     /* Rejected again with 0x4E0E in the list: fully stock. */

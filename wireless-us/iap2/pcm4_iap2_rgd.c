@@ -164,6 +164,7 @@ static cli_connect_fn g_cli_connect;
 static cli_disconnect_fn g_cli_disconnect;
 static cli_raw_fn g_cli_raw;
 static void *g_cli;
+static unsigned g_cli_gen;         /* worker-owned, valid while g_cli is set */
 static char g_cli_dev[160];
 
 static pthread_mutex_t g_logm = PTHREAD_MUTEX_INITIALIZER;
@@ -278,6 +279,17 @@ hook_result_t hook_inject_frame(const uint8_t *frame, size_t len)
     return frame ? outbox_put(frame, len) : HOOK_ERR_PARAM;
 }
 
+/* The tap may advance identification while the worker is outside g_q.
+ * A disconnect can still send its stop on the retiring generation. */
+static int same_round(unsigned gen)
+{
+    int match;
+    pthread_mutex_lock(&g_q);
+    match = gen == g_gen;
+    pthread_mutex_unlock(&g_q);
+    return match;
+}
+
 /* Worker only, g_rgd not held. */
 static void outbox_flush(void)
 {
@@ -291,6 +303,7 @@ static void outbox_flush(void)
     pthread_mutex_unlock(&g_rgd);
     for (i = 0; i < n; i++) {
         uint16_t id = (uint16_t)((buf[i][4] << 8) | buf[i][5]);
+        if (!same_round(g_cli_gen)) continue;  /* queued on the previous client */
         if (!g_cli || g_cli_raw(g_cli, buf[i], len[i]) == -1) {
             say("send 0x%04x failed", id);
             continue;
@@ -649,11 +662,11 @@ static int owned_by_us(void *h)
 #endif
 }
 
-static void client_open(void)
+static void client_open(unsigned gen)
 {
     char dev[sizeof(g_cli_dev)];
     int i;
-    if (g_cli) return;
+    if (g_cli || !g_accepted || !same_round(gen)) return;
     if (!g_cli_connect) {
         void *lib = dlopen("libiap2client.so.1", RTLD_NOW);
         if (!lib) { say("libiap2client.so.1 not loadable"); return; }
@@ -673,7 +686,17 @@ static void client_open(void)
         h = g_cli_connect(dev, O_RDWR);
         if (!h) continue;
         if (owned_by_us(h)) {
+            /* The tap can see another StartIdentification during connect.
+             * Publish only to the same round. Never call the driver under g_q. */
+            pthread_mutex_lock(&g_q);
+            if (!g_accepted || gen != g_gen) {
+                pthread_mutex_unlock(&g_q);
+                g_cli_disconnect(h);
+                return;
+            }
             g_cli = h;
+            g_cli_gen = gen;
+            pthread_mutex_unlock(&g_q);
             snprintf(g_cli_dev, sizeof(g_cli_dev), "%s", dev);
             say("client on %s", g_cli_dev);
             g_state_dirty = 1;
@@ -703,6 +726,7 @@ static void on_link_msg(void *u, uint16_t id, const uint8_t *msg, size_t len)
          * must not inherit route or start state (sync_reset runs first in
          * the identification wrapper or the worker, whichever is earlier). */
         g_gen++;
+        g_ev_accepted = 0;
         g_ring_count = 0;
         g_accepted = 0;
         g_appended_round = 0;
@@ -717,6 +741,8 @@ static void on_link_msg(void *u, uint16_t id, const uint8_t *msg, size_t len)
         return;
     }
     if (id == RGD_MSG_IDENT_REJECTED) {
+        g_accepted = 0;
+        g_ev_accepted = 0;
         /* The driver's retry goes out without the newest addition: route
          * guidance first, then 0x4E0E. */
         if (g_appended_round) {
@@ -901,10 +927,12 @@ static void worker_pass(void)
     static uint8_t buf[RING_DATA];
     static uint64_t last_tick, last_state;
     uint64_t t;
+    unsigned gen;
     for (;;) {
         uint16_t id = 0, len = 0;
         int have = 0, acc, rej, clear;
         pthread_mutex_lock(&g_q);
+        gen = g_gen;
         acc = g_ev_accepted; g_ev_accepted = 0;
         rej = g_ev_rejected; g_ev_rejected = 0;
         clear = g_usb_clear; g_usb_clear = 0;
@@ -920,14 +948,24 @@ static void worker_pass(void)
         }
         pthread_mutex_unlock(&g_q);
         if (clear) unlink(RGD_USB_PHONE);
-        if (acc) {
+        /* An ipodN name may survive re-identification. Retire our handle
+         * before processing a fresh acceptance from the same batch. Keep
+         * rejection notifications for the persistent fallback below. */
+        if (clear || rej) {
+            client_close();
+            pthread_mutex_lock(&g_rgd);
+            g_ctx.identify_accepted = false;
+            sync_reset();
+            pthread_mutex_unlock(&g_rgd);
+        }
+        if (acc && g_accepted && same_round(gen)) {
             g_accepts++;
             g_state_dirty = 1;
             say("identification accepted (component %s)", g_appended_round ? "included" : "not included");
             pthread_mutex_lock(&g_rgd);
             g_ctx.identify_accepted = true;
             pthread_mutex_unlock(&g_rgd);
-            client_open();
+            client_open(gen);
         }
         if (rej) {
             g_rejects++;
@@ -962,7 +1000,7 @@ static void worker_pass(void)
     }
     if (t - last_tick >= 1000) {
         last_tick = t;
-        if (g_accepted && !g_cli) client_open();
+        if (g_accepted && !g_cli) client_open(gen);
         pthread_mutex_lock(&g_rgd);
         sync_reset();
         if (g_tick) g_tick();
