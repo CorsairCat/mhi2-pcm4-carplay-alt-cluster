@@ -54,6 +54,10 @@ def prepare(card, firmware, stock, work, menu_name, sd=None, unit=None):
     stock_uaputl = os.environ.get("PCM4_TEST_STOCK_UAPUTL")
     if stock_uaputl:
         originals[unit / "mnt/app/armle/sbin/uaputl"] = Path(stock_uaputl)
+    # 0.8.5-rc6: the stock connectionmanager (MU0815/0816/0818 get the 20 MHz copy).
+    stock_connman = os.environ.get("PCM4_TEST_STOCK_CONNMAN")
+    if stock_connman:
+        originals[apps / "connectionmanager"] = Path(stock_connman)
     if fresh:
         for target, source in originals.items():
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -215,6 +219,22 @@ def one_press(sd, unit, originals, jar, old_jar, environment):
         assert (unit / "mnt/app/root/pcm4-wireless/wired/uaputl").read_bytes() == stock_bytes, "stock uaputl not kept"
         assert "replaced /mnt/app/armle/sbin/uaputl" in text, text
         print(f"uaputl {build}: patched build installed with the trial, stock kept in wired/:ok")
+    connman = unit / "mnt/app/eso/bin/apps/connectionmanager"
+    if connman in originals:
+        stock_bytes = originals[connman].read_bytes()
+        build = hashlib.sha256(stock_bytes).hexdigest()[:8]
+        copy = sd / f"pcm4-wireless/connectionmanager/{build}/connectionmanager"
+        if copy.is_file():
+            assert connman.read_bytes() == copy.read_bytes(), "connectionmanager not patched"
+            assert b" HTCapInfo=0x012c\n" in connman.read_bytes() and b"Channel=%u\n#%s\n" in connman.read_bytes()
+            assert (unit / "mnt/app/root/pcm4-wireless/wired/connectionmanager").read_bytes() == stock_bytes, \
+                "stock connectionmanager not kept"
+            assert "replaced /mnt/app/eso/bin/apps/connectionmanager" in text, text
+            print(f"connectionmanager {build}: 20 MHz build installed with the trial, stock kept in wired/:ok")
+        else:
+            assert connman.read_bytes() == stock_bytes, "a 20 MHz build was left alone"
+            assert not (unit / "mnt/app/root/pcm4-wireless/wired/connectionmanager").exists()
+            print(f"connectionmanager {build}: already 20 MHz, stock left alone:ok")
     for line in ("project=pcm4ac", "package=trial", "[wireless]", "added /mnt/app/root/pcm4-wireless/",
                  "replaced /mnt/app/eso/bin/apps/btstack", "added /mnt/app/eso/hmi/lsd/jars/pcm4-cluster-addon.jar",
                  "added /mnt/system/etc/pcm4-carplay-pf.conf", "replaced /mnt/system/etc/pf.conf",

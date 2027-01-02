@@ -156,6 +156,7 @@ note_body() {
     echo "replaced $(note_path "$app")/eso/bin/apps/btstack (boot dispatcher)"
     echo "replaced $(note_path "$app")/eso/bin/apps/smartphone_integrator (boot dispatcher)"
     [ ! -f "$root/wired/uaputl" ] || echo "replaced $(note_path "$app")/armle/sbin/uaputl (hotspot stop/start marker; stock kept in wired/)"
+    [ ! -f "$root/wired/connectionmanager" ] || echo "replaced $(note_path "$app")/eso/bin/apps/connectionmanager (20 MHz hotspot; stock kept in wired/)"
     echo "added $(note_path "$state")/ (settings and pairing)"
     if [ -f "$root/saved-readback.sh" ]; then
         for profile in "$card"/saved-pf/modified/*; do

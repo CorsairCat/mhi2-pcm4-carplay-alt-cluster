@@ -65,6 +65,8 @@ def setup(card, firmware, stock, work, upgrade_from=None, action="install", tamp
     originals[lib / "libairplay.so"] = stock / "libairplay.so"
     if os.environ.get("PCM4_TEST_STOCK_UAPUTL"):   # 0.8.0: replaced at install
         originals[unit / "mnt/app/armle/sbin/uaputl"] = Path(os.environ["PCM4_TEST_STOCK_UAPUTL"])
+    if os.environ.get("PCM4_TEST_STOCK_CONNMAN"):  # 0.8.5-rc6: 40 MHz builds replaced at install
+        originals[apps / "connectionmanager"] = Path(os.environ["PCM4_TEST_STOCK_CONNMAN"])
     for target, source in originals.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
@@ -404,6 +406,11 @@ def main(card, firmware, stock, work, upgrade_from=None):
     if unit / "mnt/app/armle/sbin/uaputl" in originals:
         assert "uaputl: stock file restored." in log, log
         checks.append("restore at boot put the stock uaputl back")
+    connman = apps / "connectionmanager"
+    if connman in originals and hashlib.sha256(originals[connman].read_bytes()).hexdigest()[:8] in (
+            "040b5370", "5995c1bb", "1a0d8fcf"):
+        assert "connectionmanager: stock file restored." in log, log
+        checks.append("restore at boot put the stock connectionmanager back")
 
     # 10. Later boots: the services are stock again (no dispatcher, no
     # pcm4-bootcard.sh), so a new request on the card does nothing.

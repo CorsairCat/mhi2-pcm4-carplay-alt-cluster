@@ -100,7 +100,8 @@ REGION_KEYS = {
 SHARED_KEYS = {f"{name}{suffix}" for name in ("daemon", "vdata", "iap2_vehicle", "exlap_probe", "hook", "si_adapter",
                                                "alt_screen_lib", "iap2_rgd", "mm_ipod_launcher", "mdnsd_wireless",
                                                "wireless_runtime", "mdns_probe",
-                                               "uaputl_5eac78c3", "uaputl_e0bf1966")
+                                               "uaputl_5eac78c3", "uaputl_e0bf1966",
+                                               "connman_040b5370", "connman_5995c1bb", "connman_1a0d8fcf")
                for suffix in ("", "_sha256")} | {"version"}
 # Release version of the wireless card (MAJOR.MINOR.PATCH; 0.5.0 = the former
 # A21 r6f; 0.8.0: an optional -rcN release-candidate suffix). Written to
@@ -153,6 +154,9 @@ ALIGN = "pcm4ac-iap2-align.sh"
 WIFI_AP_FILES = ("pcm4ac-wifi-ap.sh", "pcm4ac-start-ap.sh", "pcm4ac-start-ap.stock")
 # 0.8.0: stock uaputl builds (first 8 hex digits of their sha256) with a patched copy.
 UAPUTL_BUILDS = ("5eac78c3", "e0bf1966")
+# 0.8.5-rc6: stock connectionmanager builds with the 40 MHz hotspot (MU0815,
+# MU0816, MU0818) and their 20 MHz copies (gpl-source/patchers/connman_20mhz_patcher.py).
+CONNMAN_BUILDS = ("040b5370", "5995c1bb", "1a0d8fcf")
 # 0.8.5: the reordered start-up list and the lsd.jxe size it was made for (STARTUP_DIR).
 STARTUP_LIST = "startup/hmi_startup.json"
 STARTUP_SIZE = "startup/lsd.jxe.size"
@@ -580,10 +584,18 @@ def package(region, output):
     for build in UAPUTL_BUILDS:
         binaries[PREFIX + f"uaputl/{build}/uaputl"] = arm_elf(pinned(shared, f"uaputl_{build}"), "uaputl", (
             b"/ramdisk/var/run/pcm4-wireless/hotspot\0w\0", b"BSS started!", b"BSS stopped!"))
+    # 0.8.5-rc6: the same for connectionmanager (20 MHz hotspot on MU0815/0816/0818).
+    for build in CONNMAN_BUILDS:
+        binaries[PREFIX + f"connectionmanager/{build}/connectionmanager"] = arm_elf(
+            pinned(shared, f"connman_{build}"), "connectionmanager",
+            (b" HTCapInfo=0x012c\n", b"Channel=%u\n#%s\nTxPowerLevel="))
     manage = (HERE / "manage.sh").read_bytes()
     for build in UAPUTL_BUILDS:
         if f":{shared[f'uaputl_{build}_sha256']}".encode() not in manage:
             raise ValueError(f"manage.sh does not know the patched uaputl {build}.")
+    for build in CONNMAN_BUILDS:
+        if f":{shared[f'connman_{build}_sha256']}".encode() not in manage:
+            raise ValueError(f"manage.sh does not know the patched connectionmanager {build}.")
     if conf["iap2_align"] == "on":
         # Wired add-on (r5; 0.8.2): one build for every region; the driver profile
         # by size (the boot identity check has matched the files), every word it

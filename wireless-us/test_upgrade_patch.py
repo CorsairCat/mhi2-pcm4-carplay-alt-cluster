@@ -124,6 +124,17 @@ def scenario(old_card, new_card, firmware, stock_dir, work, legacy_card=None):
         assert target.read_bytes() == (root / f"uaputl/{build}/uaputl").read_bytes(), "uaputl not patched by the upgrade"
         assert (root / "wired/uaputl").read_bytes() == originals[target].read_bytes(), "stock uaputl not kept"
         print(f"uaputl {build}: patched build installed by the upgrade, stock kept in wired/:ok")
+    target = unit / "mnt/app/eso/bin/apps/connectionmanager"
+    if target in originals:
+        build = hashlib.sha256(originals[target].read_bytes()).hexdigest()[:8]
+        copy = root / f"connectionmanager/{build}/connectionmanager"
+        if copy.is_file():
+            assert target.read_bytes() == copy.read_bytes(), "connectionmanager not patched by the upgrade"
+            assert (root / "wired/connectionmanager").read_bytes() == originals[target].read_bytes(), \
+                "stock connectionmanager not kept"
+            print(f"connectionmanager {build}: 20 MHz build installed by the upgrade, stock kept in wired/:ok")
+        else:
+            assert target.read_bytes() == originals[target].read_bytes(), "a 20 MHz build was changed"
     uaputl = sorted(rel for _, rel in rows if rel.startswith("uaputl/"))
     print(f"all {len(rows)} payload files installed with their digests (uaputl: {', '.join(uaputl) or 'none'}):ok")
     assert (state / "enabled").is_file() and (state / "pairing/phone").read_text() == "kept"
