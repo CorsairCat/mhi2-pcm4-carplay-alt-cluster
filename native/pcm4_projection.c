@@ -34,7 +34,14 @@ static int emit(void *opaque, const void *data, size_t length, uint64_t timestam
 {
     struct pcm4_projection *p = opaque;
     uint64_t began=micros(),ended,elapsed;
-    int rc = pcm4_display_decode(p->display, data, length, timestamp);
+    int rc;
+#ifdef PCM4_JP_POG24
+    if(!p->stream.primed)pcm4_trace("decode-enter",length,p->stream.generation);
+#endif
+    rc = pcm4_display_decode(p->display, data, length, timestamp);
+#ifdef PCM4_JP_POG24
+    if(!p->stream.primed || rc)pcm4_trace("decode-return",rc,p->stream.generation);
+#endif
     ended=micros();
     if(began && ended>=began) {
         elapsed=ended-began;p->perf_calls++;p->perf_total_us+=elapsed;
@@ -50,7 +57,9 @@ static int emit(void *opaque, const void *data, size_t length, uint64_t timestam
         /* Publish first picture immediately; further decoded pictures only renew
          * the heartbeat when 500 ms has elapsed, like the quiet receive loop. */
         if (!p->ready_published || p->now_ms-p->last_heartbeat_ms>=500) {
-            if(p->publish(p->publisher,p->stream.generation,p->accepted_frames+1))return -1;
+            if(p->publish(p->publisher,p->stream.generation,p->accepted_frames+1)){
+                pcm4_trace("publish-error",p->stream.generation,errno);return -1;
+            }
             p->last_heartbeat_ms=p->now_ms;
         }
         p->accepted_frames++;p->last_frame_ms=p->now_ms;

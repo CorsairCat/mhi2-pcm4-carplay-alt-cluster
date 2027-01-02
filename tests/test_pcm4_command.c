@@ -77,8 +77,15 @@ static void await_layout(unsigned desired)
 {struct pcm4_command_status s;uint64_t until=now()+4000;do {pcm4_command_get_status(&s);if(s.layout_desired==desired)return;pause_ms();}while(now()<until);assert(!"layout poll deadline");}
 int main(void)
 {
-    struct pcm4_command_ops ops={retain,release,dispatch,layout,zoom_read,zoom_send,0};struct pcm4_command_status status;
-    {struct pcm4_command_ops half={retain,release,dispatch,layout,zoom_read,NULL,0};assert(pcm4_command_start(&half,50)==-1);}
+    struct pcm4_command_ops ops={
+        .retain=retain, .release=release, .dispatch=dispatch, .layout=layout,
+        .zoom_read=zoom_read, .zoom=zoom_send,
+#ifdef PCM4_JP_POG24
+        .zoom_fast=1,
+#endif
+    };
+    struct pcm4_command_status status;
+    {struct pcm4_command_ops half=ops;half.zoom=NULL;assert(pcm4_command_start(&half,50)==-1);}
     uintptr_t late;uint64_t began,until;unsigned before,which;
     assert(pcm4_command_enqueue(&sessions[0])==-1);
     assert(pcm4_command_start(NULL,50)==-1);
@@ -257,6 +264,21 @@ int main(void)
      base=zoom_count();quiet_ms(300);assert(zoom_count()==base);
      assert(status.zoom_cleared>=1);}
     puts("PASS: cluster zoom queue bound, hide and teardown clearing");
+#ifdef PCM4_JP_INITIAL_MAP
+    {
+        unsigned base=zoom_count();
+        pcm4_command_get_status(&status);before=status.dispatched;
+        assert(!pcm4_command_initial_map(&sessions[0]));
+        assert(!pcm4_command_initial_map(&sessions[0]));
+        (void)await_zoom_open(1);quiet_ms(180);
+        zoom_write("PCM4ZOOM1\n7 8 45 8\nEND1\n");
+        (void)await_zoom_calls(base+1);
+        pcm4_command_get_status(&status);assert(status.dispatched==before && !status.shown);
+        pcm4_command_release(&sessions[0]);status=await_zoom_open(0);
+        assert(status.dispatched==before && !status.zoom_pending);
+        puts("PASS: JP initialURL zoom without SHOW or synthetic acknowledgment");
+    }
+#endif
     puts("PASS: live persistent-layout selection serialization, SHOW/keyframe without STOP, bounded rejection, disable and reconnect");
     pthread_mutex_lock(&lock);assert(!refs);pthread_mutex_unlock(&lock);
     puts("PASS: reused Audi lifecycle/retry bounds,5.5s keyframe completion without retry, bounded10s missing-keyframe callback, stale callbacks, cancellation and session references");

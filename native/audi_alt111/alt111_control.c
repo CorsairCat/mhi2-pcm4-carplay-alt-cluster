@@ -25,6 +25,9 @@ int alt111_control_init(struct alt111_control *c, unsigned view_count)
 uint64_t alt111_control_begin(struct alt111_control *c)
 {
     cancel(c);
+#ifdef PCM4_JP_INITIAL_MAP
+    c->initial_video = 0;
+#endif
     ++c->session;
     c->active = 1; c->shown_ack = c->may_be_visible = c->reacquiring = 0;
     c->acknowledged_view = -1;
@@ -44,6 +47,13 @@ int alt111_control_end(struct alt111_control *c, uint64_t session)
 int alt111_control_intent(struct alt111_control *c, unsigned visible, unsigned view)
 {
     if (visible > 1 || view >= c->view_count) return ALT111_INVALID;
+#ifdef PCM4_JP_INITIAL_MAP
+    if (c->initial_video) {
+        cancel(c);
+        c->initial_video = 0;
+        c->keyframe_wanted = c->keyframe_done = 0;
+    }
+#endif
     if (c->desired == visible && c->desired_view == view) return ALT111_OK;
     /* View changes coalesce behind the existing transaction. A visibility
      * change cancels it; may_be_visible ensures a sent SHOW gets a later STOP. */
@@ -61,6 +71,13 @@ int alt111_control_intent(struct alt111_control *c, unsigned visible, unsigned v
 int alt111_control_keyframe(struct alt111_control *c, uint64_t session)
 {
     if (!c->active || session != c->session) return ALT111_STALE;
+#ifdef PCM4_JP_INITIAL_MAP
+    if (c->initial_video && !c->desired && !c->may_be_visible) {
+        if (c->exhausted || c->keyframe_wanted != c->keyframe_done) return ALT111_WAIT;
+        ++c->keyframe_wanted;
+        return ALT111_OK;
+    }
+#endif
     if (!c->desired) return ALT111_WAIT;
     ++c->keyframe_wanted;
     return ALT111_OK;
@@ -135,6 +152,10 @@ int alt111_control_next(struct alt111_control *c, uint64_t now_ms,
     if (c->exhausted || now_ms < c->retry_at_ms) return ALT111_WAIT;
     if (!c->desired) {
         if (c->may_be_visible) type = ALT111_CMD_STOP;
+#ifdef PCM4_JP_INITIAL_MAP
+        else if (c->initial_video && c->keyframe_done != c->keyframe_wanted)
+            type = ALT111_CMD_KEYFRAME;
+#endif
     } else if (c->reacquiring == 1) type = ALT111_CMD_STOP;
     else if (!c->shown_ack) type = ALT111_CMD_SHOW;
     else if (c->acknowledged_view != (int)c->desired_view) type = ALT111_CMD_VIEW;

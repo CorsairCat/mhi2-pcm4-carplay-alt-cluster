@@ -9,14 +9,18 @@ static struct pcm4_safe_geometry pcm4_safe_default(void)
 }
 static int pcm4_safe_valid(const struct pcm4_safe_geometry *g)
 {
+#ifndef PCM4_JP_POG24
     unsigned i,j;int x,y,r=PCM4_CFG_WIDTH;
+#endif
     if(!g->w || !g->h || g->x>PCM4_CFG_WIDTH || g->y>PCM4_CFG_HEIGHT ||
        g->w>PCM4_CFG_WIDTH-g->x || g->h>PCM4_CFG_HEIGHT-g->y)return 0;
+#ifndef PCM4_JP_POG24
     /* Doubled coordinates avoid floating point, including odd-size rectangles. */
     for(i=0;i<2;i++)for(j=0;j<2;j++) {
         x=2*(int)(g->x+i*g->w)-r;y=2*(int)(g->y+j*g->h)-r;
         if(x*x+y*y>r*r)return 0;
     }
+#endif
     return 1;
 }
 static int pcm4_safe_parse(const char *text,struct pcm4_safe_geometry *g)
@@ -25,7 +29,10 @@ static int pcm4_safe_parse(const char *text,struct pcm4_safe_geometry *g)
     if(strncmp(p,"PCM4SAFE1\n",10))return 0;p+=10;
     for(i=0;i<4;i++) {
         v[i]=0;n=0;
-        while(*p>='0' && *p<='9') {if(++n>3)return 0;v[i]=v[i]*10+(unsigned)(*p++-'0');}
+        while(*p>='0' && *p<='9') {
+            if(++n>(PCM4_CFG_WIDTH>=1000 ? 4u : 3u))return 0;
+            v[i]=v[i]*10+(unsigned)(*p++-'0');
+        }
         if(!n || *p++!=(i==3?'\n':' '))return 0;
     }
     if(strcmp(p,"END1\n"))return 0;

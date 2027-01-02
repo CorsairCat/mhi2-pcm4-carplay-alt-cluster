@@ -5,6 +5,7 @@
 #include "pcm4_nv_binding.h"
 #include "pcm4_ready.h"
 #include "pcm4_profile.h"
+#include "pcm4_panel.h"
 #include "pcm4_identity.h"
 #include "pcm4_video_output.h"
 #include "pcm4_cluster_display.h"
@@ -47,7 +48,7 @@ static void runtime_health(const struct pcm4_projection *p,uint64_t generation,i
  * mixer scales by 1/2 in both directions. */
 static void cluster_config(struct pcm4_display_config *c,unsigned profile)
 {
-    static const struct pcm4_display_config standard={PCM4_CFG_OUTPUT,448,448,PCM4_CFG_PRIORITY,PCM4_CFG_LAYER,{PCM4_CFG_WIDTH,PCM4_CFG_HEIGHT,PCM4_CFG_FPS},{0,0,448,448}};
+    static const struct pcm4_display_config standard=PCM4_PANEL_CONFIG;
     *c=standard;
     if(profile==PCM4_CLUSTER_CAYENNE) {
         c->video.width=PCM4_CAYENNE_STREAM_WIDTH;c->video.height=PCM4_CAYENNE_STREAM_HEIGHT;
@@ -66,7 +67,7 @@ int main(int argc,char **argv)
     struct sockaddr_in address;int server=-1,fd=-1,rc=1,yes=1,owns_marker=0;
     struct pcm4_ready marker;struct pcm4_nv_binding binding={0};
     struct pcm4_display display={0};struct pcm4_projection p={0};struct pcm4_screen_receiver receiver={0};
-    struct pcm4_display_config config={PCM4_CFG_OUTPUT,448,448,PCM4_CFG_PRIORITY,PCM4_CFG_LAYER,{PCM4_CFG_WIDTH,PCM4_CFG_HEIGHT,PCM4_CFG_FPS},{0,0,448,448}};
+    struct pcm4_display_config config=PCM4_PANEL_CONFIG;
     unsigned char *body=NULL,*scratch=NULL,bytes[8192],wire[8];size_t wire_used=0,au_size=0,au_used=0;
     int wire_mode=0;uint64_t generation=0,last_frames=0,last_health=0,reconnect_until=0,assembly_until=0;
     const char *stage="arguments";
@@ -140,6 +141,11 @@ int main(int argc,char **argv)
                pcm4_projection_begin(&p,generation,milliseconds())))goto session_end;
             if(pcm4_screen_receiver_init(&receiver,&p,generation,body,512000,scratch,512000,plaintext,NULL))goto session_end;
             pcm4_trace("display-opened",PCM4_CFG_OUTPUT,PCM4_CFG_LAYER);stage="screen-feed";
+#ifdef PCM4_JP_POG24
+            /* Private loopback protocol. This is permission to send, not
+             * proof of a picture. Projection still requires a decoded IDR. */
+            if(send(fd,"R",1,0)!=1){pcm4_trace("output-ack-failed",errno,generation);goto session_end;}
+#endif
             continue;
         }
         {ssize_t count=recv(fd,bytes,sizeof(bytes),0);

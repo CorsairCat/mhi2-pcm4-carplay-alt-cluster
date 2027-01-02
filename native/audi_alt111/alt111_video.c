@@ -138,6 +138,10 @@ int alt111_video_attach(struct alt111_video *v)
     if (!v->active) return ALT111_WAIT;
     if (v->attached) return ALT111_BUSY; /* do not steal a production consumer */
     ++v->consumer;
+#ifdef PCM4_JP_POG24
+    v->opening = 1;
+    v->opening_quiet = 0;
+#endif
     v->attached = v->keyframe_needed = 1;
     v->priming_queued = v->consumer_primed = 0;
     return ALT111_OK;
@@ -210,7 +214,12 @@ int alt111_video_submit(struct alt111_video *v, uint64_t stream,
         return ALT111_WAIT;
     }
     prefix = !v->consumer_primed && !v->priming_queued ? v->config_length : 0;
-    if (v->count == ALT111_QUEUE_CAP || bytes + prefix > ALT111_QUEUE_BYTES - v->queued_bytes) {
+    if (v->count >= ALT111_QUEUE_CAP ||
+#ifdef PCM4_JP_POG24
+        /* Keep normal latency bounded once the initial burst has drained. */
+        (!v->opening && v->count >= 16) ||
+#endif
+        bytes + prefix > ALT111_QUEUE_BYTES - v->queued_bytes) {
         ++v->dropped_aus;
         alt111_video_detach(v);
         return ALT111_RESTART_CONSUMER;
@@ -272,6 +281,15 @@ int alt111_video_advance(struct alt111_video *v,
         v->queued_bytes -= chunk->length;
         free(chunk->bytes); memset(chunk, 0, sizeof(*chunk));
         v->head = (v->head + 1) % ALT111_QUEUE_CAP; --v->count; ++v->delivered_aus;
+#ifdef PCM4_JP_POG24
+        /* A single dip below 16 while the first burst drains is not steady
+         * state. Count completed AUs, not partial socket writes. A rebound
+         * cancels the quiet streak. Both hard limits still apply. */
+        if (v->opening) {
+            if (v->count > 3) v->opening_quiet = 0;
+            else if (++v->opening_quiet >= 8) v->opening = 0;
+        }
+#endif
     }
     return ALT111_OK;
 }

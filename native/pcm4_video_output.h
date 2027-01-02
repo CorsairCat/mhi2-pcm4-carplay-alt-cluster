@@ -8,5 +8,9 @@ int pcm4_video_begin(uint64_t,void (*)(void));
 void pcm4_video_end(void);
 int pcm4_video_config(const void *,size_t);
 int pcm4_video_submit(const void *,size_t);
+#ifdef PCM4_JP_POG24
+void pcm4_video_metrics(unsigned long long out[8]);
+void pcm4_video_wireless(int paired);
+#endif
 void pcm4_video_snapshot(struct alt111_resync_snapshot *);
 #endif

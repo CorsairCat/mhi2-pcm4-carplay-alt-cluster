@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(PCM4_JP_POG24) && defined(PCM4_STAGE6_DB)
+#include "pcm4_trace.h"
+#define JP_RECEIVER_ID 1
+#endif
 struct sha {uint32_t h[8]; uint64_t n; unsigned used; unsigned char b[64];};
 static uint32_t rotr(uint32_t x,unsigned n){return x>>n|x<<(32-n);}
 static void block(struct sha *s)
@@ -27,14 +31,47 @@ static void update(struct sha *s,const unsigned char *p,size_t n)
 int pcm4_identity_digest(const char *path,char actual[65])
 {
     struct sha s={{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19},0,0,{0}};
+#ifdef JP_RECEIVER_ID
+    unsigned char pad[128]={0x80},length[8];unsigned i;uint64_t bits;
+    /* QNX receiver constructor: keep stack use small and avoid stdio stream
+     * allocation/locking in the loader. Verify all bytes, including EOF. */
+    unsigned char data[512];struct stat st;ssize_t got;
+    int fd,why=0;unsigned total=0;
+    if(!path || !actual)return -1;
+    pcm4_trace("jp-open",0,0);
+    fd=open(path,O_RDONLY|O_NONBLOCK);
+    if(fd<0){pcm4_trace("jp-open-error",errno,0);return -1;}
+    if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>8388608){
+        pcm4_trace("jp-file-error",errno,0);close(fd);return -1;
+    }
+    pcm4_trace("jp-read",st.st_size,0);
+    for(;;){
+        got=read(fd,data,sizeof(data));
+        if(got<0 && errno==EINTR)continue;
+        if(got<0){why=errno?errno:EIO;break;}
+        if(!got)break;
+        if(total+(unsigned)got>(unsigned)st.st_size){why=EIO;break;}
+        update(&s,data,(size_t)got);total+=(unsigned)got;
+        if(total==512 || total%262144==0)pcm4_trace("jp-progress",total,0);
+    }
+    if(close(fd) && !why)why=errno?errno:EIO;
+    if(why || total!=(unsigned)st.st_size){pcm4_trace("jp-read-error",total,why);return -1;}
+    pcm4_trace("jp-read-ok",total,0);bits=s.n*8;
+#else
     unsigned char data[4096],pad[128]={0x80},length[8];size_t n;unsigned i;uint64_t bits;FILE *f;
     if(!path || !actual)return -1;
     f=fopen(path,"rb");if(!f)return -1;
     while((n=fread(data,1,sizeof(data),f)))update(&s,data,n);
     if(ferror(f)){fclose(f);return -1;}fclose(f);bits=s.n*8;
+#endif
     for(i=0;i<8;i++)length[7-i]=(unsigned char)(bits>>(8*i));
     update(&s,pad,s.used<56?56-s.used:120-s.used);update(&s,length,8);
+#ifdef JP_RECEIVER_ID
+    for(i=0;i<64;i++)actual[i]="0123456789abcdef"[(s.h[i/8]>>(28-4*(i%8)))&15];
+    actual[64]=0;pcm4_trace("jp-digest-ok",total,0);
+#else
     for(i=0;i<8;i++)snprintf(actual+8*i,9,"%08x",s.h[i]);
+#endif
     return 0;
 }
 int pcm4_identity_file(const char *path,const char *expected)

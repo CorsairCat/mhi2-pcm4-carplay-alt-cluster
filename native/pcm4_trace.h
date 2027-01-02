@@ -23,7 +23,11 @@ static void pcm4_trace(const char *event, long long a, long long b)
 #else
         fd=open(PCM4_TRACE_PATH,O_WRONLY|O_CREAT|O_APPEND|O_NONBLOCK,0600);
         if(fd>=0){
+#ifdef PCM4_JP_POG24
+            if(!fstat(fd,&st) && st.st_size<1048576) {
+#else
             if(!fstat(fd,&st) && st.st_size<262144) {
+#endif
                 (void)write(fd,line,(size_t)n);
             }
             close(fd);

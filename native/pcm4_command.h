@@ -37,6 +37,9 @@ struct pcm4_command_ops {
     int (*zoom_read)(char *,size_t);
     int (*zoom)(void *,int);
     int zoom_invert;
+#ifdef PCM4_JP_POG24
+    int zoom_fast;
+#endif
 };
 struct pcm4_command_status {
     unsigned queued,inflight,dispatching;
@@ -55,6 +58,9 @@ struct pcm4_command_status {
  * occurs outside our mutex; lifecycle cancellation never waits on that call. */
 int pcm4_command_start(const struct pcm4_command_ops *,uint64_t timeout_ms);
 int pcm4_command_enqueue(void *session);
+#ifdef PCM4_JP_INITIAL_MAP
+int pcm4_command_initial_map(void *session);
+#endif
 void pcm4_command_hide(void *session);
 void pcm4_command_keyframe(void);
 /* 0 nudge queued, 1 busy (a command is in flight: ask again later), -1 not

@@ -1,0 +1,36 @@
+    // JP uses the existing dispatcher and single factory BAP service for
+    // both displays. A pause only releases phone guidance, never stock BAP.
+    static String jpOffPath="/tmp/hud_bridge_off";
+    static boolean jpOff() {
+        try { return new java.io.File(jpOffPath).exists(); }
+        catch (SecurityException denied) { return true; }
+    }
+
+    // Single reader thread. Keep live guidance when stopped at a light.
+    // The arrival icon is transient, even if the feeder goes quiet.
+    static long arrivalAt=-1;
+    static int arrivalEpoch;
+    static boolean arrivalDone;
+    static void resetArrival() { arrivalAt=-1;arrivalDone=false; }
+    static void checkArrival(long now) {
+        if (arrivalAt<0 || arrivalDone) return;
+        if (now>=arrivalAt && now-arrivalAt<15000L) return;
+        arrivalDone=true;
+        if (arrivalEpoch==currentEpoch()) {
+            servedActive=false;
+            release("arrived",arrivalEpoch);
+        }
+    }
+    static void arrival(TbtOutput o,long now,int ep) {
+        if (!o.active || o.routeState!=TbtMapper.RS_ARRIVED) {resetArrival();return;}
+        if (arrivalAt<0 || arrivalEpoch!=ep) {
+            arrivalAt=now;arrivalEpoch=ep;arrivalDone=false;
+        }
+        if (arrivalDone || now<arrivalAt || now-arrivalAt>=15000L) {
+            arrivalDone=true;o.active=false;o.reason="arrived";
+            return;
+        }
+        o.main=new int[]{TbtMapper.ARRIVED};
+        o.direction=new int[]{TbtMapper.DIR_STRAIGHT};
+        o.maneuverMeters=0;o.turnTo="";o.lanesShown=false;
+    }

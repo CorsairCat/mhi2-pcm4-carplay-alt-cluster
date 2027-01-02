@@ -12,6 +12,8 @@ from compare_audi_interfaces import file_offset
 EXPECTED={'0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706',
           '68d4ba4758b0b94cbd1a8ddee5374d64fe87fdd6cf00f44ccb52891ea78083e9',
           '16ce48ead8d6d9f20fd725dd185348189759183881090fe575af3fc261d23eef',
+          # JP POG24 P1102: both PT_LOAD segments match MU1394 exactly.
+          '0ac586d6cd1c76d70d17b512feb8c40b1fad2d75f535a3c4f0707ed0688b18a2',
           # 0.7.5: MU0816 (MU0815 relinked; same RPATH form, output a044eb2e)
           # and MU1101 (MU1394 relinked; output c0e5d47a). The same edit on
           # the MU0815 stock (c5e2503c) gives its wired 6321ba7b.
