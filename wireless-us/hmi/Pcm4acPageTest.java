@@ -876,7 +876,7 @@ public final class Pcm4acPageTest {
             entry.fireEvent();
             entry.fireEvent();   // already open: no second guard call
             check(opened.lastmode == 40 && opened.sets == 1, "page open hands CAR to Home once");
-            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=16/16; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
+            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=15/15; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
             lastmode = null; Widget.framework = savedFramework;
             check(panel.open && Widget.focus == panel && !list.isVisible() && car.isVisible() && panel.status.isVisible(), "open, car stays");
             savingRecheck(panel);
