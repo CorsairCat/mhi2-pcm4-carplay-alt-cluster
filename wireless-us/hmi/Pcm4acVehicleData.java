@@ -11,6 +11,9 @@ import de.audi.atip.sysapp.carcoding.ISysConstManager;
 import org.osgi.framework.ServiceReference;
 import org.dsi.ifc.bluetooth.DSIBluetooth;
 import org.dsi.ifc.bluetooth.DSIBluetoothListener;
+import org.dsi.ifc.audio.AmplifierCapabilities;
+import org.dsi.ifc.audio.DSISound;
+import org.dsi.ifc.audio.DSISoundListener;
 import org.dsi.ifc.base.DSIBase;
 import org.dsi.ifc.base.DSIListener;
 import org.dsi.ifc.carkombi.DSICarKombi;
@@ -89,6 +92,12 @@ public final class Pcm4acVehicleData implements Runnable {
     /** r7: the car model from the PCM coding ("Cayenne"), for the "<model> <id>" CarPlay name. */
     static final File MODEL_OUT = new File("/tmp/pcm4-car-model");
     static final File MODEL_TMP = new File("/tmp/pcm4-car-model.new");
+    /** 0.8.6: the car's amplifier type from DSISound (the stock tone app's
+     *  AmplifierVariant values: 19 Premium BOSE Porsche, 23 Advanced Burmester
+     *  Porsche), one number. The receiver hook offers 5.1 buffered music only
+     *  for those two; the settings page labels the switch from it. */
+    static final File AMP_OUT = new File("/tmp/pcm4-amplifier");
+    static final File AMP_TMP = new File("/tmp/pcm4-amplifier.new");
 
     static final int VALID_SPEED = 0x01, VALID_GEAR = 0x02, VALID_RANGE = 0x04,
                      VALID_TEMP = 0x08, VALID_WARNING = 0x10;
@@ -104,6 +113,7 @@ public final class Pcm4acVehicleData implements Runnable {
      * Never 3/4 (VIN) or 5/6 (key). */
     private static final int[] DYNAMIC_ATTRS = { 12, 13, 14, 15, 16, 17 };
     private static final int[] BLUETOOTH_ATTRS = { 9 }; // ATTR_USERFRIENDLYNAME
+    private static final int[] SOUND_ATTRS = { 35 }; // ATTR_ACTIVEAMPLIFIERCAPABILITIES
     private static final long PERIOD_MS = 100L, SPEED_FRESH_MS = 1000L;
 
     /* ---------------- A21 motion ---------------- */
@@ -169,7 +179,7 @@ public final class Pcm4acVehicleData implements Runnable {
     private boolean standstill;
     private int rangeKmTotal = -1, rangeKm1 = -1;
     private int tempDc = Integer.MIN_VALUE;
-    private boolean kombiBound, generalBound, dynamicBound, bluetoothBound;
+    private boolean kombiBound, generalBound, dynamicBound, bluetoothBound, soundBound;
 
     private Pcm4acVehicleData(IServiceManager services) {
         this.services = services;
@@ -492,7 +502,7 @@ public final class Pcm4acVehicleData implements Runnable {
     }
 
     private boolean allBound() {
-        return kombiBound && generalBound && dynamicBound && bluetoothBound && modelDone;
+        return kombiBound && generalBound && dynamicBound && bluetoothBound && soundBound && modelDone;
     }
 
     private boolean modelDone;
@@ -576,6 +586,8 @@ public final class Pcm4acVehicleData implements Runnable {
             DSICarVehicleStatesListener.class, new Dynamic(), DYNAMIC_ATTRS);
         if (!bluetoothBound) bluetoothBound = bind("DSIBluetooth", DSIBluetooth.class,
             DSIBluetoothListener.class, new Bluetooth(), BLUETOOTH_ATTRS);
+        if (!soundBound) soundBound = bind("DSISound", DSISound.class,
+            DSISoundListener.class, new Sound(), SOUND_ATTRS);
         if (!modelDone) modelDone = readModel();
     }
 
@@ -594,6 +606,39 @@ public final class Pcm4acVehicleData implements Runnable {
     }
 
     private static String writtenName;
+    private static int writtenAmplifier = -1;
+
+    /** The stock tone app's name for a DSISound amplifier type (AmplifierVariant). */
+    static String amplifierName(int type) {
+        switch (type) {
+        case 1: return "Basic Sound";
+        case 2: return "Basic Plus Sound";
+        case 3: case 18: return "Standard Sound";
+        case 4: return "Premium Sound B&O";
+        case 17: return "Premium Sound BOSE";
+        case 19: return "Premium BOSE Porsche";
+        case 21: return "Advanced Sound";
+        case 23: return "Advanced Burmester Porsche";
+        default: return "unknown";
+        }
+    }
+
+    /** The two Porsche surround amplifiers (stock AmplifierVariant.isAmplifierPorscheSurround). */
+    static boolean surroundAmplifier(int type) {
+        return type == 19 || type == 23;
+    }
+
+    static synchronized void writeAmplifier(int type) {
+        if (type < 0 || type == writtenAmplifier) return;
+        try {
+            writeFile((type + "\n").getBytes("UTF-8"), AMP_TMP, AMP_OUT);
+            writtenAmplifier = type;
+            log("amplifier " + type + " (" + amplifierName(type) + ")"
+                + (surroundAmplifier(type) ? ": 5.1 buffered music offered" : ": stereo buffered music only"));
+        } catch (IOException e) {
+            log("amplifier not written: " + e);
+        }
+    }
 
     /** terminalmode BTDSIController.updateUserFriendlyName (via Pcm4acBluetoothProbe). */
     public static void bluetoothName(String raw, int valid) {
@@ -746,6 +791,13 @@ public final class Pcm4acVehicleData implements Runnable {
     final class Bluetooth extends Pcm4acBluetoothAdapter {
         public void updateUserFriendlyName(String name, int valid) {
             if (valid == ATTR_VALID) writeName(name);
+        }
+    }
+
+    /** DSISound: only the active amplifier's capabilities (type). */
+    final class Sound extends Pcm4acSoundAdapter {
+        public void updateActiveAmplifierCapabilities(AmplifierCapabilities c, int valid) {
+            if (valid == ATTR_VALID && c != null) writeAmplifier(c.amplifier);
         }
     }
 

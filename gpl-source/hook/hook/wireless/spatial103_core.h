@@ -34,6 +34,23 @@
 /* ---- offer ------------------------------------------------------------- */
 typedef struct { int count; int index[3]; } cp103_offer;
 
+/* 0.8.6: the amplifier type the HMI add-on wrote from DSISound (the stock tone
+ * app's AmplifierVariant input), as text. -1 when absent or not a number. */
+static inline int cp103_amplifier_parse(const char *text, size_t n)
+{
+    size_t i = 0; int v = 0, digits = 0;
+    while (i < n && (text[i] == ' ' || text[i] == '\t')) ++i;
+    for (; i < n && text[i] >= '0' && text[i] <= '9' && digits < 4; ++i, ++digits) v = v * 10 + (text[i] - '0');
+    if (!digits) return -1;
+    while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) ++i;
+    return i == n ? v : -1;
+}
+
+/* The two Porsche surround amplifiers (stock isAmplifierPorscheSurround):
+ * 19 Premium BOSE Porsche, 23 Advanced Burmester Porsche. Only these get the
+ * 5.1 (APAC) offer; every other amplifier, or none read, gets stereo. */
+static inline int cp103_surround_amplifier(int type) { return type == 19 || type == 23; }
+
 /* Nothing is offered unless the settings switch is on AND this firmware
  * profile is verified. Stereo content on the buffered stream is AAC-LC, so
  * without an AAC decoder there is no usable offer at all; without the APAC

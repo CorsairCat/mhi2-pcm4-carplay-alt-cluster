@@ -41,6 +41,8 @@ VEHICLE = {
     "local/pcm4/Pcm4acVehicleData$Dynamic.class",
     "local/pcm4/Pcm4acVehicleData$Bluetooth.class",
     "local/pcm4/Pcm4acBluetoothAdapter.class",
+    "local/pcm4/Pcm4acVehicleData$Sound.class",
+    "local/pcm4/Pcm4acSoundAdapter.class",
     "local/pcm4/Pcm4acKombiAdapter.class",
     "local/pcm4/Pcm4acGeneralAdapter.class",
     "local/pcm4/Pcm4acVehicleStatesAdapter.class",
@@ -204,7 +206,7 @@ def check_jar(jar):
                    b"Navigation start wait", b"navwait",  # 0.7.18 row
                    b"Wi-Fi video bundling", b"aggr",  # 0.8.4 switch
                    b"CarPlay before navigation", b"early",  # 0.8.5 switch
-                   b"Spatial audio (5.1, BOSE/Burmester)", b"spatialok"):  # spatial audio switch
+                   b"Buffered music (5.1 Atmos)", b"/tmp/pcm4-amplifier", b"spatialok"):  # buffered music switch
         if marker not in page:
             raise ValueError(f"{jar}: Pcm4acPage lacks {marker.decode()!r}.")
     # 0.8.5: the CarPlay app started flag (daemon start gate) and the route guidance guard.

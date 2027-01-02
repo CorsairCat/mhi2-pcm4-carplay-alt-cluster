@@ -81,20 +81,32 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * and lsd.sh points the HMI at the profile's reordered start-up list at the
  * next PCM start. Unavailable with the wired package (no list there).
  *
- * "Spatial audio" (after CarPlay before navigation), a switch, off by default:
- * the receiver offers the phone's buffered media stream with 5.1 output for
- * the BOSE/Burmester amplifier. Sent as spatial=0|1 with the switches; the
+ * "Buffered music" (after CarPlay before navigation), a switch, off by default:
+ * the receiver offers the phone's buffered media stream. 0.8.6: on a BOSE or
+ * Burmester surround amplifier (/tmp/pcm4-amplifier 19 or 23, from the
+ * vehicle-data add-on) the row reads "Buffered music (5.1 Atmos)" and the
+ * receiver outputs 5.1; otherwise buffered music is stereo. Sent as spatial=0|1 with the switches; the
  * keeper creates or removes spatial-audio.enabled and the receiver reads it
  * at the next CarPlay session. Offered only where the keeper reports
  * spatialok=1 (a firmware the package enables it for); unavailable with the
  * wired package.
  */
 public final class Pcm4acPage {
+    /** 0.8.6: the amplifier type the vehicle-data add-on wrote (DSISound). */
+    static String amplifierPath="/tmp/pcm4-amplifier";
+    /** True for the two Porsche surround amplifiers: 19 BOSE, 23 Burmester. */
+    static boolean surroundAmplifier() {
+        String text;
+        try {text=Pcm4acSettings.read(amplifierPath,16);}catch(IOException absent){return false;}
+        if(text==null)return false;
+        text=text.trim();
+        return text.equals("19")||text.equals("23");
+    }
     private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles",WAIT_POPUP="pcm4ac-page-waits",NAV_WAIT_POPUP="pcm4ac-page-navwaits";
     /* Item ids (rows[] index): 0-3 cluster controls, 4 cluster display
      * profile, 5-11 the wireless and cluster switches in Flags.KEYS order
      * (10 Wi-Fi video bundling, 0.8.4; 11 CarPlay before navigation, 0.8.5;
-     * 12 Spatial audio), 13 Connect Wireless CarPlay, 14 Version, 15 Wireless
+     * 12 Buffered music), 13 Connect Wireless CarPlay, 14 Version, 15 Wireless
      * start wait, 16 Navigation start wait. ORDER is the list order:
      * connect | cluster map, cluster view, cluster display, turn-by-turn | speed
      * limit, ETA, map zoom | vehicle data, app channel, motion, video bundling,
@@ -333,7 +345,8 @@ public final class Pcm4acPage {
             {"Navigation start wait","Navi-Startwartezeit","Attente démarrage navigation","Attesa avvio navigazione","Espera de inicio de navegación","导航启动等待","導航啟動等待","ナビ起動待ち","Ожид. запуска навигации"},
             {"CarPlay before navigation","CarPlay vor Navigation","CarPlay avant la navigation","CarPlay prima della navigazione","CarPlay antes que la navegación","CarPlay 先于导航启动","CarPlay 先於導航啟動","ナビより先に CarPlay","CarPlay до навигации"},
             {"Experimental · next PCM start","Experimentell · nächster PCM-Start","Expérimental · prochain démarrage PCM","Sperimentale · prossimo avvio PCM","Experimental · próximo inicio del PCM","实验性 · 下次 PCM 启动后生效","實驗性 · 下次 PCM 啟動後生效","試験的 · 次回 PCM 起動後","Эксперимент · со след. запуска PCM"},
-            {"Spatial audio (5.1, BOSE/Burmester)","Spatial Audio (5.1, BOSE/Burmester)","Audio spatial (5.1, BOSE/Burmester)","Audio spaziale (5.1, BOSE/Burmester)","Audio espacial (5.1, BOSE/Burmester)","空间音频（5.1，BOSE/Burmester）","空間音訊（5.1，BOSE/Burmester）","空間オーディオ (5.1、BOSE/Burmester)","Пространств. звук (5.1, BOSE/Burmester)"},
+            {"Buffered music","Gepufferte Musik","Musique en mémoire tampon","Musica bufferizzata","Música con búfer","缓冲音乐","緩衝音樂","バッファ再生の音楽","Буферизованная музыка"},
+            {"Buffered music (5.1 Atmos)","Gepufferte Musik (5.1 Atmos)","Musique en mémoire tampon (5.1 Atmos)","Musica bufferizzata (5.1 Atmos)","Música con búfer (5.1 Atmos)","缓冲音乐（5.1 Atmos）","緩衝音樂（5.1 Atmos）","バッファ再生の音楽 (5.1 Atmos)","Буферизованная музыка (5.1 Atmos)"},
             {"Experimental · next CarPlay session","Experimentell · nächste CarPlay-Sitzung","Expérimental · prochaine session CarPlay","Sperimentale · prossima sessione CarPlay","Experimental · próxima sesión de CarPlay","实验性 · 下次 CarPlay 连接后生效","實驗性 · 下次 CarPlay 連線後生效","試験的 · 次回 CarPlay 接続後","Эксперимент · со след. сеанса CarPlay"},
             {"Not available on this PCM version","Auf dieser PCM-Version nicht verfügbar","Indisponible sur cette version du PCM","Non disponibile su questa versione PCM","No disponible en esta versión del PCM","此 PCM 版本不支持","此 PCM 版本不支援","この PCM バージョンでは利用不可","Недоступно в этой версии PCM"},
             {"%s s · next start","%s s · nächster Start","%s s · prochain démarrage","%s s · prossimo avvio","%s s · próximo arranque","%s 秒 · 下次启动生效","%s 秒 · 下次啟動生效","%s 秒 · 次回起動時","%s с · при след. запуске"},
@@ -386,7 +399,7 @@ public final class Pcm4acPage {
                 case FLAG_ROW+4: return t("Turn guidance");
                 case AGGR: return t("Wi-Fi video bundling");
                 case EARLY: return t("CarPlay before navigation");
-                case SPATIAL: return t("Spatial audio (5.1, BOSE/Burmester)");
+                case SPATIAL: return surroundAmplifier()?t("Buffered music (5.1 Atmos)"):t("Buffered music");
                 case VERSION: return t("Version");
                 case WAIT: return t("Wireless start wait");
                 case NAV_WAIT: return t("Navigation start wait");
@@ -658,7 +671,7 @@ public final class Pcm4acPage {
             // 0.8.5: CarPlay before navigation; the reordered start-up list ships with the wireless package.
             rows[EARLY].describe(wired?labels.t("Wireless CarPlay not installed"):labels.t("Experimental · next PCM start"));
             rows[EARLY].setEnabled(!wired);
-            // Spatial audio: only the wireless receiver has it, and only on a firmware the package enables it for.
+            // Buffered music: only the wireless receiver has it, and only on a firmware the package enables it for.
             boolean spatial=!wired && Flags.spatialAvailable(Flags.readState());
             rows[SPATIAL].describe(wired?labels.t("Wireless CarPlay not installed"):spatial?labels.t("Experimental · next CarPlay session"):labels.t("Not available on this PCM version"));
             rows[SPATIAL].setEnabled(spatial);
