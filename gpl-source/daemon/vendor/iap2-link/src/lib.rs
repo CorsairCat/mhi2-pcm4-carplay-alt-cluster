@@ -502,6 +502,16 @@ impl LinkEngine {
         self.events.push_back(Event::Dead { reason });
     }
 
+    /// Zero-ACK link (ZeroACK/ZeroRetransmit, as agreed in the SYN exchange:
+    /// retransmission timeout, ACK timeout, maximum retransmissions and
+    /// maximum cumulative ACKs all 0). 0.8.5-rc2: one test for `send_packet`
+    /// and `handle_ack`. It reads the field that decides whether a sent packet
+    /// is kept for resending, so the two can never disagree; on a link agreed
+    /// as the standard allows, it is the same as testing all four.
+    fn zero_ack(&self) -> bool {
+        self.lsp.max_retransmissions == 0
+    }
+
     fn send_packet(&mut self, mut p: Packet, now: u64) {
         if distance(self.sent_psn, self.last_sent_acknowledged_psn) > self.lsp.max_outgoing as u16
             || self.state != LinkState::Normal
@@ -522,11 +532,11 @@ impl LinkEngine {
         self.send_ack_deadline = None;
         self.send_data(p.psn, p.session_id, &p.data);
         self.last_acked_psn = Some(self.last_received_in_sequence_psn);
-        if self.lsp.max_retransmissions > 0 {
+        if self.zero_ack() {
+            self.last_sent_acknowledged_psn = Some(self.sent_psn);
+        } else {
             self.recv_ack_deadline = Some(p.timeout);
             self.unack_packets.push(p);
-        } else {
-            self.last_sent_acknowledged_psn = Some(self.sent_psn);
         }
     }
 
@@ -583,9 +593,7 @@ impl LinkEngine {
         // In a zero-ACK tunnel each send has already advanced the local
         // window. A piggybacked ACK from a crossing packet may predate a
         // whole subscription burst. Rolling back here stalls EA replies.
-        let no_acks = self.state == LinkState::Normal
-            && self.lsp.max_retransmissions == 0 && self.lsp.max_ack == 0
-            && self.lsp.ack_timeout == 0 && self.lsp.retransmission_timeout == 0;
+        let no_acks = self.state == LinkState::Normal && self.zero_ack();
         if self.state == LinkState::Negotiate {
             self.state = LinkState::Normal;
             self.negotiate_deadline = None;
@@ -765,6 +773,24 @@ mod crossing_ack_tests {
         assert!(!e.take_output().is_empty());
         assert!(e.queued_packets.is_empty());
     }
+    #[test]
+    fn send_and_ack_agree_on_zero_ack() {
+        // 0.8.5-rc2: no resending agreed but a non-zero ACK timeout (not a
+        // standard link): packets are not kept, so a stale ACK must not hold the window.
+        let mut e = LinkEngine::new(LinkConfig { zero_ack: true, max_outgoing: 4, ..LinkConfig::default() });
+        e.lsp.ack_timeout = 100;
+        e.state = LinkState::Normal;
+        e.sent_psn = 253;
+        e.last_sent_acknowledged_psn = Some(253);
+        for _ in 0..5 { e.send(CONTROL_SESSION_ID, vec![1], 0); }
+        assert!(e.unack_packets.is_empty());
+        e.take_output();
+        e.handle_ack(253, 1);
+        e.send_ea(7, b"reply", 2);
+        assert!(!e.take_output().is_empty());
+        assert!(e.queued_packets.is_empty());
+    }
+
     #[test]
     fn negotiated_acks_still_track_the_peer() {
         let mut e = LinkEngine::new(LinkConfig::default());

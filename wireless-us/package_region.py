@@ -664,6 +664,7 @@ def package(region, output):
     replace_wired_lib(files, conf, record)
     replace_wired_lsd(files, record)
     replace_wired_runtime(files, conf, record)
+    floor_registry(files, conf)
     add_cluster_routes(files)
     files[RECORD] = ((json.dumps(record, indent=2) + "\n").encode(), files[RECORD][1])
 
@@ -1034,6 +1035,44 @@ def replace_wired_lsd(files, record):
         if f"{WIRED_LSD_PATH}|{known}" not in lines:
             registry += f"{WIRED_LSD_PATH}|{known}\n".encode()
     files[REGISTRY] = (registry, rmode)
+
+
+# 0.8.5-rc3: no upgrade from a build before 0.7.7. From 0.7.7 on every wired
+# file but the add-on jar and lsd.sh is this card's own (same base card,
+# library and renderer on every profile), so the wired installer knows only:
+# this card's files and their stock originals (wired/full/manifest), the add-on
+# jars in hmi_known_addon_sha256 (0.7.7 on), the 0.7.7-0.7.17 and 0.7.18-0.8.4
+# lsd.sh, and any wired_lib/runtime_known_sha256 entry. An older install stops
+# at the wired step ("Unknown modified file") with nothing changed; its own
+# card or the restore card restores it.
+def floor_registry(files, conf):
+    allowed = set()
+    for line in files[FULL + "manifest"][0].decode().splitlines():
+        fields = line.split("|")
+        if len(fields) != 5:
+            raise ValueError(f"wired/full/manifest: bad row {line!r}")
+        for value in fields[3:]:
+            if SHA.match(value):
+                allowed.add((fields[1], value))
+    jar = f"/mnt/app/eso/hmi/lsd/jars/{ADDON}"
+    for key, path in (("hmi_known_addon_sha256", jar), ("wired_lib_known_sha256", WIRED_LIB_PATH),
+                      ("wired_runtime_known_sha256", "/mnt/app/root/pcm4-projection/pcm4-projection-runtime")):
+        allowed |= {(path, value) for value in conf[key].split(",") if value}
+    allowed |= {(WIRED_LSD_PATH, WIRED_LSD_0617), (WIRED_LSD_PATH, WIRED_LSD_0718)}
+    registry, rmode = files[REGISTRY]
+    kept, dropped = [], 0
+    for line in registry.decode().splitlines():
+        path, _, value = line.partition("|")
+        if line and SHA.match(value) and (path, value) not in allowed:
+            dropped += 1
+            continue
+        kept.append(line)
+    have = {tuple(line.partition("|")[::2]) for line in kept}
+    missing = sorted(allowed - have)
+    if missing:
+        raise ValueError(f"known-variants.manifest lacks {missing[:3]}")
+    files[REGISTRY] = (("\n".join(kept) + "\n").encode(), rmode)
+    print(f"known-variants.manifest: {len(have)} rows kept (0.7.7 on), {dropped} older rows dropped")
 
 
 # Unit files the stack depends on, with the conf key of their stock sha256.

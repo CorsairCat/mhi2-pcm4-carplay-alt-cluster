@@ -55,8 +55,8 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * trial or full install. Read once per page open; selecting it does nothing.
  *
  * 0.7.9: "Wireless start wait" (after Motion data): how long the iPhone must
- * be on the car Wi-Fi before wireless CarPlay starts: 15 s (default), 10 s,
- * 5 s or 1 s, chosen in a popup like Cluster view. Sent as wait=N with the switches
+ * be on the car Wi-Fi before wireless CarPlay starts: 15 s, 10 s, 5 s or 1 s
+ * (0.8.5-rc2: 1 s is the default, was 15 s), chosen in a popup like Cluster view. Sent as wait=N with the switches
  * (Flags); the keeper writes wifi-settle.conf and the daemon uses it at the
  * next start. Unavailable with the wired package.
  *
@@ -381,11 +381,11 @@ public final class Pcm4acPage {
                 default: return t("Connect Wireless CarPlay");
             }
         }
-        /** The start wait subtitle and popup choice: "10 s"; "15 s (default)" with mark. */
+        /** The start wait subtitle and popup choice: "10 s"; "1 s (default)" with mark (0.8.5-rc2). */
         String waitName(int seconds){return waitName(seconds,false);}
         String waitName(int seconds,boolean mark){return choiceName(0,seconds,mark);}
-        /** A Flags choice c (0 start wait, 1 navigation wait): "10 s"; the first with mark "(default)". */
-        String choiceName(int c,int seconds,boolean mark){return seconds(mark && seconds==Flags.CHOICES[c][0]?"%s s (default)":"%s s",seconds);}
+        /** A Flags choice c (0 start wait, 1 navigation wait): "10 s"; Flags.CHOICE_DEFAULTS[c] with mark "(default)". */
+        String choiceName(int c,int seconds,boolean mark){return seconds(mark && seconds==Flags.CHOICE_DEFAULTS[c]?"%s s (default)":"%s s",seconds);}
         /** The navigation wait subtitle: "3 s · next start" (0.7.18). */
         String navWaitName(int seconds){return seconds("%s s · next start",seconds);}
         String seconds(String key,int seconds) {
@@ -1233,21 +1233,22 @@ public final class Pcm4acPage {
         static String statePath="/tmp/pcm4-flags-state",requestPath="/tmp/pcm4-flags-request";
         private final boolean[] pending=new boolean[KEYS.length],requested=new boolean[KEYS.length];
         private final long[] requestedAt=new long[KEYS.length];
-        /* Choices (seconds, popup order, the first the default), pending like a switch:
-         * 0.7.9 wait=15|10|5|1 (wireless start wait); 0.7.18 navwait=20|10|5|3
-         * (navigation start wait). */
+        /* Choices (seconds, popup order), pending like a switch:
+         * 0.7.9 wait=15|10|5|1 (wireless start wait; default 1 from 0.8.5-rc2,
+         * 15 before); 0.7.18 navwait=20|10|5|3 (navigation start wait, default 20). */
         static final String[] CHOICE_KEYS={"wait","navwait"};
         static final int[][] CHOICES={{15,10,5,1},{20,10,5,3}};
+        static final int[] CHOICE_DEFAULTS={1,20};
         static final int[] WAITS=CHOICES[0],NAV_WAITS=CHOICES[1];
-        private final int[] choicePending={CHOICES[0][0],CHOICES[1][0]};
+        private final int[] choicePending={CHOICE_DEFAULTS[0],CHOICE_DEFAULTS[1]};
         private final boolean[] choiceRequested=new boolean[CHOICES.length];
         private final long[] choiceAt=new long[CHOICES.length];
 
-        /** The last wait=15|10|5|1 line; 15 without one. */
+        /** The last wait=15|10|5|1 line; 1 without one. */
         static int parseWait(String text){return parseChoice(text,0);}
         /** The last valid KEY=value line of choice c; its default without one. */
         static int parseChoice(String text,int c) {
-            int[] values=CHOICES[c];int value=values[0];
+            int[] values=CHOICES[c];int value=CHOICE_DEFAULTS[c];
             if(text==null)return value;
             String key=CHOICE_KEYS[c]+"=";
             int start=0;

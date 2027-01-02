@@ -667,10 +667,11 @@ public final class Pcm4acPageTest {
             check(!f.request(1, false, 20000L) && f.current(20001L)[1], "failed request");
             Pcm4acPage.Flags.requestPath = request.getPath();
             /* 0.7.9: the start wait (wait=15|10|5|1) rides on the same request. */
-            check(Pcm4acPage.Flags.parseWait(null) == 15 && Pcm4acPage.Flags.parseWait("wait=5\n") == 5
-                && Pcm4acPage.Flags.parseWait("tbt=1\nwait=10\n") == 10 && Pcm4acPage.Flags.parseWait("wait=7\n") == 15
-                && Pcm4acPage.Flags.parseWait("wait=5;x\n") == 15 && Pcm4acPage.Flags.parseWait(" wait = 5 ") == 15
-                && Pcm4acPage.Flags.parseWait("wait=1\n") == 1 && Pcm4acPage.Flags.parseWait("wait=0\n") == 15
+            /* 0.8.5-rc2: the default is 1 s (was 15 s). */
+            check(Pcm4acPage.Flags.parseWait(null) == 1 && Pcm4acPage.Flags.parseWait("wait=5\n") == 5
+                && Pcm4acPage.Flags.parseWait("tbt=1\nwait=10\n") == 10 && Pcm4acPage.Flags.parseWait("wait=7\n") == 1
+                && Pcm4acPage.Flags.parseWait("wait=5;x\n") == 1 && Pcm4acPage.Flags.parseWait(" wait = 5 ") == 1
+                && Pcm4acPage.Flags.parseWait("wait=15\n") == 15 && Pcm4acPage.Flags.parseWait("wait=0\n") == 1
                 && Pcm4acPage.Flags.parse("wait=5\n")[0], "parse wait; switches ignore it");
             request.delete();
             Pcm4acPage.Flags g = new Pcm4acPage.Flags();
@@ -690,7 +691,7 @@ public final class Pcm4acPageTest {
             /* 0.7.18: the navigation start wait (navwait=20|10|5|3) rides on the same request. */
             check(Pcm4acPage.Flags.parseChoice(null, 1) == 20 && Pcm4acPage.Flags.parseChoice("navwait=3\n", 1) == 3
                 && Pcm4acPage.Flags.parseChoice("wait=5\nnavwait=10\n", 1) == 10 && Pcm4acPage.Flags.parseChoice("navwait=1\n", 1) == 20
-                && Pcm4acPage.Flags.parseChoice("wait=3\n", 1) == 20 && Pcm4acPage.Flags.parseWait("navwait=5\n") == 15
+                && Pcm4acPage.Flags.parseChoice("wait=3\n", 1) == 20 && Pcm4acPage.Flags.parseWait("navwait=5\n") == 1
                 && Pcm4acPage.Flags.parseChoice("navwait=3;x\n", 1) == 20 && Pcm4acPage.Flags.parse("navwait=5\n")[0], "parse navwait");
             request.delete();
             Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=15\nnavwait=20\n");
@@ -963,14 +964,14 @@ public final class Pcm4acPageTest {
                 panel.selected(Pcm4acPage.VERSION);
                 check(panel.status.getText().equals(status), "version row does nothing");
             }
-            /* 0.7.9: Wireless start wait, before Version, no switch; a popup with 15 / 10 / 5 / 1 s. */
+            /* 0.7.9: Wireless start wait, no switch; a popup with 15 / 10 / 5 / 1 s (1 s the default from 0.8.5-rc2). */
             {
                 Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
                 check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 4] == Pcm4acPage.WAIT && wait.tick == null
                     && wait.text.getText().equals("Wireless start wait"), "wait row place");
                 request.delete(); state.delete();
                 panel.record = null; panel.refresh();
-                check(wait.subtitle().equals("15 s") && wait.isEnabled(), "wait default " + wait.subtitle());
+                check(wait.subtitle().equals("1 s") && wait.isEnabled(), "wait default " + wait.subtitle());
                 Pcm4acPage.Popup waits = panel.waits;
                 check(waits.getParent() == root && !waits.isVisible(), "wait popup attached, hidden");
                 wait.fireEvent();
@@ -978,9 +979,9 @@ public final class Pcm4acPageTest {
                     && !panel.popup.open && !panel.profiles.open && !request.exists(), "wait popup open, nothing queued");
                 check(waits.getX() == 5 && waits.getY() == 20 && waits.getWidth() == 790 && waits.getHeight() == 417, "wait popup geometry");
                 check(waits.heading.getText().equals("Wireless start wait") && waits.names.length == 4
-                    && waits.names[0].getText().equals("15 s (default)") && waits.names[1].getText().equals("10 s")
-                    && waits.names[2].getText().equals("5 s") && waits.names[3].getText().equals("1 s"), "wait choices");
-                check(waits.ticks[0].isChecked() && !waits.ticks[1].isChecked() && !waits.ticks[2].isChecked() && !waits.ticks[3].isChecked(), "15 ticked");
+                    && waits.names[0].getText().equals("15 s") && waits.names[1].getText().equals("10 s")
+                    && waits.names[2].getText().equals("5 s") && waits.names[3].getText().equals("1 s (default)"), "wait choices");
+                check(waits.ticks[3].isChecked() && !waits.ticks[0].isChecked() && !waits.ticks[1].isChecked() && !waits.ticks[2].isChecked(), "1 ticked");
                 {
                     java.util.ArrayList kids = root.getChildren();
                     check(kids.get(kids.size() - 1) == waits, "wait popup topmost");
@@ -988,14 +989,14 @@ public final class Pcm4acPageTest {
                 check(Pcm4acPage.back(root, new KeyEvent(15), true) && !waits.isVisible() && panel.open && Widget.focus == panel
                     && !request.exists(), "back closes wait popup");
                 wait.fireEvent();
-                waits.choices[0].fireEvent();
+                waits.choices[3].fireEvent();
                 check(!waits.isVisible() && !request.exists(), "same wait: nothing queued");
                 wait.fireEvent();
-                waits.choices[3].fireEvent();
-                check(!waits.isVisible() && Widget.focus == panel && read(request).equals("wait=1\n") && wait.subtitle().equals("1 s"), "choose 1 " + read(request));
-                check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED wait=1") >= 0, "wait health");
+                waits.choices[0].fireEvent();
+                check(!waits.isVisible() && Widget.focus == panel && read(request).equals("wait=15\n") && wait.subtitle().equals("15 s"), "choose 15 " + read(request));
+                check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED wait=15") >= 0, "wait health");
                 wait.fireEvent();
-                check(waits.ticks[3].isChecked() && !waits.ticks[0].isChecked(), "pending 1 ticked");
+                check(waits.ticks[0].isChecked() && !waits.ticks[3].isChecked(), "pending 15 ticked");
                 waits.ticks[1].fireEvent();
                 check(read(request).equals("wait=10\n") && wait.subtitle().equals("10 s"), "tick 10 " + read(request));
                 wait.fireEvent();
@@ -1005,14 +1006,14 @@ public final class Pcm4acPageTest {
                 waits.choices[2].fireEvent();
                 check(read(request).equals("wait=5\n") && wait.subtitle().equals("5 s"), "choose 5");
                 wait.fireEvent();
-                waits.choices[0].fireEvent();
-                check(read(request).equals("wait=15\n") && wait.subtitle().equals("15 s"), "choose 15");
+                waits.choices[3].fireEvent();
+                check(read(request).equals("wait=1\n") && wait.subtitle().equals("1 s"), "choose 1");
                 check(new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(10).equals("10 秒")
-                    && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(15, true).equals("15 秒（默认）")
-                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(15, true).equals("15 s (Standard)")
+                    && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).waitName(1, true).equals("1 秒（默认）")
+                    && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(1, true).equals("1 s (Standard)")
                     && new Pcm4acPage.Text(java.util.Locale.GERMAN).waitName(5, true).equals("5 s")
                     && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(10).equals("10 с")
-                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(15, true).equals("15 с (по умолч.)")
+                    && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(1, true).equals("1 с (по умолч.)")
                     && new Pcm4acPage.Text(new java.util.Locale("ru", "RU")).waitName(5, true).equals("5 с"), "wait text");
                 panel.record = new String[]{"0.7.9", "alt-screen"}; panel.refresh();
                 check(wait.subtitle().equals("Wireless CarPlay not installed") && !wait.isEnabled(), "wired: no wait");
@@ -1053,7 +1054,7 @@ public final class Pcm4acPageTest {
                 nav.fireEvent();
                 navs.choices[3].fireEvent();
                 check(!navs.isVisible() && Widget.focus == panel && read(request).equals("navwait=3\n")
-                    && nav.subtitle().equals("3 s · next start") && panel.rows[Pcm4acPage.WAIT].subtitle().equals("15 s"), "choose 3 " + read(request));
+                    && nav.subtitle().equals("3 s · next start") && panel.rows[Pcm4acPage.WAIT].subtitle().equals("1 s"), "choose 3 " + read(request));
                 check(read(new File("/tmp/pcm4ac-page-health")).indexOf("QUEUED navwait=3") >= 0, "nav wait health");
                 nav.fireEvent();
                 check(navs.ticks[3].isChecked() && !navs.ticks[0].isChecked(), "pending 3 ticked");
@@ -1073,10 +1074,10 @@ public final class Pcm4acPageTest {
                 panel.record = null; panel.refresh();
                 /* Back to the defaults, so nothing stays pending for the switch taps below. */
                 panel.rows[Pcm4acPage.WAIT].fireEvent();
-                panel.waits.choices[0].fireEvent();
-                check(read(request).equals("wait=15\nnavwait=20\n"), "defaults again " + read(request));
+                panel.waits.choices[3].fireEvent();
+                check(read(request).equals("wait=1\nnavwait=20\n"), "defaults again " + read(request));
                 request.delete(); state.delete(); panel.refresh();
-                check(panel.flags.currentWait(System.currentTimeMillis()) == 15
+                check(panel.flags.currentWait(System.currentTimeMillis()) == 1
                     && panel.flags.currentChoice(1, System.currentTimeMillis()) == 20, "nothing pending");
             }
             check(panel.rows[Pcm4acPage.MODE].tick == null && panel.rows[Pcm4acPage.PAIR].tick == null
@@ -1107,7 +1108,7 @@ public final class Pcm4acPageTest {
             check(panel.status.getText().equals("Database not loaded"), "status " + panel.status.getText());
             /* Switch taps: request written, switch shows it. */
             panel.rows[6].fireEvent();
-            check(read(request).equals("eap=1\n") && panel.rows[6].tick.isChecked(), "eap tap");
+            check(read(request).equals("eap=1\n") && panel.rows[6].tick.isChecked(), "eap tap " + read(request));
             panel.rows[7].tick.fireEvent();
             check(read(request).equals("eap=1\nmotion=0\n") && !panel.rows[7].tick.isChecked(), "motion tap");
             panel.rows[8].fireEvent();
