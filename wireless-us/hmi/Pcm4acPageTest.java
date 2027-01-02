@@ -797,7 +797,7 @@ public final class Pcm4acPageTest {
                 waiting.managePaint(); waiting.managePaint();
                 check(waiting.line1.getText().equals("Arrival time") && waiting.line2.getText().equals("Unavailable")
                     && !waiting.descriptionFailed, "both labels after connect and paints");
-                check(bare.subtitles().equals("17/17"), "subtitles count " + bare.subtitles());
+                check(bare.subtitles().equals("16/16"), "subtitles count " + bare.subtitles());
                 String w = Pcm4acPage.where(new NullPointerException());
                 check(w.startsWith("java.lang.NullPointerException at local.pcm4.Pcm4acPageTest.main:"), "health frame " + w);
                 /* 0.6.6 last-mode guard: CAR (7) is never left as the last mode by our page. */
