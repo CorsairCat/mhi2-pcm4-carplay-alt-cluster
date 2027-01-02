@@ -5,6 +5,7 @@
 #include "iap_channel.h"
 #include "advertisement.h"
 #include "peer_health.h"
+#include "spatial103.h"
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -419,6 +420,14 @@ static int wireless_request(void *http, void *message, int *result)
             pthread_mutex_unlock(&lock);
             return 0;
         }
+        if (cp_pair_is_encrypted(c->pair)) {
+            /* Buffered media playback control (type 103). Answered here only
+             * for a session that negotiated the feature; otherwise stock. */
+            void *context = cp210_ptr(http, 8);
+            void *session = context ? cp210_ptr(context, 244) : NULL;
+            pthread_mutex_unlock(&lock);
+            return session && cp_spatial103_request ? cp_spatial103_request(http, message, session, result) : 0;
+        }
         pthread_mutex_unlock(&lock);
         return 0;
     }
@@ -587,11 +596,13 @@ static void wireless_setup_response(hook_setup_ctx_t *setup)
 {
     cp_media_setup_response(setup);
     cp_iap_channel_on_setup_response(setup);
+    if (cp_spatial103_setup_response) cp_spatial103_setup_response(setup);
 }
 
 static void wireless_teardown_request(void *session, void *request, int reason)
 {
     cp_iap_channel_teardown(session, request);
+    if (cp_spatial103_teardown) cp_spatial103_teardown(session, request);
     cp_media_teardown_request(session, request, reason);
 }
 

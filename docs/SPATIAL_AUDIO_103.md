@@ -150,3 +150,34 @@ request and the switch stays off.
 
 Each session logs one line with the switch state and the offer, for example
 `[dio-spatial] session start: switch=on profile=ok decoder=ok offer=66,65,23`.
+
+## 8. Status of the implementation
+
+Built and host-tested; not car-tested.
+
+- Hook: `gpl-source/hook/hook/wireless/spatial103.c` (receiver, player, control
+  verbs, route hand-over), `spatial103_core.h` (rules without I/O). Tests:
+  `tests/spatial103_core_test.c` and `tests/spatial103_glue/` (the receiver
+  against test doubles: switch off, firmware not enabled, decoder library
+  missing, a full 5.1.2 session with a call, pause, flush, a stereo item and
+  teardown, and a device that refuses six channels).
+- Gates, all required: the settings switch file
+  `/mnt/persist/pcm4-wireless/spatial-audio.enabled`; `spatial_audio=on` in the
+  card's `region.conf` (MU1476 only); the libairplay instruction words of
+  section 2 at run time; the dio_manager route callbacks; a working AAC
+  decoder. The multichannel formats additionally need the decoder library.
+- Settings page: "Spatial audio (5.1, BOSE/Burmester)", after "CarPlay before
+  navigation". Disabled with "Not available on this PCM version" unless the
+  keeper reports `spatialok=1`. Applies at the next CarPlay session.
+- 5.1.2 to 5.1 uses upstream's helper unchanged: each height channel goes at
+  half level into the surround of its side and the LFE is halved; fronts and
+  centre are not touched.
+
+Not implemented: loudness normalisation from the stream's per-item gain
+values, exact start at the anchor's network time (playback starts when the
+first packets are decoded), the older non-APAP packet format, and storing a
+cookie sent by the separate cookie request (the cookie inside each packet is
+used). Open until a car test: whether `MPL5` takes six channels with mask
+0xFC and what the amplifier does with them, the real output latency (180 ms is
+reported), and whether a pause that closes the device cuts audible audio.
+
