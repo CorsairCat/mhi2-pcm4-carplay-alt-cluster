@@ -6,7 +6,11 @@
 //! and the phone ended the session 7 s later. Now:
 //!
 //!  - Grace: the link stays up until the session has been Streaming (with the
-//!    Wi-Fi iAPChannel authenticated) for `STEADY_MS` without a break.
+//!    Wi-Fi iAPChannel authenticated) for `STEADY_MS` without a break (15 s
+//!    until 0.8.5, 3 s from 0.8.6). The redial and stall budgets still reset
+//!    only after `BUDGET_STEADY_MS` of unbroken Wi-Fi streaming (the phone
+//!    lifecycle's Steady), so a session that keeps dying a few seconds after the
+//!    close does not earn fresh redials.
 //!  - Redial: a session that ends while the phone's RFCOMM link is still up
 //!    is restarted the way that works in every log: `ENDED_DELAY_MS` later
 //!    (stock teardown done, no new session from the phone), the car closes the
@@ -17,7 +21,10 @@
 //!    declined, while a cable is in, or for another phone.
 
 /// Streaming this long, without a break, before the car closes BT RFCOMM.
-pub(crate) const STEADY_MS: u64 = 15_000;
+pub(crate) const STEADY_MS: u64 = 3_000;
+/// 0.8.6: unbroken Wi-Fi streaming this long before the budgets reset (the
+/// old close point; kept when the close moved to 3 s).
+pub(crate) const BUDGET_STEADY_MS: u64 = 15_000;
 /// Wait after Ended before closing the link and redialling.
 pub(crate) const ENDED_DELAY_MS: u64 = 3_000;
 /// A redial still blocked (receiver cleanup, another recovery) this long after
@@ -49,6 +56,7 @@ pub(crate) enum EndedAction {
 
 pub(crate) struct Handover {
     steady_ms: u64,
+    budget_ms: u64,
     steady_since: Option<(u32, u64)>,
     steady_logged: Option<u32>,
     ended: Option<(u32, [u8; 6], u64)>,
@@ -57,7 +65,7 @@ pub(crate) struct Handover {
 
 impl Default for Handover {
     fn default() -> Self {
-        Self::with_steady_ms(STEADY_MS)
+        Self { budget_ms: BUDGET_STEADY_MS, ..Self::with_steady_ms(STEADY_MS) }
     }
 }
 
@@ -66,9 +74,16 @@ fn key(peer: [u8; 6]) -> String {
 }
 
 impl Handover {
-    /// The loop's own integration tests run in real time and use 0.
+    /// The loop's own integration tests run in real time and use 0 (both
+    /// the close and the budget point).
     pub fn with_steady_ms(steady_ms: u64) -> Self {
-        Self { steady_ms, steady_since: None, steady_logged: None, ended: None, used: Vec::new() }
+        Self { steady_ms, budget_ms: steady_ms, steady_since: None, steady_logged: None, ended: None, used: Vec::new() }
+    }
+
+    /// 0.8.6: true once Wi-Fi streaming that began at `since` has lasted the
+    /// budget point (the phone lifecycle's Steady, which resets the budgets).
+    pub fn budget_steady(&self, since: Option<u64>, now: u64) -> bool {
+        since.is_some_and(|at| now.saturating_sub(at) >= self.budget_ms)
     }
 
     /// Once per loop. `ready`: Wi-Fi iAPChannel authenticated, receiver
@@ -99,13 +114,8 @@ impl Handover {
                 now
             }
         };
-        if now.saturating_sub(since) < self.steady_ms {
-            return false;
-        }
-        if let Some(peer) = peer {
-            self.used.retain(|(p, _)| *p != peer);
-        }
-        true
+        let _ = peer;
+        now.saturating_sub(since) >= self.steady_ms
     }
 
     /// The receiver reported Ended/Restarted for `generation` while its RFCOMM
@@ -272,7 +282,22 @@ mod tests {
         h.ended = None;
         assert!(!h.steady_due(Some(9), true, Some(A), 1_000_000));
         assert!(h.steady_due(Some(9), true, Some(A), 1_000_000 + STEADY_MS));
+        // 0.8.6: closing the link at 3 s does not reset the budget ...
+        assert!(!h.session_ended(9, A, 1_000_000 + STEADY_MS + 1_000), "a session dying after the close earns no redial");
+        // ... 15 s of unbroken Wi-Fi streaming (the lifecycle's Steady) does.
+        assert!(!h.budget_steady(Some(1_000_000), 1_000_000 + BUDGET_STEADY_MS - 1));
+        assert!(h.budget_steady(Some(1_000_000), 1_000_000 + BUDGET_STEADY_MS));
+        assert!(!h.budget_steady(None, 2_000_000));
+        h.reset_budgets();
         assert!(h.session_ended(9, A, 1_100_000));
+    }
+
+    #[test]
+    fn close_point_is_3_s_budget_point_15_s() {
+        assert_eq!(STEADY_MS, 3_000);
+        assert_eq!(BUDGET_STEADY_MS, 15_000);
+        let h = Handover::with_steady_ms(0);
+        assert!(h.budget_steady(Some(5), 5), "the loop tests use 0 for both");
     }
 
     #[test]

@@ -340,7 +340,8 @@ pub(crate) enum Phone {
     Starting,
     WaitingForVideo,
     Streaming,
-    /// Streaming on Wi-Fi with the Bluetooth link closed (15 s steady).
+    /// Streaming on Wi-Fi with the Bluetooth link closed, 15 s unbroken
+    /// (0.8.6: the link closes at 3 s; the budgets still reset at 15 s).
     Steady,
     Recovering(Recover),
     Watching,

@@ -1863,6 +1863,8 @@ fn serve_stream_inner<
     let mut gate = coordinator::Gate::default();
     let mut phone = coordinator::PhoneTracker::default();
     let mut streamed_this_drive = false;
+    // 0.8.6: when the current unbroken Wi-Fi streaming began (budget point).
+    let mut wifi_stream_since: Option<u64> = None;
     // The car came out of In-Use (wired) into Available: the search is the release one.
     let mut after_wired_release = false;
     let mut cached_rfcomm_id = CachedRfcommId::default();
@@ -3370,7 +3372,11 @@ fn serve_stream_inner<
                     && (receiver.is_media_active()
                         || link.generation().is_some_and(|g| recovery.is_awaiting_media(g))),
                 streaming,
-                steady: streaming && tunnel.is_authenticated() && link.generation().is_none(),
+                steady: {
+                    let wifi_up = streaming && tunnel.is_authenticated();
+                    wifi_stream_since = if wifi_up { Some(wifi_stream_since.unwrap_or(now_ms)) } else { None };
+                    wifi_up && link.generation().is_none() && handover.budget_steady(wifi_stream_since, now_ms)
+                },
                 recovering,
                 watching: lost_link.is_watching(),
             };
