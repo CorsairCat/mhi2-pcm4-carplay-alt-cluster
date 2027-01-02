@@ -31,6 +31,9 @@
 use std::sync::Mutex;
 
 pub(crate) const SETTLE_MS: u64 = 1_000;
+// JP requires a real station. Keep the existing, separate join deadline
+// for slow association. Only the wait after association is shortened.
+const MAX_HOLD_MS: u64 = 25_000;
 /// How long past the wait a hold may last when the phone never settles
 /// (10 s, as 0.7.2-0.8.5-rc1: 25 s cap for the 15 s wait).
 pub(crate) const HOLD_EXTRA_MS: u64 = 10_000;
@@ -107,6 +110,7 @@ impl WifiSettle {
         match (stations, self.joined_at) {
             (Some(0) | None, Some(at)) => {
                 self.joined_at = None;
+                self.released = None;
                 Change::Left(now.saturating_sub(at))
             }
             (Some(n), None) if n > 0 => {
@@ -128,6 +132,41 @@ impl WifiSettle {
 
     pub fn check(&mut self, generation: u32, stations: Option<usize>, now: u64) -> Verdict {
         self.check_with(generation, stations, now, None)
+    }
+
+    // A time limit ends the attempt. It never proves an association.
+    fn check_jp(&mut self, g: u32, stations: Option<usize>, now: u64, configured: Option<u64>) -> Verdict {
+        self.observe(stations, now);
+        let age = self.joined_at.map(|at| now.saturating_sub(at));
+        if self.released == Some(g) && age.is_some() { return Verdict::Done; }
+        if !self.is_holding(g) {
+            self.settle_ms = configured.unwrap_or(SETTLE_MS);
+            if age.is_some_and(|a| a >= self.wait_ms()) {
+                self.held = None;
+                self.released = Some(g);
+                return Verdict::Go(age);
+            }
+            self.held = Some((g, now));
+            return Verdict::HoldBegan(age);
+        }
+        if self.expired(g, now) || !age.is_some_and(|a| a >= self.wait_ms()) {
+            return Verdict::Holding;
+        }
+        let (_, begin) = self.held.take().unwrap();
+        self.released = Some(g);
+        Verdict::Released { held_ms: now.saturating_sub(begin), age_ms: age }
+    }
+
+    // Only move the join deadline for the pending offer. Keep the actual
+    // station age, including a phone that joined during a long stock dialog.
+    fn restart_join(&mut self, g: u32, now: u64) {
+        if self.is_holding(g) { self.held = Some((g, now)); }
+    }
+
+    fn expired(&self, g: u32, now: u64) -> bool {
+        self.held.is_some_and(|(gen_id, begin)| gen_id == g &&
+            now.saturating_sub(begin) >= MAX_HOLD_MS &&
+            self.joined_at.is_none_or(|j| j.saturating_sub(begin) >= MAX_HOLD_MS))
     }
 
     /// `settle_ms`: the configured wait, taken when a hold begins.
@@ -179,6 +218,24 @@ static SETTLE: Mutex<WifiSettle> = Mutex::new(WifiSettle {
     settle_ms: 0,
 });
 
+pub(crate) fn jp_restart_join(g: u32, now: u64, reason: &str) {
+    if crate::wifi_ie::jp_monitor() && let Ok(mut s) = SETTLE.lock() && s.is_holding(g) {
+        s.restart_join(g, now);
+        eprintln!("[JP9] join clock reset gen={g} reason={reason} limit_ms={MAX_HOLD_MS}");
+    }
+}
+
+pub(crate) fn jp_expired(g: u32, now: u64) -> bool {
+    crate::wifi_ie::jp_monitor() && SETTLE.lock().is_ok_and(|s| s.expired(g, now))
+}
+
+pub(crate) fn new_link() {
+    if crate::wifi_ie::jp_monitor() && let Ok(mut s) = SETTLE.lock() {
+        s.held = None;
+        s.released = None;
+    }
+}
+
 /// True while the offer of `generation` is held for the Wi-Fi settle wait
 /// (no side effects; the stall watchdog asks this every loop).
 pub(crate) fn holding(generation: u32) -> bool {
@@ -209,10 +266,21 @@ pub(crate) fn hold(generation: u32, now: u64) -> bool {
     let fresh = !holding(generation);
     let configured = fresh.then(configured_settle_ms);
     let Ok(mut s) = SETTLE.lock() else {
-        return false;
+        return crate::wifi_ie::jp_monitor();
     };
     let wait_s = configured.unwrap_or(s.wait_ms()) / 1000;
-    match s.check_with(generation, crate::wifi_ie::ap_station_count(), now, configured) {
+    let stations = crate::wifi_ie::ap_station_count();
+    let verdict = if crate::wifi_ie::jp_monitor() {
+        let verdict = s.check_jp(generation, stations, now, configured);
+        if verdict == Verdict::HoldBegan(None) {
+            eprintln!("[JP8] association wait gen={generation} sta={stations:?} join_limit_ms={MAX_HOLD_MS} settle_s={wait_s}");
+            return true;
+        }
+        verdict
+    } else {
+        s.check_with(generation, stations, now, configured)
+    };
+    match verdict {
         Verdict::Go(age) => {
             match age {
                 Some(a) => eprintln!(
@@ -238,6 +306,10 @@ pub(crate) fn hold(generation: u32, now: u64) -> bool {
             }
             true
         }
+        Verdict::Released { held_ms, age_ms } if crate::wifi_ie::jp_monitor() => {
+            eprintln!("[JP9] station stable gen={generation} hold_ms={held_ms} age_ms={age_ms:?}; admission pending");
+            false
+        }
         Verdict::Released { held_ms, age_ms } => {
             match age_ms {
                 Some(a) => eprintln!(
@@ -256,6 +328,80 @@ pub(crate) fn hold(generation: u32, now: u64) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn jp9_r8_join_after_original_deadline_and_late_decision() {
+        let mut s = WifiSettle::default();
+        assert_eq!(s.check_jp(1,Some(0),77637,None),Verdict::HoldBegan(None));
+        s.restart_join(1,92806);
+        assert!(!s.expired(1,102650));
+        assert_eq!(s.check_jp(1,Some(1),108166,None),Verdict::Holding);
+        assert!(!s.expired(1,123199));
+        assert!(matches!(s.check_jp(1,Some(1),123199,None),Verdict::Released{..}));
+        s.check_jp(3,Some(0),150000,None);
+        s.restart_join(1,171000);
+        assert!(s.expired(3,175000));
+        s.restart_join(3,192000);
+        assert!(!s.expired(3,216999));
+        assert!(s.expired(3,217000));
+    }
+
+    #[test]
+    fn jp181_settle_only_after_association_and_never_after_expiry() {
+        for ms in [None, Some(1_000), Some(5_000), Some(10_000), Some(15_000)] {
+            let mut s = WifiSettle::default();
+            let delay = ms.unwrap_or(1_000);
+            assert_eq!(s.check_jp(1,Some(0),0,ms),Verdict::HoldBegan(None));
+            assert_eq!(s.check_jp(1,Some(1),24_999,None),Verdict::Holding);
+            assert_eq!(s.check_jp(1,Some(1),24_998+delay,None),Verdict::Holding);
+            assert_eq!(s.check_jp(1,Some(1),24_999+delay,None),
+                       Verdict::Released { held_ms:24_999+delay, age_ms:Some(delay) });
+            assert_eq!(s.check_jp(1,Some(0),41_000,ms),Verdict::HoldBegan(None));
+            assert_eq!(s.check_jp(1,Some(1),66_000,None),Verdict::Holding);
+            assert!(s.expired(1,66_000));
+        }
+    }
+
+    // Reproduce the original field timelines with the selectable 15 s policy.
+    #[test]
+    fn jp8_black_screen_trace_requires_settle_before_start() {
+        let mut s = WifiSettle::default();
+        s.observe(Some(1), 93967);
+        assert!(matches!(s.check_jp(1,Some(1),99158,Some(15_000)),Verdict::HoldBegan(Some(_))));
+        assert_eq!(s.check_jp(1,Some(1),108966,None),Verdict::Holding);
+        assert!(matches!(s.check_jp(1,Some(1),108978,None),Verdict::Released{..}));
+        assert_eq!(s.check_jp(1,Some(1),110734,None),Verdict::Done);
+        assert_eq!(s.check_jp(1,Some(0),110735,None),Verdict::HoldBegan(None));
+    }
+
+    #[test]
+    fn jp8_manual_tap_zero_stations_then_reconnect() {
+        let mut s = WifiSettle::default();
+        let mut r = crate::recovery::Recovery::default();
+        r.reset(Some(1));
+        assert!(!r.jp_can_wait(1,true));
+        r.defer_offer(1,vec![43]);
+        assert!(!r.jp_can_wait(1,false));
+        assert!(r.jp_can_wait(1,true));
+        assert_eq!(s.check_jp(1,Some(0),83865,None),Verdict::HoldBegan(None));
+        assert_eq!(s.check_jp(1,Some(0),100561,None),Verdict::Holding);
+        assert!(r.jp_wait_for_station(1,true));
+        assert!(!r.jp_wait_for_station(2,true));
+        assert!(r.jp_tapped(1) && !r.is_starting(1));
+        assert_eq!(s.check_jp(1,Some(0),108865,None),Verdict::Holding);
+        assert!(s.expired(1,108865));
+        r.denied(1);
+        assert!(!r.jp_tapped(1) && r.resume_deferred(1,true).is_none());
+        r.reset(Some(2));
+        r.defer_offer(2,vec![44]);
+        assert_eq!(s.check_jp(2,None,111000,Some(15_000)),Verdict::HoldBegan(None));
+        assert!(r.jp_wait_for_station(2,true));
+        assert_eq!(s.check_jp(2,Some(1),135000,None),Verdict::Holding);
+        assert!(!s.expired(2,139000));
+        assert_eq!(s.check_jp(2,Some(1),149999,None),Verdict::Holding);
+        assert!(matches!(s.check_jp(2,Some(1),150000,None),Verdict::Released{..}));
+        assert_eq!(r.resume_deferred(2,true),Some(vec![44]));
+        assert!(!r.jp_tapped(2) && r.resume_deferred(2,true).is_none());
+    }
     #[test]
     fn fresh_join_is_held_until_settled() {
         let mut s = WifiSettle::default();

@@ -2,6 +2,7 @@
 //! This crate is an offline prototype; authentication and CarPlay control follow.
 
 mod bt_reconnect;
+mod jp_devices;
 mod coordinator;
 mod stall_watch;
 mod handover;
@@ -296,7 +297,11 @@ fn drain_control<A: control::AuthProvider>(
                 if control::message_id(&reply).map_err(io::Error::other)? == 0x4301 {
                     gated_replies.push(reply);
                 } else {
+                    let details = control::message_id(&reply).ok() == Some(0x5703);
                     link.send_control(reply, now_ms)?;
+                    if details && jp_devices::ENABLED {
+                        eprintln!("[JP8] wifi config queued gen={:?} elapsed_ms={now_ms}", link.generation());
+                    }
                 }
             }
             link.authenticated=machine.phase()==control::Phase::Authenticated;
@@ -1043,7 +1048,7 @@ fn step_control<
         cached_rfcomm_id,
         policy_path,
     )?;
-    let other_defer = lost_link.owns_receiver()
+    let other_defer = receiver.is_wired_active() || lost_link.owns_receiver()
         || lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
         || tunnel_active
         || receiver.is_media_active()
@@ -1450,6 +1455,18 @@ fn apply_manual_connect_detail(
     let rfcomm_matches_target = preferred_key.is_none_or(|target| rfcomm_peer_key == Some(target));
     if let Some(generation) = rfcomm {
         if rfcomm_matches_target {
+            // JP: serialize even a tap on an already associated phone through
+            // the normal resume checks (popup, policy, USB and cleanup).
+            if wifi_ie::jp_monitor() && recovery.jp_can_wait(generation, available) {
+                let repeated = recovery.jp_tapped(generation);
+                let waiting = wifi_settle::hold(generation, now_ms);
+                if !repeated {
+                    wifi_settle::jp_restart_join(generation, now_ms, "manual");
+                    eprintln!("[JP9] HMI tap queued gen={generation} wifi_pending={waiting}");
+                }
+                recovery.jp_wait_for_station(generation, available);
+                return (RecoveryAction::Nothing, false);
+            }
             if let Some(reply) = recovery.manual_connect(generation, available) {
                 eprintln!(
                     "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
@@ -1494,7 +1511,38 @@ fn apply_manual_connect_detail(
     (RecoveryAction::Nothing, false)
 }
 
+// A device declined on the PCM cannot consume a receiver slot through
+// DNS-SD, even when it answers a probe issued before the user tapped.
+fn jp_rejected(rejects: &coordinator::Rejects, key: &str) -> bool {
+    jp_devices::ENABLED && bt_reconnect::sdk_address(key).is_some_and(|a| rejects.contains(a))
+}
+
+fn jp_filter_start(
+    action: RecoveryAction,
+    rejects: &coordinator::Rejects,
+    peer: Option<&receiver_control::PeerIdentity>,
+    lost: &mut recovery::LostLinkRecovery,
+    pending: &mut PendingConnectSlots,
+) -> RecoveryAction {
+    match &action {
+        RecoveryAction::SyntheticStart(g, key, _) if jp_rejected(rejects, key) => {
+            pending.clear_synthetic_if(*g);
+            lost.probe_failed_at(*g, false, 0);
+            lost.forget_peer(key);
+            eprintln!("[JP14] admission blocked gen={g}");
+            RecoveryAction::Nothing
+        }
+        RecoveryAction::RfcommStart(g, _) if peer.is_some_and(|p| jp_rejected(rejects, &p.key)) => {
+            pending.clear_rfcomm_if(*g);
+            eprintln!("[JP14] admission blocked gen={g}");
+            RecoveryAction::Nothing
+        }
+        _ => action,
+    }
+}
+
 fn run_recovery_action(
+    rejects: &coordinator::Rejects,
     action: RecoveryAction,
     current_peer: Option<&receiver_control::PeerIdentity>,
     receiver: &receiver_control::ReceiverWorker,
@@ -1503,7 +1551,7 @@ fn run_recovery_action(
     cached_rfcomm_id: &mut CachedRfcommId,
     pending_connects: &mut PendingConnectSlots,
 ) -> io::Result<()> {
-    match action {
+    match jp_filter_start(action, rejects, current_peer, lost_link, pending_connects) {
         RecoveryAction::Nothing => {}
         RecoveryAction::RfcommStart(generation, reply) => {
             lost_link.clear_active();
@@ -1631,6 +1679,7 @@ fn handle_rfcomm_generation_change<S: Read + Write, A: control::AuthProvider>(
     pending_connects.clear_rfcomm();
     *rfcomm_disconnect_sent = None;
     recovery.reset(link.generation());
+    wifi_settle::new_link();
     let mut triggered_bt_reconnect = false;
     if link.generation().is_some() {
         if !preserve_synthetic_receiver && !preserve_synthetic_probe {
@@ -1811,7 +1860,15 @@ fn serve_stream_inner<
     // 0.8.0-rc2: rejected phones (coordinator::Rejects): declined on the PCM
     // popup, or refused by SI policy. Exits: a PCM tap on the phone, delete and
     // re-pair, the next drive (daemon restart).
+    let mut jp_page = jp_devices::Mailbox::default();
+    let mut jp_pair = jp_devices::PairSettle::default();
+    let mut jp_redials = jp_devices::JoinRetry::default();
     let mut rejects = coordinator::Rejects::default();
+    #[cfg(target_os = "nto")]
+    if jp_devices::ENABLED && jp_devices::inherit_pause(std::path::Path::new(jp_devices::RAM), &mut rejects)? {
+        bt_reconnect.set_rejected(rejects.addresses());
+        eprintln!("[JP191] recovery action=5 reason=0 round=0");
+    }
     // 0.6.17 (as 0.7.23): phones that reported CarPlay unavailable or declined
     // (0x4E0D Unavailable, 0x4300 available=false) this drive. Only the stall
     // watchdog reads it (no stall probe or redial); the dialler and a phone offer
@@ -1834,6 +1891,7 @@ fn serve_stream_inner<
     // 0.8.0-rc2: the HMI's popup marker (Awaiting user).
     let mut popup = coordinator::PopupMarker::new(coordinator::POPUP_MARKER);
     let mut awaiting_user = false;
+    let mut jp_popup_link = None;
     // 0.6.12: phones deleted from the PCM list this trip. SI blocks them until
     // reboot; one that is paired again is a new phone and gets that lifted.
     let mut deleted_this_trip: Vec<[u8; 6]> = Vec::new();
@@ -1865,6 +1923,7 @@ fn serve_stream_inner<
     let mut streamed_this_drive = false;
     // The car came out of In-Use (wired) into Available: the search is the release one.
     let mut after_wired_release = false;
+    let mut jp20_automatic=None::<u32>;
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
     // 0.8.4-rc2: one start request per attempt (carplay_control::StartClaim).
@@ -1912,6 +1971,9 @@ fn serve_stream_inner<
                         _ => {}
                     }
                     let old_generation = link.generation();
+                    if jp_devices::ENABLED && frame.kind == TYPE_CONNECTED {
+                        eprintln!("[JP7] RFCOMM incoming or dialled link established");
+                    }
                     let peer = if frame.kind == TYPE_CONNECTED && frame.data.len() == 6 {
                         let mut p = receiver_control::PeerIdentity::from_sdk_address(
                             frame.data.as_slice().try_into().unwrap(),
@@ -2073,6 +2135,7 @@ fn serve_stream_inner<
         }
         while let Some(key) = receiver.try_forgotten_peer() {
             eprintln!("[wireless] forgetting peer deleted from MMI: {key}");
+            jp_devices::forget(&policy_path, &key);
             recovery::remove_peer_name(&policy_path, &key);
             lost_link.forget_peer(&key);
             pending_new_probe.forget_key(&key);
@@ -2115,11 +2178,25 @@ fn serve_stream_inner<
         let phone_reject = phone_addr.and_then(|a| rejects.reason(a));
         let was_awaiting_user = awaiting_user;
         awaiting_user = phone_reject.is_none() && popup.open_for(phone_addr);
-        if was_awaiting_user && !awaiting_user {
+        if wifi_ie::jp_monitor() {
+            let current = link.generation();
+            if awaiting_user && current != jp_popup_link {
+                eprintln!("[JP9] waiting for stock decision gen={current:?}");
+                jp_popup_link = current;
+            } else if !awaiting_user && let Some(g) = jp_popup_link.take() {
+                if current == Some(g) && phone_reject.is_none() {
+                    wifi_settle::jp_restart_join(g, now_ms, "dialog-ended");
+                    eprintln!("[JP9] dialog no longer pending gen={g}");
+                } else {
+                    eprintln!("[JP9] pending dialog lost link or rejected gen={g}");
+                }
+            }
+        } else if was_awaiting_user && !awaiting_user {
             eprintln!("[wireless-recovery] popup answered or closed; attempt clocks restart");
         }
         bt_reconnect.set_rejected(rejects.addresses());
         let offers_held = !car.is_available()
+            || (wifi_ie::jp_monitor() && awaiting_user)
             || phone_reject.is_some()
             || BssGate::is_waiting(bss_ready, receiver.is_standby());
         let mut got_wake = false;
@@ -2272,7 +2349,7 @@ fn serve_stream_inner<
                             connector.reset();
                         }
                         run_recovery_action(
-                            action,
+                            &rejects, action,
                             current_peer.as_ref(),
                             receiver,
                             &mut pending_starts,
@@ -2670,6 +2747,27 @@ fn serve_stream_inner<
                     "[wireless-recovery] generation {gen_id}: SI cleanup still pending after {wait} ms; offer remains queued elapsed_ms={now_ms}"
                 ),
             }
+            // Never start or reset SI for a failed Wi-Fi join. Let the phone
+            // request fresh configuration on one new, policy-checked link.
+            if recovery.has_deferred(gen_id) && wifi_settle::jp_expired(gen_id, now_ms)
+                && !wired_active && !media_active && !cleanup_pending && !waiting_for_bss_now
+                && !waiting_for_hmi && !lost_link.owns_receiver() && pending_starts.is_empty()
+                && tunnel.generation().is_none() && car.is_available()
+                && !awaiting_user
+                && let Some(peer) = phone_addr
+                && gate.allow_phone(car.state(), phone_reject, coordinator::Act::CloseForRedial)
+                && !rfcomm_disconnect_sent.is_some_and(|(id, _)| id == gen_id)
+            {
+                let retry = available && bt_reconnect.is_supported() && !deleted_this_trip.contains(&peer)
+                    && !stall_unavailable.contains(&peer)
+                    && recovery::is_wireless_enabled_and_not_denied(&policy_path, peer)
+                    && jp_redials.once(peer);
+                eprintln!("[JP8] association timeout gen={gen_id} sta={:?} retry={retry}", wifi_ie::ap_station_count());
+                stream.write_all(&BridgeFrame { kind: TYPE_DISCONNECTED, generation: gen_id, data: Vec::new() }.encode()?)?;
+                rfcomm_disconnect_sent = Some((gen_id, now_ms));
+                recovery.denied(gen_id);
+                if retry { stall.schedule_redial(peer, now_ms); }
+            }
             /* Continuously advance uap0 baseline while RFCOMM is open so accumulated
              * CarPlay Wi-Fi packets never trigger a false uap0 probe on BT drop. */
             uap_watcher.refresh_baseline(now_ms);
@@ -2735,6 +2833,8 @@ fn serve_stream_inner<
                     && !lost_link.is_busy()
                     && !lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
                     && pending_starts.is_empty()
+                    && !cleanup_pending
+                    && (!wifi_ie::jp_monitor() || wifi_ie::ap_station_count().is_some_and(|n| n > 0))
                     && let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available)
                 {
                     eprintln!(
@@ -2855,7 +2955,9 @@ fn serve_stream_inner<
             if link.generation().is_none() {
                 bt_reconnect.arm(now_ms);
             }
-            if car.hotspot_held() || BssGate::is_waiting(bss_ready, receiver.is_standby()) {
+            if car.hotspot_held() || BssGate::is_waiting(bss_ready, receiver.is_standby())
+                || (wifi_ie::jp_monitor() && link.generation().is_some_and(|g|
+                    !recovery.is_denied() && recovery.jp_can_wait(g, available) && (awaiting_user || wifi_settle::hold(g, now_ms)))) {
                 if let Some(gen_id) = link.generation() {
                     if recovery.mark_deferred(gen_id, available) {
                         eprintln!(
@@ -2895,7 +2997,7 @@ fn serve_stream_inner<
                 connector.reset();
             }
             run_recovery_action(
-                action,
+                &rejects, action,
                 current_peer.as_ref(),
                 receiver,
                 &mut pending_starts,
@@ -2903,6 +3005,63 @@ fn serve_stream_inner<
                 &mut cached_rfcomm_id,
                 &mut pending_connects,
             )?;
+        }
+        if jp_devices::ENABLED {
+            let active = receiver.active_media_peer();
+            let owner = if receiver.is_wired_active() {
+                "usb"
+            } else if receiver.is_media_active() {
+                jp_devices::media_owner(active.as_deref(), receiver.is_streaming(), receiver.cleanup_pending())
+            } else if jp_devices::SI_WAIT.load(std::sync::atomic::Ordering::Acquire) && receiver.cleanup_pending() {
+                "restart"
+            } else if link.generation().is_some_and(wifi_settle::holding) && !recovery.is_session_active() {
+                "joining"
+            } else if !waiting_for_hmi && car.is_available() && !waiting_for_bss_now
+                && !lost_link.owns_receiver() && tunnel.generation().is_none()
+                && link.generation().is_none() && pending_starts.is_empty()
+                && !receiver.cleanup_pending() && !recovery.is_session_active() && bt_reconnect.is_supported() && !awaiting_user {
+                "idle"
+            } else {
+                "busy"
+            };
+            match jp_page.poll(now_ms, &policy_path, owner) {
+                Some(jp_devices::Action::Dial(key)) => {
+                    if let Some(addr) = bt_reconnect::sdk_address(&key)
+                        && !deleted_this_trip.contains(&addr) {
+                        // JP19: the supervisor may forget a past pause only on explicit
+                        // re-admission of that peer with no other outstanding refusals.
+                        let paused = matches!(rejects.reason(addr), Some(coordinator::RejectReason::PopupThisDrive));
+                        let cleared = rejects.clear(addr, &key, "JP CAR tap");
+                        eprintln!("[JP14] manual resume cleared={} remaining={}",
+                            u8::from(paused && cleared), rejects.addresses().len());
+                        stall_unavailable.retain(|p| *p != addr);
+                        bt_reconnect.set_rejected(rejects.addresses());
+                        bt_runtime.clear_fallback(&key);
+                        if let Some(cancel) = bt_reconnect.trigger_manual(now_ms, Some(addr), &policy_path) {
+                            stream.write_all(&cancel.encode()?)?;
+                        }
+                    }
+                }
+                Some(jp_devices::Action::Pause(key)) => {
+                    jp20_automatic=None;
+                    jp_devices::JP20_OWNER.store(0, std::sync::atomic::Ordering::Release);
+                    if let Some(addr) = bt_reconnect::sdk_address(&key) {
+                        rejects.reject(addr, coordinator::RejectReason::PopupThisDrive, &key);
+                        eprintln!("[JP14] manual pause");
+                        if pending_connects.synthetic.as_ref().is_some_and(|p| p.peer_key.eq_ignore_ascii_case(&key)) {
+                            pending_connects.clear_synthetic();
+                        }
+                        if pending_connects.rfcomm.as_ref().is_some_and(|p| p.peer_key.eq_ignore_ascii_case(&key)) {
+                            pending_connects.clear_rfcomm();
+                        }
+                        // Do not interrupt SI cleanup or a different active phone.
+                        if !lost_link.owns_receiver() { lost_link.forget_peer(&key); }
+                        bt_reconnect.set_rejected(rejects.addresses());
+                        pending_new_probe.forget(addr);
+                    }
+                }
+                None => {}
+            }
         }
         while let Some(seq) = receiver.try_manual_connect() {
             #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
@@ -2977,7 +3136,7 @@ fn serve_stream_inner<
                 connector.reset();
             }
             run_recovery_action(
-                action,
+                &rejects, action,
                 current_peer.as_ref(),
                 receiver,
                 &mut pending_starts,
@@ -3014,7 +3173,7 @@ fn serve_stream_inner<
                         now_ms,
                     );
                     run_recovery_action(
-                        action,
+                        &rejects, action,
                         current_peer.as_ref(),
                         receiver,
                         &mut pending_starts,
@@ -3035,6 +3194,7 @@ fn serve_stream_inner<
                         && !lost_link.owns_receiver()
                         && !connector.is_active()
                         && let Some(peer) = current_peer.as_ref()
+                        && !jp_rejected(&rejects, &peer.key)
                         && let Some(generation) = recovery.probe_due(now_ms, available)
                     {
                         connector.probe(config.clone(), peer.key.clone(), generation);
@@ -3048,12 +3208,23 @@ fn serve_stream_inner<
                         && !waiting_for_hmi
                     {
                         if let Some((generation, peers)) = lost_link.probe_due_peers(now_ms) {
-                            let keys: Vec<String> = peers.into_iter().map(|p| p.key).collect();
-                            eprintln!(
-                                "[wireless-recovery] probing {:?} (generation {generation:#x})",
-                                keys
-                            );
-                            connector.probe_any(config.clone(), keys, generation);
+                            let mut keys = Vec::new();
+                            for peer in peers {
+                                if jp_rejected(&rejects, &peer.key) {
+                                    lost_link.forget_peer(&peer.key);
+                                    eprintln!("[JP14] probe suppressed gen={generation}");
+                                } else {
+                                    keys.push(peer.key);
+                                }
+                            }
+                            if !keys.is_empty() {
+                                eprintln!(
+                                    "[wireless-recovery] probing {:?} (generation {generation:#x})",
+                                    keys
+                                );
+                                jp20_automatic=(!lost_link.has_manual_priority()).then_some(generation);
+                                connector.probe_any(config.clone(), keys, generation);
+                            }
                         }
                     }
                 }
@@ -3066,6 +3237,12 @@ fn serve_stream_inner<
         if bt_reconnect.is_supported() {
             let wake = bt_wake.poll(now_ms);
             let new_probe = bt_probe.poll(now_ms);
+            // JP phone DSI: let iOS open the RFCOMM link first. The original
+            // policy gate, refusal cache and occupancy cancellation still run.
+            if jp_devices::ENABLED && !occupied && new_probe.as_ref().is_some_and(|w| w.pair && w.peer.is_some()) {
+                jp_pair.arm(now_ms);
+                eprintln!("[JP7] pairing: waiting for inbound iAP2 first");
+            }
             if let Some(wake) = wake.filter(|_| !occupied)
                 && let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path)
             {
@@ -3251,6 +3428,7 @@ fn serve_stream_inner<
         }
         if !waiting_for_hmi
             && !car_paused
+            && jp_pair.may_tick(now_ms, dial_suppressed)
             && let Some(frame) = bt_reconnect.tick(now_ms, dial_suppressed, &policy_path)
         {
             if frame.kind == TYPE_CONNECT_REQUEST {
@@ -3259,7 +3437,15 @@ fn serve_stream_inner<
                 let peer = receiver_control::PeerIdentity::from_sdk_address(addr);
                 eprintln!("[wireless-bt] requesting outbound iAP2 for {} elapsed_ms={now_ms}", peer.key);
             }
+            if jp_devices::ENABLED && frame.kind == TYPE_CONNECT_REQUEST &&
+                jp_devices::bt_failed() {
+                eprintln!("[JP7] stopped before outbound: Bluetooth unavailable");
+                return Ok(());
+            }
             stream.write_all(&frame.encode()?)?;
+            if jp_devices::ENABLED && frame.kind == TYPE_CONNECT_REQUEST {
+                eprintln!("[JP7] connect request written to bridge");
+            }
         }
         /* 0.7.8: remember phones that stream CarPlay without the Wi-Fi
          * iAPChannel; their next Bluetooth identification offers location. */
@@ -3314,6 +3500,19 @@ fn serve_stream_inner<
             if !rfcomm_disconnecting {
                 stream.write_all(&frame.encode()?)?;
             }
+        }
+        // Only an accepted Wi-Fi start still owned by the automatic synthetic
+        // session may shorten an idle wait. BT, UI decisions and USB always win.
+        if jp_devices::ENABLED {
+            let (g, source) = start_claim.get();
+            let eligible = jp20_automatic==Some(g) && source == carplay_control::StartOwner::WiFi
+                && lost_link.active_generation() == Some(g)
+                && lost_link.active_peer().is_some_and(|p| !jp_rejected(&rejects, &p.key))
+                && !lost_link.has_manual_priority() && !awaiting_user && !waiting_for_hmi
+                && !waiting_for_bss_now && !receiver.is_standby() && !receiver.is_wired_active()
+                && !receiver.is_streaming() && !receiver.cleanup_pending()
+                && tunnel.generation().is_none();
+            jp_devices::JP20_OWNER.store(if eligible {g} else {0}, std::sync::atomic::Ordering::Release);
         }
         // 0.8.0: the phone lifecycle (log, and the budgets reset on Steady).
         {
@@ -5712,6 +5911,7 @@ mod tests {
         cached_id.set(7u32, vec![0x40, 0x00, 0x00, 0x04], true);
         let mut pending_connects = PendingConnectSlots::default();
         run_recovery_action(
+            &coordinator::Rejects::default(),
             RecoveryAction::SyntheticStart(gen1, peer_a.key.clone(), peer_a.name.clone()),
             Some(&peer_b),
             &receiver,
@@ -6676,4 +6876,37 @@ mod cn_reconnect_phone_test {
     fn phone_reconnect_keeps_offer_past_cleanup_warning() {
         run_phone(true);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn jp14_pause_suppresses_late_dns_reply_without_losing_other_phone() {
+    let peer = receiver_control::PeerIdentity::from_sdk_address([1,2,3,4,5,6]);
+    let other = receiver_control::PeerIdentity::from_sdk_address([2,3,4,5,6,7]);
+    let mut lost = recovery::LostLinkRecovery::default();
+    lost.arm_manual_connect_peers(vec![peer.clone(),other.clone()],0);
+    let (g,_) = lost.probe_due_peers(0).unwrap();
+    let mut pending = PendingConnectSlots::default();
+    pending.set_synthetic(g,peer.key.clone(),false);
+    let mut rejects = coordinator::Rejects::default();
+    let addr=bt_reconnect::sdk_address(&peer.key).unwrap();
+    rejects.reject(addr,coordinator::RejectReason::PopupThisDrive,&peer.key);
+    lost.probe_reachable_peer(g,Some(&peer.key),30).unwrap();
+    let action=RecoveryAction::SyntheticStart(g,peer.key.clone(),peer.name.clone());
+    if !jp_devices::ENABLED {
+        // Other builds must preserve the original action and its pending owner.
+        let expected = RecoveryAction::SyntheticStart(g,peer.key.clone(),peer.name.clone());
+        assert_eq!(jp_filter_start(action,&rejects,None,&mut lost,&mut pending),expected);
+        assert!(pending.synthetic.is_some());
+        assert_eq!(lost.peers().len(),2);
+        assert!(!jp_rejected(&rejects,&peer.key));
+        return;
+    }
+    assert_eq!(jp_filter_start(action,&rejects,None,&mut lost,&mut pending),RecoveryAction::Nothing);
+    assert!(!lost.owns_receiver() && pending.synthetic.is_none());
+    assert_eq!(lost.peers().len(),1);
+    assert_eq!(lost.peers()[0].key,other.key);
+    assert!(!jp_rejected(&rejects,&other.key));
+    rejects.clear(addr,&peer.key,"JP CAR tap");
+    assert!(!jp_rejected(&rejects,&peer.key));
 }

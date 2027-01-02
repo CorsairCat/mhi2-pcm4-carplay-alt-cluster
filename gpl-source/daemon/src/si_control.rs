@@ -179,10 +179,16 @@ struct WiredWatch {
     pending: Option<u32>,
     manual_counter: u32,
     manual_pending: Option<u32>,
+    release_time: Option<Instant>,
 }
 impl WiredWatch {
     fn observe(&mut self, reply: &Reply) {
         self.wired_active = reply.wired_active;
+        if reply.wired_active || self.epoch != reply.epoch || self.manual_counter != reply.manual_connect {
+            self.release_time = None;
+        } else if self.counter != reply.wired_release && crate::jp_devices::ENABLED {
+            self.release_time = Some(Instant::now());
+        }
         if self.epoch != reply.epoch {
             self.epoch = reply.epoch;
             self.counter = reply.wired_release;
@@ -381,6 +387,49 @@ struct Binding {
     awaiting_restart_start: bool,
     ready_at: Instant,
 }
+#[derive(Clone)]
+struct PostUsb {
+    release:u32,
+    manual:u32,
+    since:Option<Instant>,
+}
+
+// Action 2 starts a continuous wait after HTTP success. Action 4 abandons
+// the fast path, 5 asks the existing idle-only cancellation path to recheck.
+#[inline(never)]
+extern "C" fn jp20_idle_action(g:u32, http:u32, owner:u32, age:u32)->u32 {
+    if g<=0x8000_0000 {return 4;}
+    if age==u32::MAX {
+        if g==http && g==owner {2} else {0}
+    } else if g!=http || g!=owner {4}
+    else if age>=12000 {5} else {0}
+}
+impl PostUsb {
+    fn check(&mut self,now:Instant,g:u32,unchanged:bool,http:u32,owner:u32)->u32 {
+        if !unchanged {return 4;}
+        let age=self.since.map_or(u32::MAX,|t|now.saturating_duration_since(t)
+            .as_millis().min((u32::MAX-1) as u128) as u32);
+        let action=jp20_idle_action(g,http,owner,age);
+        if action==2 {self.since=Some(now);}
+        action
+    }
+}
+#[test]
+fn jp20_accepted_usb_wait_is_continuous_and_owned() {
+    let g=0x8000_0001;
+    let mut p=PostUsb{release:3,manual:4,since:None};
+    let now=Instant::now();
+    assert_eq!(p.check(now,g,true,0,g),0);
+    assert_eq!(p.check(now,g,true,g,0),0);
+    assert_eq!(p.check(now,g,true,g,g),2);
+    assert_eq!(p.check(now+Duration::from_millis(11999),g,true,g,g),0);
+    let due=now+Duration::from_secs(12);
+    assert_eq!(p.check(due,g,false,g,g),4);
+    assert_eq!(p.check(due,g,true,g,g+1),4);
+    assert_eq!(p.check(due,g,true,g+1,g),4);
+    assert_eq!(p.check(due,g,true,g,g),5);
+    assert_eq!(jp20_idle_action(1,1,1,13000),4);
+}
 /// A watchdog may replace the first child, but admission cannot follow a crash loop.
 #[derive(Default)]
 struct AdmissionChild {
@@ -428,6 +477,17 @@ fn cleanup_retry_delay(reissues: u32, receiver_alive: bool) -> Duration {
 /// or EPERM), trust SI after this bound instead of draining forever (A7/A8).
 const IDLE_LIVE_PID_BOUND: Duration = Duration::from_secs(10);
 
+// The JP trace can retain a dead receiver in state 11 for minutes.
+// Never equate an error, a different child or this state alone with idle.
+fn jp_stale(state: &Reply, child: u32, device: u32, alive: bool, retries: u32) -> bool {
+    !state.wired_active && state.app == 0 && state.state == 11 &&
+        state.active_device == device && device != 0 && state.child == child &&
+        (2..=i32::MAX as u32).contains(&child) && !alive && retries >= 2
+}
+fn jp_idle(state: &Reply, epoch: u64) -> bool {
+    state.epoch == epoch && state.app == -1 && state.child == 0 && !state.wired_active
+}
+
 fn pid_alive(pid: u32) -> bool {
     unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
     const ESRCH: i32 = 3; // QNX 6.5 and the Unix test hosts.
@@ -444,8 +504,107 @@ fn startup_wait(value:Option<&str>)->io::Result<Duration> {
     if !(1000..=60_000).contains(&milliseconds){return Err(invalid("SI startup wait outside 1000..60000 ms"));}
     Ok(Duration::from_millis(milliseconds))
 }
+// Only an eligible RFCOMM admission may reserve the JP map. Never retry a
+// crashed/replaced child. A verified live idle stop can return it once.
+#[derive(Clone,Default)]
+struct MapTrial {
+    since: Option<Instant>,
+    check_at: Option<Instant>,
+    grant: Option<(u64,u32)>,
+    returned: bool,
+}
+
+impl MapTrial {
+    fn enabled() -> bool { cfg!(target_os="nto") && crate::jp_devices::ENABLED }
+    fn root() -> &'static Path { Path::new(crate::jp_devices::RAM) }
+    fn tick(&mut self, dir: &Path, now: Instant) {
+        if self.check_at.is_some_and(|t| now<t) { return; }
+        self.check_at=Some(now+Duration::from_secs(1));
+        let arm=dir.join("jp8-map.once");
+        let held=dir.join("jp14-map.hold");
+        if !arm.is_file() && !held.is_file() {
+            self.since=None;
+            self.grant=None;
+            self.returned=false;
+            return;
+        }
+        let since=*self.since.get_or_insert(now);
+        if now.saturating_duration_since(since)>=Duration::from_secs(180) {
+            for f in [arm,held,dir.join("jp14-map.go")] { let _=std::fs::remove_file(f); }
+            self.grant=None;
+            eprintln!("[JP14] map expired");
+        }
+    }
+    fn offer(&mut self, dir:&Path, epoch:u64, link:u32, generation:u32) {
+        let grant=dir.join("jp14-map.go");
+        let _=std::fs::remove_file(&grant);
+        self.grant=None;
+        self.check_at=None;
+        self.tick(dir, Instant::now());
+        if !dir.join("jp8-map.once").is_file() { return; }
+        if generation>=0x8000_0001 || generation==0 {
+            eprintln!("[JP14] map deferred gen={generation}");
+            return;
+        }
+        let tmp=dir.join("jp14-map.new");
+        if std::fs::write(&tmp,format!("{epoch:x}.{link}\n"))
+            .and_then(|_|std::fs::rename(&tmp,&grant)).is_ok() {
+            self.grant=Some((epoch,link));
+            eprintln!("[JP14] map granted gen={generation}");
+        }
+    }
+    fn finish(&mut self, dir:&Path, epoch:u64, link:u32, session:u32, clean_idle:bool) {
+        if self.grant!=Some((epoch,link)) {return;}
+        let held=dir.join("jp14-map.hold");
+        let marker=dir.join("jp10-map.attempt");
+        let expected=format!("{epoch:x}.{session}");
+        if std::fs::read_to_string(marker).ok().as_deref().map(str::trim)!=Some(expected.as_str()) ||
+            !held.is_file() {return;}
+        self.grant=None;
+        if clean_idle && !self.returned && !dir.join("jp8-map.once").exists()
+            && self.since.is_some_and(|t| t.elapsed()<Duration::from_secs(180))
+            && std::fs::rename(&held,dir.join("jp8-map.once")).is_ok() {
+            self.returned=true;
+            eprintln!("[JP14] map returned session={session}");
+        } else {
+            let _=std::fs::remove_file(held);
+            eprintln!("[JP14] map committed session={session}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn jp14_trial_deferred_scoped_and_bounded() {
+    let dir=std::env::temp_dir().join(format!("jp14-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let arm=dir.join("jp8-map.once");
+    let go=dir.join("jp14-map.go");
+    let held=dir.join("jp14-map.hold");
+    std::fs::write(&arm,"jp971-r8\n").unwrap();
+    let mut trial=MapTrial::default();
+    trial.offer(&dir,42,1,0x8000_0001);
+    assert!(arm.exists() && !go.exists());
+    for link in [2,3] {
+        trial.offer(&dir,42,link,5);
+        assert_eq!(std::fs::read_to_string(&go).unwrap().trim(),format!("2a.{link}"));
+        std::fs::rename(&arm,&held).unwrap();
+        std::fs::write(dir.join("jp10-map.attempt"),"2a.7\n").unwrap();
+        trial.finish(&dir,42,link,8,true);
+        assert!(held.exists());
+        trial.finish(&dir,42,link,7,true);
+        assert_eq!(arm.exists(),link==2);
+    }
+    assert!(!held.exists());
+    std::fs::write(&arm,"jp971-r8\n").unwrap();
+    trial.tick(&dir,Instant::now()+Duration::from_secs(181));
+    assert!(!arm.exists() && !go.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[derive(Clone)]
 pub struct SiReceiverControl {
+    jp_map: MapTrial,
     client: Client,
     receiver: LoopbackReceiverControl,
     peer: Option<PeerIdentity>,
@@ -468,10 +627,12 @@ pub struct SiReceiverControl {
     cleanup_retry_at: Instant,
     cleanup_reissues: u32,
     idle_live_since: Option<Instant>,
+    post_usb: Option<PostUsb>,
 }
 impl SiReceiverControl {
     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
         Ok(Self {
+            jp_map: MapTrial::default(),
             client: Client::new(path.as_ref().into())?,
             receiver: LoopbackReceiverControl::new(airplay_port)?,
             peer: None,
@@ -491,6 +652,7 @@ impl SiReceiverControl {
             cleanup_retry_at: Instant::now(),
             cleanup_reissues: 0,
             idle_live_since: None,
+            post_usb: None,
         })
     }
     fn update_receipt(&mut self, streaming: bool) {
@@ -673,6 +835,9 @@ impl SiReceiverControl {
             .client
             .call(HELLO, 0, si_link, 0, &peer)
             .map_err(|e| (e, false))?;
+        if MapTrial::enabled() {
+            self.jp_map.offer(MapTrial::root(), hello.epoch, si_link, generation);
+        }
         let present = self
             .client
             .call(UPSERT, hello.epoch, si_link, hello.session, &peer)
@@ -705,6 +870,17 @@ impl SiReceiverControl {
                 None
             }
         });
+        // A release belongs to exactly one fresh admission. Don't reuse it on
+        // a watchdog replacement, manual connection, or a later retry.
+        self.post_usb = self.client.wired.lock().ok().and_then(|mut w| {
+            let edge=w.release_time.take()?;
+            if generation <= 0x8000_0000 || edge.elapsed()>Duration::from_secs(12)
+                || w.wired_active || existing!=0 || prev_binding.is_some() || w.manual_pending.is_some() {
+                return None;
+            }
+            eprintln!("[JP20] usb action=1 elapsed=0");
+            Some(PostUsb {release:w.counter, manual:w.manual_counter, since:None})
+        });
         let mut binding = Binding {
             peer,
             epoch: hello.epoch,
@@ -727,13 +903,43 @@ impl SiReceiverControl {
         let mut child = AdmissionChild::default();
         let mut last = None;
         let mut missing_child = false;
+        let jp = crate::wifi_ie::jp_monitor();
+        let mut tries = 0u32;
+        let mut snapshot_misses = 0u32;
+        let mut last_native = None;
+        // The native SI activation is issued once. A bridge probe has its
+        // own short deadline so it cannot starve the USB/owner checks.
+        let bridge_wait = if jp { Duration::from_secs(20) } else { self.startup_wait };
         eprintln!(
             "[si-admission] START link={si_link} device={} session={} epoch={:x} reused_session={}",
             binding.device, binding.session, binding.epoch, existing != 0
         );
         while Instant::now() < deadline {
-            let state = match self.snapshot_before(&binding, deadline) {
-                Ok(state) => state,
+            let poll_until = if jp {
+                deadline.min(Instant::now() + Duration::from_millis(1500))
+            } else { deadline };
+            let state = match self.snapshot_before(&binding, poll_until) {
+                Ok(state) => {
+                    if jp && last_native != Some((state.state, state.child)) {
+                        eprintln!("[JP9] SI snapshot state={} child={} wired={} ms={}",
+                            state.state, state.child, state.wired_active, admission_started.elapsed().as_millis());
+                        last_native = Some((state.state, state.child));
+                    }
+                    snapshot_misses = 0;
+                    state
+                }
+                // A snapshot is read-only. Never retry an activation or
+                // infer ownership from an earlier reply after transport loss.
+                Err(error) if jp && snapshot_misses < 2 && Instant::now() < deadline &&
+                    (matches!(error.kind(),io::ErrorKind::TimedOut | io::ErrorKind::Interrupted |
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof)
+                        || (error.kind()==io::ErrorKind::WouldBlock && error.raw_os_error().is_some())) => {
+                    snapshot_misses += 1;
+                    eprintln!("[JP9] SI snapshot retry={snapshot_misses} kind={:?} ms={}",
+                        error.kind(),admission_started.elapsed().as_millis());
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 Err(error) => {
                     let phase = if bridge_started.is_some() { "bridge readiness snapshot" } else { "child discovery" };
                     let error = io::Error::new(error.kind(), format!(
@@ -754,6 +960,7 @@ impl SiReceiverControl {
                 return Err((io::Error::other("SI stopped/preempted wireless activation"), true));
             }
             if state.wired_active {
+                if jp { eprintln!("[JP9] receiver yielded to USB during SI admission"); }
                 return Err((invalid("SI wired session took over during admission"), true));
             }
             if state.child == 0 {
@@ -783,7 +990,10 @@ impl SiReceiverControl {
                 if bridge_started.is_none() {
                     let started = Instant::now();
                     bridge_started = Some(started);
-                    deadline = started + self.startup_wait;
+                    deadline = started + bridge_wait;
+                    if jp {
+                        eprintln!("[JP9] receiver bridge wait budget_ms={} poll_ms=2500",bridge_wait.as_millis());
+                    }
                 }
                 binding.child = state.child;
                 if prev_live_child == Some(state.child) {
@@ -793,7 +1003,11 @@ impl SiReceiverControl {
                 }
                 self.receiver.bind_child(state.child);
                 self.binding = Some(binding.clone());
-                match self.receiver.start_before(si_link, deadline) {
+                tries += 1;
+                let until = if jp {
+                    deadline.min(Instant::now() + Duration::from_millis(2500))
+                } else { deadline };
+                match self.receiver.start_before(si_link, until) {
                     Ok(()) => {
                         let bridge_ms = bridge_started.unwrap().elapsed().as_millis();
                         eprintln!("[si-admission] bridge READY pid={} session={} elapsed_ms={bridge_ms}",
@@ -829,6 +1043,12 @@ impl SiReceiverControl {
                                 | io::ErrorKind::UnexpectedEof
                         ) =>
                     {
+                        if jp && (tries <= 3 || tries % 10 == 0 ||
+                            last.as_ref().is_none_or(|e: &io::Error| e.kind()!=error.kind())) {
+                            eprintln!("[JP9] receiver pending try={tries} kind={:?} os={:?} state={} elapsed_ms={} detail={}",
+                                error.kind(),error.raw_os_error(),state.state,
+                                admission_started.elapsed().as_millis(),error);
+                        }
                         last = Some(error);
                     }
                     Err(error) => return Err((error, true)),
@@ -837,6 +1057,11 @@ impl SiReceiverControl {
             std::thread::sleep(
                 Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
             );
+        }
+        if crate::jp_devices::ENABLED {
+            eprintln!("[JP8] admission timeout child_seen={} elapsed_ms={} alive={} errno={:?}",
+                bridge_started.is_some(), admission_started.elapsed().as_millis(),
+                pid_alive(binding.child), last.as_ref().and_then(|e| e.raw_os_error()));
         }
         Err((
             io::Error::new(io::ErrorKind::TimedOut, match (bridge_started, last) {
@@ -1055,6 +1280,13 @@ impl ReceiverControl for SiReceiverControl {
         if peer.key == "bt:00:00:00:00:00:00" || peer.key == "bt:FF:FF:FF:FF:FF:FF" {
             return Err(invalid("invalid RFCOMM peer identity"));
         }
+        // Last gate for retries and synthetic DNS-SD starts. Do not tear
+        // down an already admitted stream on a station sampler failure.
+        if crate::wifi_ie::jp_monitor() && (self.cleanup_pending() ||
+            (self.binding.is_none() && !crate::wifi_ie::ap_station_count().is_some_and(|n| n > 0))) {
+            eprintln!("[JP8] SI admission deferred, no fresh station or pending cleanup");
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "SI busy"));
+        }
         match self.begin(generation, peer) {
             Ok(()) => Ok(()),
             Err((error, should_stop)) => {
@@ -1149,6 +1381,7 @@ impl ReceiverControl for SiReceiverControl {
         self.idle_live_since = None;
         self.cleanup_retry_at = Instant::now() + CLEANUP_RETRY;
         self.cleanup_reissues = 0;
+        crate::jp_devices::SI_WAIT.store(false, std::sync::atomic::Ordering::Release);
         let current = self.binding.as_mut().unwrap();
         current.awaiting_restart_start = false;
         current.draining = true;
@@ -1221,6 +1454,23 @@ impl ReceiverControl for SiReceiverControl {
 
     fn poll(&mut self) -> io::Result<ReceiverPhase> {
         let phase = self.poll_binding();
+        if !matches!(phase, Ok(ReceiverPhase::Waiting)) && self.post_usb.take().is_some() {
+            let action = match phase {
+                Ok(ReceiverPhase::Connecting | ReceiverPhase::Streaming) => 3,
+                _ => 4,
+            };
+            eprintln!("[JP20] usb action={action} elapsed=0");
+        }
+        if MapTrial::enabled() {
+            self.jp_map.tick(MapTrial::root(),Instant::now());
+            if matches!(phase,Ok(ReceiverPhase::Connecting | ReceiverPhase::Streaming))
+                && let Some(b)=&self.binding {
+                self.jp_map.finish(MapTrial::root(),b.epoch,b.link,b.session,false);
+            }
+        }
+        if !self.cleanup_pending() {
+            crate::jp_devices::SI_WAIT.store(false, std::sync::atomic::Ordering::Release);
+        }
         self.update_receipt(matches!(phase, Ok(ReceiverPhase::Streaming)));
         phase
     }
@@ -1314,7 +1564,26 @@ impl SiReceiverControl {
         }
         if binding.draining {
             let replacement = state.child != 0 && state.child != binding.child;
+            if crate::jp_devices::ENABLED && state.wired_active {
+                return Ok(ReceiverPhase::WiredPreempted);
+            }
             if replacement || Instant::now() >= self.cleanup_retry_at {
+                if crate::jp_devices::ENABLED &&
+                    jp_stale(&state, binding.child, binding.device, pid_alive(binding.child), self.cleanup_reissues) {
+                    self.cleanup_retry_at = Instant::now() + Duration::from_secs(4);
+                    let idle = self.client.call_within(SNAPSHOT, binding.epoch, binding.link, 0,
+                        &watch_identity(), OWNERSHIP_WAIT);
+                    if matches!(idle, Ok(ref s) if jp_idle(s, binding.epoch)) && !pid_alive(binding.child) {
+                        self.binding = None;
+                        eprintln!("[JP8] cleanup confirmed global idle, released stale binding");
+                        return Ok(ReceiverPhase::Ended);
+                    }
+                    if !crate::jp_devices::SI_WAIT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        eprintln!("[JP8] cleanup stalled native_state=11, read-only polling, restart PCM if persistent");
+                    }
+                    return Ok(ReceiverPhase::Draining);
+                }
+                crate::jp_devices::SI_WAIT.store(false, std::sync::atomic::Ordering::Release);
                 let receiver_alive = replacement || pid_alive(state.child);
                 if receiver_alive {
                     self.cleanup_reissues = 0;
@@ -1417,18 +1686,48 @@ impl SiReceiverControl {
         /* Must exceed the daemon's 2x25s AwaitingMedia retry + bounce schedule (50s) so
          * Retry #2 gets its full 25s window and Attempt #3 can cleanly bounce the receiver.
          * Only triggers on truly idle Waiting (0), never during active AirPlay SETUP (5). */
-        let startup_idle =
-            phase == ReceiverPhase::Waiting && binding.ready_at.elapsed() > Duration::from_secs(55);
+        let mut fast=false;
+        if phase == ReceiverPhase::Waiting && let Some(ref mut gate)=self.post_usb {
+            let g=binding.caller_link;
+            let unchanged=state.wired_release==gate.release && state.manual_connect==gate.manual
+                && !state.wired_active && state.epoch==binding.epoch && state.child!=0;
+            let now=Instant::now();
+            let decision=gate.check(now, g, unchanged,
+                crate::jp_devices::JP20_HTTP.load(std::sync::atomic::Ordering::Acquire),
+                crate::jp_devices::JP20_OWNER.load(std::sync::atomic::Ordering::Acquire));
+            if decision!=0 {
+                let elapsed=gate.since.map_or(0,|a| now.duration_since(a).as_millis());
+                eprintln!("[JP20] usb action={decision} elapsed={elapsed}");
+            }
+            if decision==4 || decision==5 {self.post_usb=None;}
+            if decision==5 {
+                // Last observation is serialized against START by the receiver's
+                // idle-only stop below. Never switch phone, re-dial or force a stop.
+                fast=crate::jp_devices::JP20_OWNER.load(std::sync::atomic::Ordering::Acquire)==g
+                    && !Path::new(crate::jp_devices::RAM).join("jp-request").exists()
+                    && !Path::new(crate::jp_devices::RAM).join("jp191-hold").exists();
+                if !fast {eprintln!("[JP20] usb action=4 elapsed=0");}
+            }
+        }
+        let startup_idle = phase == ReceiverPhase::Waiting &&
+            (fast || binding.ready_at.elapsed() > Duration::from_secs(55));
+        if crate::jp_devices::ENABLED && startup_idle && !fast {eprintln!("[JP20] usb action=8 elapsed={}",binding.ready_at.elapsed().as_millis());}
         if phase == ReceiverPhase::Ended || startup_idle {
             // Serialized idle-stop checks the context again; a newly arriving
             // media SETUP wins over the startup timeout, never forcibly drains.
             if !already_stopped {
                 match self.receiver.stop(binding.link) {
-                    Ok(()) => (),
+                    Ok(()) => {
+                        if fast {eprintln!("[JP20] usb action=6 elapsed=0");}
+                        if MapTrial::enabled() && startup_idle && pid_alive(binding.child) {
+                            self.jp_map.finish(MapTrial::root(),binding.epoch,binding.link,binding.session,true);
+                        }
+                    }
                     // SETUP won the idle-stop race. The hook's authenticated
                     // pre-RECORD deadline remains authoritative; do not emit
                     // an error or cancel a context merely for existing.
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        if fast {eprintln!("[JP20] usb action=7 elapsed=0");}
                         return Ok(ReceiverPhase::Waiting);
                     }
                     Err(error) if is_bad_request(&error) => (),
@@ -1590,6 +1889,25 @@ mod tests {
             assert_eq!(refusal_of(&rx.recv().unwrap().unwrap_err()), Some(refusal));
         }
         assert_eq!(result_error(ACTIVATE, 11).kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn jp8_cleanup_only_same_dead_child_then_global_idle() {
+        let s = Reply { epoch:2, result:0, device:7, session:1, app:0, state:11, active_device:7,
+            child:42, wired_active:false, manual_connect:0, wired_release:0 };
+        assert!(jp_stale(&s,42,7,false,2));
+        assert!(!jp_stale(&s,42,7,true,5));
+        assert!(!jp_stale(&s,42,7,false,1));
+        assert!(!jp_stale(&s,41,7,false,3));
+        assert!(!jp_stale(&s,42,8,false,3));
+        assert!(!jp_stale(&Reply {wired_active:true,..s},42,7,false,3));
+        assert!(!jp_stale(&Reply {state:18,..s},42,7,false,3));
+        assert!(!jp_idle(&s,2));
+        let idle=Reply {app:-1, child:0,..s};
+        assert!(jp_idle(&idle,2));
+        assert!(!jp_idle(&idle,3));
+        assert!(!jp_idle(&Reply {wired_active:true,..idle},2));
+        assert!(!jp_idle(&Reply {child:42,..idle},2));
     }
 
     #[test]

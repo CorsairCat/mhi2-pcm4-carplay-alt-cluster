@@ -231,7 +231,11 @@ impl LoopbackReceiverControl {
         // One connection per attempt. A stale cached socket must not borrow
         // time from the other attempts or the final SI ownership check.
         let timeout = AdmissionStream::remaining(deadline)?;
-        let mut stream = TcpStream::connect_timeout(&self.address.into(), timeout)?;
+        let mut stream = TcpStream::connect_timeout(&self.address.into(), timeout).map_err(|e| {
+            if crate::wifi_ie::jp_monitor() {
+                io::Error::new(e.kind(), format!("bridge connect: {e}"))
+            } else { e }
+        })?;
         let _ = stream.set_nodelay(true);
         Self::exchange_on_stream(
             &mut AdmissionStream { stream: &mut stream, deadline },
@@ -240,7 +244,11 @@ impl LoopbackReceiverControl {
             self.airplay_port,
             self.si,
             None,
-        ).map_err(|(error, _)| error)?;
+        ).map_err(|(error, _)| {
+            if crate::wifi_ie::jp_monitor() {
+                io::Error::new(error.kind(), format!("bridge reply: {error}"))
+            } else { error }
+        })?;
         AdmissionStream::remaining(deadline)?;
         self.active_generation = Some(generation);
         Ok(())

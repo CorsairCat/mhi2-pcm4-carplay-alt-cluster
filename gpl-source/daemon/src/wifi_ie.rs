@@ -238,7 +238,21 @@ pub const CAR_USELOCALNET_PATH: &str = "/eso/hmi/uselocalnet";
 /// stall watchdog to see a phone join the car Wi-Fi while its BT link waits.
 static AP_STATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 
+// Use only fresh samples from the current BSS. The monitor can stall or the
+// service can restart without the daemon being restarted.
+static JP_SAMPLE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+pub(crate) fn jp_monitor() -> bool {
+    static REQUIRED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUIRED.get_or_init(|| crate::jp_devices::ENABLED &&
+        (cfg!(target_os = "nto") || std::env::var_os("CP_JP_REQUIRE_STA").is_some()))
+}
+
 pub fn ap_station_count() -> Option<usize> {
+    if jp_monitor() && !JP_SAMPLE.lock().is_ok_and(|t|
+        t.is_some_and(|at| at.elapsed() <= std::time::Duration::from_secs(8))) {
+        return None;
+    }
     match AP_STATIONS.load(std::sync::atomic::Ordering::Acquire) {
         usize::MAX => None,
         n => Some(n),
@@ -1162,6 +1176,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             match marker.poll() {
                 MarkerEvent::None => {}
                 event => {
+                    if let Ok(mut t) = JP_SAMPLE.lock() { *t = None; }
                     ready_flag.store(false, Ordering::Release);
                     transient_bss_errors = 0;
                     post_bss_ie_errors = 0;
@@ -1180,6 +1195,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
         {
             match query_bss_started_on_qnx(&cfg.binary) {
                 Ok(BssStatus::Stopped) => {
+                    if let Ok(mut t) = JP_SAMPLE.lock() { *t = None; }
                     ready_flag.store(false, Ordering::Release);
                     transient_bss_errors = 0;
                     post_bss_ie_errors = 0;
@@ -1207,6 +1223,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             if let Ok(output) = run_uaputl_command(&cfg.binary, &["-i", "uap0", "sta_list"]) {
                 let sample = StaSample::parse(&output);
                 AP_STATIONS.store(sample.stations, Ordering::Release);
+                if let Ok(mut t) = JP_SAMPLE.lock() { *t = Some(std::time::Instant::now()); }
                 if last_sta.as_ref().is_none_or(|last| last.differs(&sample)) {
                     eprintln!("[wifi-sta] {}", sample.describe());
                     last_sta = Some(sample);

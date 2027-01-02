@@ -964,6 +964,10 @@ pub fn read_eligible_peers(path: &Path) -> Vec<PeerIdentity> {
     for key in &policy.known {
         push_if(key);
     }
+    if let Some(key) = crate::jp_devices::preferred(path)
+        && let Some(i) = out.iter().position(|p| p.key.eq_ignore_ascii_case(&key)) {
+        out[..=i].rotate_right(1);
+    }
     out
 }
 
@@ -1134,6 +1138,7 @@ pub struct Recovery {
     due: u64,
     probing: bool,
     deferred: bool,
+    jp_tap: Option<u32>,
     connect_attempts: u8,
     busy_retries: u8,
     last_start_failed: bool,
@@ -1155,6 +1160,7 @@ impl Default for Recovery {
             due: 0,
             probing: false,
             deferred: false,
+            jp_tap: None,
             connect_attempts: 0,
             busy_retries: 0,
             last_start_failed: false,
@@ -1194,6 +1200,7 @@ impl Recovery {
         }
         self.stage = Stage::Starting;
         self.probing = false;
+        self.jp_tap = None;
         self.deferred = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
@@ -1296,6 +1303,7 @@ impl Recovery {
         }
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
+        self.jp_tap = None;
         self.deferred = false;
         self.probing = false;
         self.connect_attempts = 0;
@@ -1404,12 +1412,14 @@ impl Recovery {
         }
         let next = match phase {
             ReceiverPhase::Connecting => {
+                self.jp_tap = None;
                 self.deferred = false;
                 self.last_start_failed = false;
                 Stage::Connecting
             }
             ReceiverPhase::Streaming => {
                 self.connect_attempts = 0;
+                self.jp_tap = None;
                 self.deferred = false;
                 self.last_start_failed = false;
                 Stage::Streaming
@@ -1511,6 +1521,7 @@ impl Recovery {
         }
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
+        self.jp_tap = None;
         self.deferred = false;
         self.probing = false;
         self.connect_attempts = 0;
@@ -1518,8 +1529,25 @@ impl Recovery {
         self.bound_reply = None;
         Some(reply)
     }
-    /// Explicit HMI tap in Audi Smartphone Interface: re-admit a waiting,
-    /// blocked, or previously policy-denied live RFCOMM link immediately.
+    // Do not arm the Wi-Fi clock without a resumable offer. An early
+    // tap must not silence the RFCOMM watchdog or consume the join window.
+    pub fn jp_can_wait(&self, generation: u32, available: bool) -> bool {
+        self.generation == Some(generation) && available && self.template.is_some()
+            && matches!(self.stage, Stage::AwaitPeer | Stage::Held | Stage::Denied)
+    }
+    pub fn jp_wait_for_station(&mut self, generation: u32, available: bool) -> bool {
+        if !self.jp_can_wait(generation, available) {
+            return false;
+        }
+        self.stage = Stage::Held;
+        self.probing = false;
+        self.deferred = true;
+        self.jp_tap = Some(generation);
+        true
+    }
+    pub fn jp_tapped(&self, g: u32) -> bool {
+        self.has_deferred(g) && self.jp_tap == Some(g)
+    }
     pub fn manual_connect(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
         if self.generation != Some(generation)
             || !matches!(self.stage, Stage::AwaitPeer | Stage::Held | Stage::Denied)
@@ -1529,6 +1557,7 @@ impl Recovery {
         }
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
+        self.jp_tap = None;
         self.deferred = false;
         self.probing = false;
         self.connect_attempts = 0;
@@ -1548,6 +1577,7 @@ impl Recovery {
             return;
         }
         self.stage = Stage::Denied;
+        self.jp_tap = None;
         self.deferred = false;
         self.probing = false;
     }
