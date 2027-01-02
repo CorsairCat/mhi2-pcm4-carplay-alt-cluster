@@ -175,7 +175,10 @@ for dir in "$profiles"/*; do
     while read -r digest rel extra; do
         case "$rel" in pcm4ac-kit/*|pcm4-wireless/*) ;; *) continue ;; esac
         case "$rel" in *..*) continue ;; esac
-        awk -v p="$rel" '$2 == p { found = 1 } END { exit !found }' "$overlay" && continue
+        awk_rc=0
+        awk -v p="$rel" '$2 == p { found = 1 } END { exit !found }' "$overlay" || awk_rc=$?
+        [ "$awk_rc" -eq 0 ] && continue
+        [ "$awk_rc" -eq 1 ] || refuse_files "Overlay lookup failed (awk exit $awk_rc)."
         rm -f "$sd/$rel"
     done < "$dir/overlay.sha256"
 done
