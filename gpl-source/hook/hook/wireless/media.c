@@ -254,6 +254,20 @@ int cp_media_audio_retx(void *jitter,struct cp_mh_stats *out)
     pthread_mutex_unlock(&media_lock);
     return found;
 }
+/* 0.8.5-rc6: heads of the music control packets rejected since the last call. */
+unsigned cp_media_audio_rejects(void *jitter,struct cp_mh_reject *out,unsigned max)
+{
+    unsigned n=0,i;
+    pthread_mutex_lock(&media_lock);
+    for(i=0;i<SESSIONS;++i)if(sessions[i].owner && sessions[i].streams[0].active &&
+        sessions[i].streams[0].mh_ctrl &&
+        (uint8_t *)sessions[i].session+S_MAIN+32==(uint8_t *)jitter) {
+        n=cp_mainhigh_control_take_rejects(sessions[i].streams[0].mh_ctrl,out,max);
+        break;
+    }
+    pthread_mutex_unlock(&media_lock);
+    return n;
+}
 int cp_media_audio_is_alt(void *jitter)
 {
     int alt=0;
@@ -517,10 +531,10 @@ static void destroy_mh_controls(cp_mainhigh_control **list, unsigned count)
         cp_mainhigh_control_snapshot(list[i], NULL, &st);
         /* rc5: WARN so the car log (WARN only) keeps each session's totals. */
         LOG_WARN(LOG_MODULE,
-                 "MainHigh control stats remote_port=%u peer=%d sync=%u req=%u retry=%u resp=%u futile=%u auth_fail=%u malformed=%u",
+                 "MainHigh control stats remote_port=%u peer=%d sync=%u req=%u retry=%u resp=%u futile=%u auth_fail=%u malformed=%u anchor=%u",
                  (unsigned)st.remote_port, st.peer_valid, st.sync_rx,
                  st.retx_req_tx, st.retx_retry_tx, st.retx_resp_rx,
-                 st.retx_futile_rx, st.retx_auth_fail, st.malformed_rx);
+                 st.retx_futile_rx, st.retx_auth_fail, st.malformed_rx, st.anchor_rx);
         cp_mainhigh_control_destroy(list[i]);
     }
 }

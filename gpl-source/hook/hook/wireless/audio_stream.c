@@ -15,6 +15,7 @@
 
 DEFINE_LOG_MODULE(WAUDIO);
 #define AUDIO_STREAMS 16u
+#define AUDIO_GAP_LINE 6u
 struct stream {
     void *jitter;
     cp_audio_queue *queue;
@@ -29,20 +30,23 @@ struct stream {
     /* 0.8.5-rc4: last logged counters and time (RX side, under rx_lock). */
     struct cp_audio_queue_stats logged;
     uint64_t log_ns;
+    uint32_t gap_cursor;     /* 0.8.5-rc6: gaps already logged */
     int16_t input_pcm[960];
 };
 static struct stream streams[AUDIO_STREAMS];
 /* rc5: media.c; the main-high (102) stream's retransmit counters, 0 if none. */
 int cp_media_audio_retx(void *jitter,struct cp_mh_stats *out);
+unsigned cp_media_audio_rejects(void *jitter,struct cp_mh_reject *out,unsigned max);
 /* rc5: retransmit counters at each stream's last audio line. Only the thread
  * that claimed a period under rx_lock reports it; this lock keeps the table. */
 static struct { void *jitter; struct cp_mh_stats at; } retx_logged[AUDIO_STREAMS];
 static pthread_mutex_t retx_lock = PTHREAD_MUTEX_INITIALIZER;
-static int retx_period(void *jitter,unsigned *req,unsigned *retry,unsigned *ok,unsigned *futile)
+static int retx_period(void *jitter,struct cp_mh_stats *d)
 {
     struct cp_mh_stats now,was;
     unsigned i,slot=0;
     memset(&now,0,sizeof(now));
+    memset(d,0,sizeof(*d));
     if(!cp_media_audio_retx(jitter,&now)) return 0;
     pthread_mutex_lock(&retx_lock);
     for(i=0;i<AUDIO_STREAMS;++i) if(retx_logged[i].jitter==jitter){slot=i;break;}
@@ -54,13 +58,18 @@ static int retx_period(void *jitter,unsigned *req,unsigned *retry,unsigned *ok,u
     }
     was=retx_logged[slot].at;
     /* A new session's engine restarts from zero at the same jitter address. */
-    if(now.retx_req_tx<was.retx_req_tx || now.retx_resp_rx<was.retx_resp_rx) memset(&was,0,sizeof(was));
+    if(now.retx_req_tx<was.retx_req_tx || now.retx_resp_rx<was.retx_resp_rx ||
+       now.malformed_rx<was.malformed_rx || now.anchor_rx<was.anchor_rx) memset(&was,0,sizeof(was));
     retx_logged[slot].at=now;
     pthread_mutex_unlock(&retx_lock);
-    *req=now.retx_req_tx-was.retx_req_tx;
-    *retry=now.retx_retry_tx-was.retx_retry_tx;
-    *ok=now.retx_resp_rx-was.retx_resp_rx;
-    *futile=now.retx_futile_rx-was.retx_futile_rx;
+    d->retx_req_tx=now.retx_req_tx-was.retx_req_tx;
+    d->retx_retry_tx=now.retx_retry_tx-was.retx_retry_tx;
+    d->retx_resp_rx=now.retx_resp_rx-was.retx_resp_rx;
+    d->retx_futile_rx=now.retx_futile_rx-was.retx_futile_rx;
+    d->retx_auth_fail=now.retx_auth_fail-was.retx_auth_fail;
+    d->malformed_rx=now.malformed_rx-was.malformed_rx;
+    d->anchor_rx=now.anchor_rx-was.anchor_rx;
+    d->sync_rx=now.sync_rx-was.sync_rx;
     return 1;
 }
 static struct {
@@ -330,7 +339,9 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
     int err=kStateErr,report=0;
     struct cp_audio_queue_stats now_st,was;
     uint64_t format=0,t=now_ns(),period_ms=0;
-    unsigned rate=0,latency=0,dec_max=0;
+    unsigned rate=0,latency=0,dec_max=0,ngap=0;
+    uint64_t gap_at[AUDIO_GAP_LINE];
+    uint32_t gap_len[AUDIO_GAP_LINE];
     struct stream *s=stream_begin(stream_capture(jitter),&rx_lock);
     if(s) {
         err=cp_audio_queue_put(s->queue,timestamp,au,length,t);
@@ -341,6 +352,7 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
             period_ms=(t-s->log_ns)/UINT64_C(1000000); s->log_ns=t;
             format=s->format; rate=s->geometry.rate; latency=s->eff_latency;
             dec_max=cp_audio_queue_take_decode_max(s->queue);
+            ngap=cp_audio_queue_take_gaps(s->queue,&s->gap_cursor,gap_at,gap_len,AUDIO_GAP_LINE);
             report=1;
         }
         pthread_mutex_unlock(&rx_lock);
@@ -358,15 +370,48 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
         unsigned decodes=now_st.decodes-was.decodes;
         unsigned dec_avg=decodes?(unsigned)((now_st.decode_us_sum-was.decode_us_sum)/decodes):0u;
         /* rc5: music (102) also reports its retransmit requests: req sent,
-         * retry re-sent, ok answered, futile answered as unavailable. */
-        unsigned req=0,retry=0,ok=0,futile=0;
-        int retx=retx_period(jitter,&req,&retry,&ok,&futile);
-        char retx_text[96]="";
-        if(retx) snprintf(retx_text,sizeof(retx_text)," retx_req=%u retx_retry=%u retx_ok=%u retx_futile=%u",req,retry,ok,futile);
-        if(gaps || late || empty || reanchors || resets || dec_err || dec_max>=AUDIO_SLOW_DECODE_US || req || futile)
+         * retry re-sent, ok answered, futile answered as unavailable.
+         * rc6: auth failed, anchor (PT 215), sync (PT 212) and rejected
+         * control packets, the rejects' heads and each gap's start. */
+        struct cp_mh_stats d;
+        int retx=retx_period(jitter,&d);
+        char retx_text[192]="";
+        if(retx) snprintf(retx_text,sizeof(retx_text),
+                          " retx_req=%u retx_retry=%u retx_ok=%u retx_futile=%u retx_auth_fail=%u ctl_sync=%u ctl_anchor=%u ctl_rejected=%u",
+                          d.retx_req_tx,d.retx_retry_tx,d.retx_resp_rx,d.retx_futile_rx,
+                          d.retx_auth_fail,d.sync_rx,d.anchor_rx,d.malformed_rx);
+        if(gaps || late || empty || reanchors || resets || dec_err || dec_max>=AUDIO_SLOW_DECODE_US ||
+           d.retx_req_tx || d.retx_futile_rx || d.malformed_rx || d.retx_auth_fail)
             LOG_WARN(LOG_MODULE,"audio %llums format=%#llx eff=%u: gaps=%u gap_ms=%u late=%u empty=%u reanchors=%u resets=%u decodes=%u dec_err=%u dec_avg_us=%u dec_max_us=%u%s",
                      (unsigned long long)period_ms,(unsigned long long)format,latency,
                      gaps,gap_ms,late,empty,reanchors,resets,decodes,dec_err,dec_avg,dec_max,retx_text);
+        if(ngap) {
+            char text[AUDIO_GAP_LINE*24]="";
+            size_t used=0;
+            unsigned k;
+            for(k=0;k<ngap && used<sizeof(text);++k) {
+                uint64_t ago=t>gap_at[k]?(t-gap_at[k])/UINT64_C(1000000):0;
+                unsigned ms=rate?(unsigned)(((uint64_t)gap_len[k]*1000u)/rate):0u;
+                int w=snprintf(text+used,sizeof(text)-used," -%llu.%03llus:%ums",
+                               (unsigned long long)(ago/1000u),(unsigned long long)(ago%1000u),ms);
+                if(w<0) break;
+                used+=(size_t)w;
+            }
+            LOG_WARN(LOG_MODULE,"audio gaps (start before this line:length):%s",text);
+        }
+        if(retx && d.malformed_rx) {
+            struct cp_mh_reject r[4];
+            unsigned n=cp_media_audio_rejects(jitter,r,4),k,b;
+            for(k=0;k<n;++k) {
+                char hex[CP_MH_REJECT_HEAD*3+1];
+                size_t used=0;
+                for(b=0;b<CP_MH_REJECT_HEAD && b<r[k].length;++b)
+                    used+=(size_t)snprintf(hex+used,sizeof(hex)-used,"%02x ",r[k].head[b]);
+                hex[used]=0;
+                LOG_WARN(LOG_MODULE,"control packet rejected: len=%u reason=%u head=%s",
+                         r[k].length,r[k].reason,hex);
+            }
+        }
     }
     return err;
 }
