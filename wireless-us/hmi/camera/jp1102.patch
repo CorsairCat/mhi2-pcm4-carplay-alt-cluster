@@ -1,0 +1,133 @@
+diff --git a/ports/jp1102/JPRecovery.java.in b/ports/jp1102/JPRecovery.java.in
+index 0237e73..3a88c55 100644
+--- a/ports/jp1102/JPRecovery.java.in
++++ b/ports/jp1102/JPRecovery.java.in
+@@ -27,20 +27,7 @@
+         }catch(Throwable unknown){return null;}
+     }
+     static int jp21Evidence(String s,boolean usb,long entry,long release){
+-        if(s==null || s.length()>=112 || !s.endsWith("\n") || release<entry || release-entry>183000L)return 0;
+-        try{
+-            java.util.StringTokenizer st=new java.util.StringTokenizer(s);
+-            long[] a=new long[5];
+-            for(int i=0;i<5;i++){
+-                String t=st.nextToken();
+-                if(t.length()>18)return 0;
+-                for(int k=0;k<t.length();k++)if(t.charAt(k)<'0'||t.charAt(k)>'9')return 0;
+-                a[i]=Long.parseLong(t);
+-            }
+-            if(st.hasMoreTokens() || a[0]<1 || a[1]<1 || a[2]<(entry-250L) ||
+-               a[2]>release+100L || a[3]!=(usb?0:1))return 0;
+-            return a[4]==1?1:a[4]==2?2:0;
+-        }catch(Throwable bad){return 0;}
++        return Pcm4acCameraReturn.mainEvent(s,usb,entry,release);
+     }
+     // A loss receipt authorizes no connection or audio operation. A camera
+     // cycle may only use it together with fresh, uninterrupted 110/111 proof.
+@@ -212,13 +199,13 @@
+     private String media19;
+     private long entry19,release19;
+     private int id19,pass19,result19,owner19,block19,restricted19,mode19;
+-    private long released20;
++    private Pcm4acCameraReturn cameraReturn;
+     private volatile long sampled19;
+     private volatile Thread worker19;
+     static synchronized void jp19Cancel(){
+         Pcm4acWirelessFix old=jp19Pending;
+         jp19Pending=null;
+-        if(old!=null)old.jp19Note(5);
++        if(old!=null){old.cameraReturn.cancel();old.jp19Note(5);}
+     }
+     static String jp19Media(){
+         try{
+@@ -244,6 +231,7 @@
+         job.id19=++jp19Index;job.wired21=media!=null && media.startsWith("USB");
+         job.lost22=media!=null && media.startsWith("lost-");
+         if(media==null || !media.equals(jp19Original)){job.jp19Note(6);return;}
++        job.cameraReturn=new Pcm4acCameraReturn(device,jp19Original,now);
+         jp19Pending=job;job.jp19Note(1);job.jp19Wait();
+     }
+     private void jp19Note(int action){
+@@ -316,7 +304,8 @@
+         try{
+             if(jp19Pending!=this)return;
+             if(Thread.currentThread()==worker19){
+-                Thread.sleep(pass19==0?2800L:pass19==1?450L:1800L);
++                Thread.sleep(pass19==0?Pcm4acCameraReturn.FIRST_DELAY_MS:
++                        pass19==1?Pcm4acCameraReturn.RETRY_DELAY_MS:1800L);
+                 if(jp19Pending!=this)return;
+                 result19=jp21Read();
+                 sampled19=System.currentTimeMillis();
+@@ -342,26 +331,27 @@
+         if(pass19>=2){jp19Finish(4);return;}
+         // Lastmode 54 is the automatic MyScreen fallback observed on JP.
+         // Respect a different user selection, stock screen takeover and USB.
+-        if(block19!=0 || restricted19!=0 || owner19!=2 || (mode19!=54 && mode19!=43)
+-                || !jp21StillDown() || new File(jp18Dir+"jp-request").exists()
++        if(!jp21StillDown() || new File(jp18Dir+"jp-request").exists()
+                 || !new File(jp18Dir+"active").isFile()
+-                || (wired21 ? !media19.equals(jp21Node(device19)) : lost22 ? !media19.equals(jp22Lost(device19)) :
+-                    (jp18UsbBusy() || new File(jp18Dir+"jp18-control-lost").exists()
++                || (!wired21 && !lost22 && (jp18UsbBusy() || new File(jp18Dir+"jp18-control-lost").exists()
+                     || !isWireless(device19) || !isListed(device19.getUniqueID().address)
+-                    || jp18Receipt("jp-state",true,device19)==null || !media19.equals(jp19Media())))
+-                || context19.getDeviceManager().getActiveDevice()!=device19){jp19Finish(7);return;}
+-        long now=System.currentTimeMillis();
++                    || jp18Receipt("jp-state",true,device19)==null))){jp19Finish(7);return;}
++        int action;
+         synchronized(Pcm4acWirelessFix.class){
+             if(jp19Pending!=this || pass19>=2)return;
+-            if(!jp21StillDown() || (lost22 && !media19.equals(jp22Lost(device19))) || (wired21 && !media19.equals(jp21Node(device19))) || now<sampled19 || now-sampled19>250 || now-release19<2800 || now-release19>(pass19==0?4000:5250)
+-                 || (pass19==1 && (now-released20<425 || now-released20>1250))
+-                 || jp18Phase!=0 || context19.getChoiceModel(3200058).getValue()!=0
+-                 || state.isAccessRestricted(r) || !state.isResourceOwnerMainUnit(r)){
+-                jp19Finish(7);return;
+-            }
++            String session=wired21?jp21Node(device19):jp22Session(device19);
++            // result19==1 above. The older wireless-only fallback checks the
++            // hook log each time and cannot replace a direct receiver record.
++            String proof=jp21StillDown()?(receipt21!=null?receipt21:"wireless-log"):null;
++            action=cameraReturn.next(System.currentTimeMillis(),sampled19,
++                context19.getDeviceManager().getActiveDevice(),session,proof,
++                jp18Phase!=0 || block19!=0 || context19.getChoiceModel(3200058).getValue()!=0,
++                restricted19!=0 || state.isAccessRestricted(r),
++                owner19==2 && state.isResourceOwnerMainUnit(r),mode19==54 || mode19==43);
++            if(action==Pcm4acCameraReturn.STOP){jp19Finish(7);return;}
+             pass19++;
+         }
+-        if(pass19==1){
++        if(action==Pcm4acCameraReturn.RELEASE_SCREEN){
+             // Mirror the JP P1102 factory SCREEN,false resource only. No app states,
+             // audio, new borrow, forced takeover, synthetic camera events or mode writes.
+             de.audi.app.terminalmode.dsi.IDSIResource release=
+@@ -370,7 +360,6 @@
+                    .setDsiResourceOwner(0).setDsiTakeType(4)
+                    .setDsiBorrowConstraint(1).setDsiTakeConstraint(0)
+                    .setDsiUnborrowConstraint(1).build();
+-            released20=now;
+             controller19.requestModeChange(new de.audi.app.terminalmode.dsi.IDSIAppState[0],
+                 new de.audi.app.terminalmode.dsi.IDSIResource[]{release},"requestConstraintsChange");
+             jp19Note(9);
+diff --git a/ports/jp1102/build_hmi.py b/ports/jp1102/build_hmi.py
+index 45fd74a..8de64b4 100644
+--- a/ports/jp1102/build_hmi.py
++++ b/ports/jp1102/build_hmi.py
+@@ -71,6 +71,10 @@ def tool_source(name):
+         tm='de/audi/app/terminalmode/'
+         anchor="        for (Map.Entry<MethodNode, InsnList> code : entry.entrySet())"
+         src=replace_once(src,anchor,(S/'JPRecovery.asm.in').read_text()+anchor)
++        anchor='            write(result, FIX + ".class", Files.readAllBytes(Paths.get(args[2], FIX + ".class")));'
++        src=replace_once(src,anchor,anchor+'\n'
++            '            String camera="local/pcm4/Pcm4acCameraReturn.class";\n'
++            '            write(result, camera, Files.readAllBytes(Paths.get(args[2], camera)));')
+         base={'': '', 'TM':tm, 'STATE':tm+'device/TMDeviceControl$SM$BaseState$'}
+         def target(m):
+             return m[0][:-64]+PINS[base[m[1] or '']+m[2]]
+@@ -269,6 +273,7 @@ def build(tmp):
+             path=tmp/path.name
+             path.write_text(body)
+         sources.append(path)
++    sources.append(H/'camera/Pcm4acCameraReturn.java')
+     javac('helpers',f'{tmp}/bridge:{classes}:{cp}',*sources,legacy=True)
+     javac('page',f'{tmp}/settings:{classes}:{cp}',tmp/'Pcm4acPage.java',legacy=True)
+     first=tmp/'bridge.jar'
