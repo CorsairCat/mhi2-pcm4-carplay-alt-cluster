@@ -272,7 +272,7 @@ rm -f "$state/wifi-settle.conf"
 printf 'navwait=3\n' > "$t/r/tmp/pcm4-flags-request"
 keep
 [ ! -e "$state/nav-wait.conf" ] && [ ! -e "$t/r/tmp/pcm4-flags-request" ] || fail "navwait= still applied"
-[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1" ] || fail "state after navwait=3: $(fstate)"
+[ "$(fstate)" = "vehicle=1 eap=1 motion=1 zoom=1 tbt=1 aggr=0 early=0 wait=1 spatial=0 spatialok=0" ] || fail "state after navwait=3: $(fstate)"
 echo 'ms=3000' > "$state/nav-wait.conf"
 keep
 [ ! -e "$state/nav-wait.conf" ] || fail "kept nav-wait.conf not deleted"
