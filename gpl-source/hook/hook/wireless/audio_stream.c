@@ -297,10 +297,12 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
         cp_audio_queue_get_stats(old_queue, &st);
         unsigned gap_ms = old_rate ? (unsigned)(((uint64_t)st.gap_frames * 1000u) / old_rate) : 0u;
         unsigned dec_avg = st.decodes ? (unsigned)(st.decode_us_sum / st.decodes) : 0u;
-        LOG_WARN(LOG_MODULE,"stream end format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u empty=%u max_lead_ms=%u decodes=%u dec_err=%u dec_avg_us=%u dec_max_us=%u",
+        unsigned conceal_ms = old_rate ? (unsigned)(((uint64_t)st.conceal_frames * 1000u) / old_rate) : 0u;
+        unsigned fec_ms = old_rate ? (unsigned)(((uint64_t)st.fec_frames * 1000u) / old_rate) : 0u;
+        LOG_WARN(LOG_MODULE,"stream end format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u concealed_ms=%u fec_ms=%u empty=%u max_lead_ms=%u decodes=%u dec_err=%u dec_resets=%u dec_avg_us=%u dec_max_us=%u",
                  (unsigned long long)old_format,st.resets,st.late_drops,st.reanchors,
-                 st.gap_events,gap_ms,st.empty_events,st.max_lead_ms,
-                 st.decodes,st.decode_errors,dec_avg,st.decode_max_us);
+                 st.gap_events,gap_ms,conceal_ms,fec_ms,st.empty_events,st.max_lead_ms,
+                 st.decodes,st.decode_errors,st.decoder_resets,dec_avg,st.decode_max_us);
         cp_audio_queue_destroy(old_queue);
         cp_audio_codec_destroy(old_encoder);
     }
@@ -369,6 +371,10 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
         unsigned dec_err=now_st.decode_errors-was.decode_errors;
         unsigned decodes=now_st.decodes-was.decodes;
         unsigned dec_avg=decodes?(unsigned)((now_st.decode_us_sum-was.decode_us_sum)/decodes):0u;
+        /* 0.8.6 (Opus): concealed and recovered (FEC) time, decoder resets. */
+        unsigned conceal_ms=rate?(unsigned)(((uint64_t)(now_st.conceal_frames-was.conceal_frames)*1000u)/rate):0u;
+        unsigned fec_ms=rate?(unsigned)(((uint64_t)(now_st.fec_frames-was.fec_frames)*1000u)/rate):0u;
+        unsigned dec_resets=now_st.decoder_resets-was.decoder_resets;
         /* rc5: music (102) also reports its retransmit requests: req sent,
          * retry re-sent, ok answered, futile answered as unavailable.
          * rc6: auth failed, anchor (PT 215), sync (PT 212) and rejected
@@ -382,9 +388,9 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
                           d.retx_auth_fail,d.sync_rx,d.anchor_rx,d.malformed_rx);
         if(gaps || late || empty || reanchors || resets || dec_err || dec_max>=AUDIO_SLOW_DECODE_US ||
            d.retx_req_tx || d.retx_futile_rx || d.malformed_rx || d.retx_auth_fail)
-            LOG_WARN(LOG_MODULE,"audio %llums format=%#llx eff=%u: gaps=%u gap_ms=%u late=%u empty=%u reanchors=%u resets=%u decodes=%u dec_err=%u dec_avg_us=%u dec_max_us=%u%s",
+            LOG_WARN(LOG_MODULE,"audio %llums format=%#llx eff=%u: gaps=%u gap_ms=%u concealed_ms=%u fec_ms=%u late=%u empty=%u reanchors=%u resets=%u decodes=%u dec_err=%u dec_resets=%u dec_avg_us=%u dec_max_us=%u%s",
                      (unsigned long long)period_ms,(unsigned long long)format,latency,
-                     gaps,gap_ms,late,empty,reanchors,resets,decodes,dec_err,dec_avg,dec_max,retx_text);
+                     gaps,gap_ms,conceal_ms,fec_ms,late,empty,reanchors,resets,decodes,dec_err,dec_resets,dec_avg,dec_max,retx_text);
         if(ngap) {
             char text[AUDIO_GAP_LINE*24]="";
             size_t used=0;

@@ -98,10 +98,12 @@ int cp_audio_codec_decode(cp_audio_codec *c,const void *au,size_t length,
     if (!c || !au || !length || length>CP_AUDIO_AU_MAX || !pcm || !frames ||
         samples < c->geometry.frames*c->geometry.channels) return -1;
     if (c->decoder) {
+        /* 0.8.6: any valid Opus duration (2.5-120 ms) that fits the buffer;
+         * before, only exactly the negotiated 20 ms was accepted. */
         n=opus_packet_get_nb_samples(au,(opus_int32)length,c->geometry.rate);
-        if (n!=(int)c->geometry.frames) return -1;
-        n=opus_decode(c->decoder,au,(opus_int32)length,pcm,c->geometry.frames,0);
-        if (n<0) return -1;
+        if (n<=0 || (size_t)n>samples/c->geometry.channels) return -1;
+        n=opus_decode(c->decoder,au,(opus_int32)length,pcm,n,0);
+        if (n<=0) return -1;
         *frames=(unsigned)n;
         return 0;
     }
@@ -120,6 +122,26 @@ int cp_audio_codec_decode(cp_audio_codec *c,const void *au,size_t length,
         return 0;
     }
     return -1;
+}
+int cp_audio_codec_is_opus(const cp_audio_codec *c)
+{
+    return c && c->decoder;
+}
+int cp_audio_codec_conceal(cp_audio_codec *c,const void *next_au,size_t length,
+                          unsigned frames,int16_t *pcm,size_t samples,unsigned *out_frames)
+{
+    int n;
+    unsigned step;
+    if (out_frames) *out_frames=0;
+    if (!c || !c->decoder || !pcm || !out_frames || !frames) return -1;
+    step=c->geometry.rate/400u;                 /* 2.5 ms */
+    if (!step || frames%step || frames>samples/c->geometry.channels) return -1;
+    if (next_au && (!length || length>CP_AUDIO_AU_MAX)) return -1;
+    n=opus_decode(c->decoder,next_au?(const unsigned char *)next_au:NULL,
+                  next_au?(opus_int32)length:0,pcm,(int)frames,next_au?1:0);
+    if (n!=(int)frames) return -1;
+    *out_frames=(unsigned)n;
+    return 0;
 }
 int cp_audio_codec_encode(cp_audio_codec *c,const int16_t *pcm,unsigned frames,
                          void *au,size_t capacity)

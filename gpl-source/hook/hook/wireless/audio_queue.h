@@ -17,6 +17,12 @@ struct cp_audio_queue_stats {
     uint64_t decode_us_sum;
     /* rc5: slowest decode since the last cp_audio_queue_take_decode_max. */
     uint32_t decode_period_max_us;
+    /* 0.8.6 (Opus): frames filled by concealment instead of silence, the part
+     * of them rebuilt from the next packet's recovery data, and decoder resets
+     * (after 3 errors in a row; before 0.8.6 every error reset). */
+    uint32_t conceal_frames;
+    uint32_t fec_frames;
+    uint32_t decoder_resets;
 };
 cp_audio_queue *cp_audio_queue_create(uint64_t format, unsigned latency_ms);
 void cp_audio_queue_destroy(cp_audio_queue *queue);

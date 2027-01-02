@@ -10,12 +10,17 @@
  * hatch never fights the 2.0 s buffered hold and duplicate retransmits of one
  * stale timestamp can never anchor playout. */
 #define CONSEC_LATE_RESET_LIMIT 96u
+/* 0.8.6 (Opus): gaps up to this long are concealed, longer ones stay silence;
+ * the decoder resets only after this many errors in a row. */
+#define CONCEAL_MAX_MS 200u
+#define DECODE_ERRORS_RESET 3u
 struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; };
 struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
     unsigned count, latency_ms, started, have_input, empty_frames, in_gap;
     unsigned fade_in, consec_late_drops, have_last_late;
+    unsigned pcm_concealed, decode_error_run;
     unsigned stutter_events, played_since_empty;
     uint32_t last_late_ts;
     struct cp_audio_queue_stats stats;
@@ -60,6 +65,7 @@ void cp_audio_queue_reset(cp_audio_queue *q)
 {
     if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->in_gap=q->pcm_frames=q->pcm_offset=0;
+    q->pcm_concealed=0; q->decode_error_run=0;
     q->fade_in=0; q->consec_late_drops=0; q->have_last_late=0; q->last_late_ts=0;
     q->stutter_events=0; q->played_since_empty=0;
     q->last_sample[0]=0; q->last_sample[1]=0;
@@ -179,8 +185,7 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
     if (!q->deadline) q->deadline=now+(uint64_t)q->latency_ms*1000000u+1;
     return 0;
 }
-static void emit_gap_silence(struct cp_audio_queue *q, int16_t *out,
-                             unsigned n, unsigned channels, uint64_t now)
+static void record_gap(struct cp_audio_queue *q, unsigned n, uint64_t now)
 {
     uint32_t g = q->gap_count;
     if (!q->in_gap) {
@@ -193,6 +198,38 @@ static void emit_gap_silence(struct cp_audio_queue *q, int16_t *out,
     }
     if (g) q->gap_len[(g - 1u) % CP_AUDIO_GAP_LOG] += n;
     q->stats.gap_frames += n;
+}
+/* 0.8.6 (Opus): fill up to one packet of a gap that ends at the queued AU `a`
+ * (`ahead` frames before it) with concealment. The last packet before `a` is
+ * rebuilt from a's recovery data; earlier ones by plain concealment. The AU
+ * stays queued, so a retransmit of a later slot is still taken. */
+static int conceal_gap(struct cp_audio_queue *q, const struct au *a, unsigned ahead, uint64_t now)
+{
+    unsigned step = q->geometry.rate / 400u, chunk, got = 0;
+    int fec;
+    if (!cp_audio_codec_is_opus(q->codec) || !q->have_input || !step) return 0;
+    /* A gap that began as silence stays silence to its end. */
+    if (q->in_gap && !q->pcm_concealed) return 0;
+    if ((uint64_t)ahead * 1000u > (uint64_t)q->geometry.rate * CONCEAL_MAX_MS) return 0;
+    chunk = ahead < q->geometry.frames ? ahead : q->geometry.frames;
+    chunk -= chunk % step;
+    if (!chunk) return 0;
+    fec = chunk == ahead;
+    if (cp_audio_codec_conceal(q->codec, fec ? a->data : NULL, fec ? a->length : 0u, chunk,
+                               q->pcm, CP_AUDIO_SAMPLES_MAX, &got) || got != chunk)
+        return 0;
+    record_gap(q, chunk, now);
+    q->stats.conceal_frames += chunk;
+    if (fec) q->stats.fec_frames += chunk;
+    q->pcm_stamp = q->cursor; q->pcm_frames = chunk; q->pcm_offset = 0;
+    q->pcm_concealed = 1;
+    return 1;
+}
+static void emit_gap_silence(struct cp_audio_queue *q, int16_t *out,
+                             unsigned n, unsigned channels, uint64_t now)
+{
+    q->pcm_concealed = 0;
+    record_gap(q, n, now);
     if (n && (q->last_sample[0] || q->last_sample[1])) {
         unsigned ramp = n < RAMP_FRAMES ? n : RAMP_FRAMES;
         for (unsigned f = 0; f < ramp; ++f) {
@@ -235,7 +272,8 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 emit_gap_silence(q,out,n,channels,now);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
             }
-            q->in_gap=0;
+            /* Concealed audio belongs to the gap it fills (one gap event). */
+            if (!q->pcm_concealed) q->in_gap=0;
             if (n>remaining) n=(unsigned)remaining;
             memcpy(out,q->pcm+q->pcm_offset*channels,n*channels*sizeof(*out));
             if (q->fade_in) {
@@ -318,6 +356,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
              * advancing input_end early would reject RTCP retransmissions for
              * the remaining gap slots that still have time before playout. */
             if (ahead>0) {
+                if (conceal_gap(q,a,(unsigned)ahead,now)) continue;
                 n=(uint32_t)ahead;if(n>remaining)n=(unsigned)remaining;
                 emit_gap_silence(q,out,n,channels,now);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
@@ -325,7 +364,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             /* Never feed a retransmitted/overlapping AU to a predictive
              * decoder after a later source timestamp. */
             if(q->have_input && distance(a->timestamp,q->input_end)<0) { pop(q);continue; }
-            q->pcm_stamp=a->timestamp;
+            q->pcm_stamp=a->timestamp;q->pcm_concealed=0;
             q->have_input=1;q->input_end=a->timestamp+q->geometry.frames;
             uint64_t t0=decode_clock_us();
             int err=cp_audio_codec_decode(q->codec,a->data,a->length,q->pcm,
@@ -340,8 +379,23 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 if(us32>__atomic_load_n(&q->stats.decode_period_max_us,__ATOMIC_RELAXED))
                     __atomic_store_n(&q->stats.decode_period_max_us,us32,__ATOMIC_RELAXED);
             }
-            if(err || (frames && frames!=q->geometry.frames)) {
+            if(cp_audio_codec_is_opus(q->codec)) {
+                /* 0.8.6: an Opus packet may be 2.5-120 ms; a bad one is
+                 * concealed like a lost one (the next AU sees the gap), and
+                 * the decoder resets only after 3 errors in a row. */
+                if(err || !frames) {
+                    q->stats.decode_errors++;
+                    if(++q->decode_error_run>=DECODE_ERRORS_RESET) {
+                        q->decode_error_run=0; q->stats.decoder_resets++;
+                        cp_audio_codec_reset(q->codec);
+                    }
+                    continue;
+                }
+                q->decode_error_run=0;
+                q->input_end=a->timestamp+frames;
+            } else if(err || (frames && frames!=q->geometry.frames)) {
                 q->stats.decode_errors++;
+                q->stats.decoder_resets++;
                 cp_audio_codec_reset(q->codec);continue;
             }
             /* The native AAC canary suppresses the first priming AU. An
