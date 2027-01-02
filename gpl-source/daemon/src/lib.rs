@@ -2198,6 +2198,20 @@ fn serve_stream_inner<
             if transition.paused() {
                 // Held: identity kept, no timers. A running session is left alone;
                 // its retries stop (recovery.hold below, every pass while paused).
+                // 0.8.5-rc4: except a Wi-Fi session when the hotspot stops. The phone
+                // is off the car Wi-Fi and the session cannot survive; left alone it
+                // ended only ~10 s later, and a short switch-off brought the stock HMI
+                // back to an empty CarPlay screen (MU1101 0.8.5-rc3 boot 4, 03:40).
+                if transition.to == coordinator::Car::Paused(coordinator::PauseReason::Hotspot)
+                    && let Some(generation) =
+                        tunnel.close(receiver, "hotspot stopped; ending the Wi-Fi session now")
+                {
+                    eprintln!(
+                        "[wireless-recovery] hotspot stopped: Wi-Fi session gen={generation:#x} ended; receiver reset"
+                    );
+                    receiver.reset()?;
+                    cached_rfcomm_id.mark_uninstalled();
+                }
                 lost_link.cancel_probe();
                 recovery.probe_cancelled();
                 pending_connects.pause_dispatched();

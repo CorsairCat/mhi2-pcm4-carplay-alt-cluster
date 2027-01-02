@@ -643,7 +643,16 @@ struct screen_reader {
     uint64_t win_start_ns, last_frame_ns;
     uint64_t read_ns_sum, read_ns_max, aead_ns_sum, aead_ns_max, win_bytes;
     uint32_t win_frames, gap_ms_max;
+    /* 0.8.5-rc4: stock time between a frame's read and the next header read:
+     * AVCC rewrite plus the hand-over to the OMX decoder, which blocks while
+     * the decoder queue is full. */
+    uint64_t feed_ns_sum, feed_ns_max;
+    /* 0.8.5-rc4: 30 s WARN summary over the 2 s windows, and session totals. */
+    uint64_t per_start_ns, per_bytes, per_feed_ns_sum, per_feed_ns_max;
+    uint64_t per_read_ns_max, per_aead_ns_max, first_ns, total_frames;
+    uint32_t per_frames, per_fps_min_x10, per_fps_max_x10, per_gap_ms_max, per_windows;
 };
+#define SCREEN_SUMMARY_NS UINT64_C(30000000000)
 static uint64_t screen_now_ns(void)
 {
     struct timespec ts;
@@ -675,6 +684,12 @@ static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *leng
     if(!r || min!=max)return kStateErr;
     if(!r->body){
         if(max!=sizeof(r->aad))return kStateErr;
+        uint64_t t_hdr=screen_now_ns();
+        if(r->last_frame_ns && t_hdr>=r->last_frame_ns){
+            uint64_t feed_ns=t_hdr-r->last_frame_ns;
+            r->feed_ns_sum+=feed_ns;
+            if(feed_ns>r->feed_ns_max)r->feed_ns_max=feed_ns;
+        }
         err=r->real(net,min,max,buffer,&got,flags,timeout);if(err)return err;
         if(got!=max)return kStateErr;
         memcpy(r->aad,buffer,sizeof(r->aad));
@@ -710,6 +725,8 @@ static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *leng
         if(gap_ms>r->gap_ms_max)r->gap_ms_max=gap_ms;
     }
     r->last_frame_ns=t1;
+    if(!r->first_ns)r->first_ns=t1;
+    r->total_frames++;
     r->win_frames++;
     r->win_bytes+=(uint64_t)max+(r->encrypted?144u:128u);
     r->read_ns_sum+=read_ns;
@@ -728,11 +745,42 @@ static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *leng
         LOG_INFO(LOG_MODULE,"110 stats: fps=%u.%u kbps=%llu frames=%u bytes=%llu read_avg_us=%llu read_max_us=%llu aead_avg_us=%llu aead_max_us=%llu gap_max_ms=%u",
                  fps_x10/10u,fps_x10%10u,kbps,r->win_frames,(unsigned long long)r->win_bytes,
                  r_avg,r_max,a_avg,a_max,r->gap_ms_max);
+        if(!r->per_windows){
+            r->per_start_ns=r->win_start_ns;
+            r->per_fps_min_x10=fps_x10;r->per_fps_max_x10=fps_x10;
+        }
+        r->per_windows++;
+        r->per_frames+=r->win_frames;r->per_bytes+=r->win_bytes;
+        if(fps_x10<r->per_fps_min_x10)r->per_fps_min_x10=fps_x10;
+        if(fps_x10>r->per_fps_max_x10)r->per_fps_max_x10=fps_x10;
+        if(r->gap_ms_max>r->per_gap_ms_max)r->per_gap_ms_max=r->gap_ms_max;
+        r->per_feed_ns_sum+=r->feed_ns_sum;
+        if(r->feed_ns_max>r->per_feed_ns_max)r->per_feed_ns_max=r->feed_ns_max;
+        if(r->read_ns_max>r->per_read_ns_max)r->per_read_ns_max=r->read_ns_max;
+        if(r->aead_ns_max>r->per_aead_ns_max)r->per_aead_ns_max=r->aead_ns_max;
+        uint64_t per_ns=t1>=r->per_start_ns?(t1-r->per_start_ns):0;
+        if(per_ns>=SCREEN_SUMMARY_NS){
+            uint64_t per_ms=per_ns/UINT64_C(1000000);
+            unsigned avg_x10=(unsigned)((uint64_t)r->per_frames*10000u/per_ms);
+            LOG_WARN(LOG_MODULE,"110 screen %llums: fps=%u.%u min=%u.%u max=%u.%u frames=%u kbps=%llu gap_max_ms=%u feed_avg_us=%llu feed_max_us=%llu read_max_us=%llu aead_max_us=%llu",
+                     (unsigned long long)per_ms,avg_x10/10u,avg_x10%10u,
+                     r->per_fps_min_x10/10u,r->per_fps_min_x10%10u,
+                     r->per_fps_max_x10/10u,r->per_fps_max_x10%10u,r->per_frames,
+                     (unsigned long long)(r->per_bytes*8u/per_ms),r->per_gap_ms_max,
+                     (unsigned long long)(r->per_feed_ns_sum/r->per_frames/1000u),
+                     (unsigned long long)(r->per_feed_ns_max/1000u),
+                     (unsigned long long)(r->per_read_ns_max/1000u),
+                     (unsigned long long)(r->per_aead_ns_max/1000u));
+            r->per_windows=0;r->per_frames=0;r->per_bytes=0;r->per_gap_ms_max=0;
+            r->per_feed_ns_sum=0;r->per_feed_ns_max=0;
+            r->per_read_ns_max=0;r->per_aead_ns_max=0;
+        }
         r->win_start_ns=t1;
         r->win_frames=0;r->win_bytes=0;
         r->read_ns_sum=0;r->read_ns_max=0;
         r->aead_ns_sum=0;r->aead_ns_max=0;
         r->gap_ms_max=0;
+        r->feed_ns_sum=0;r->feed_ns_max=0;
     }
     r->body=0;
     if(length)*length=max;
@@ -784,6 +832,14 @@ HOOK_EXPORT int AirPlayReceiverSessionScreen_ProcessFrames(void *screen,void *ne
         }
     }
     result=libc.screen_process(screen,net,timeout);
+    {
+        uint64_t end_ns=screen_now_ns();
+        uint64_t ms=(r.first_ns && end_ns>=r.first_ns)?(end_ns-r.first_ns)/UINT64_C(1000000):0;
+        unsigned avg_x10=ms?(unsigned)(r.total_frames*10000u/ms):0u;
+        LOG_WARN(LOG_MODULE,"110 screen end: result=%d frames=%llu ms=%llu fps=%u.%u",
+                 result,(unsigned long long)r.total_frames,(unsigned long long)ms,
+                 avg_x10/10u,avg_x10%10u);
+    }
     pthread_mutex_lock(&media_lock);
     pthread_mutex_lock(&screen_readers_lock);
     cp210_set(net,NET_READ,(uint32_t)(uintptr_t)r.real);readers[i]=NULL;

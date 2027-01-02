@@ -418,8 +418,94 @@ def put(files, name, data, mode):
     files[name] = (data, files[name][1] if name in files else mode)
 
 
+# 0.8.5-rc4: the legacy restore card (package_region.py --region all
+# --legacy-restore OUT). Cards from 0.8.5-rc3 on know no wired file from before
+# 0.7.7 (floor_registry), so their Restore stock stops at an older install's
+# wired files. This card is the universal card built with every known variant
+# back (regions/legacy-restore-known.json: the add-on jars, wired libraries and
+# renderers the 0.8.5-rc1 confs listed) and without the floor. Its GEM menu has
+# Restore stock and the read-only/recovery items only; the install wrappers are
+# not on the card.
+LEGACY_RESTORE = False
+LEGACY_KNOWN = REGIONS / "legacy-restore-known.json"
+LEGACY_KEYS = {"hmi_addon": "hmi_known_addon_sha256", "wired_lib": "wired_lib_known_sha256",
+               "wired_runtime": "wired_runtime_known_sha256"}
+LEGACY_MAIN = ("pcm4-carplay-restore.sh",)
+LEGACY_ADVANCED = ("pcm4-carplay-status.sh", "pcm4-wireless-status.sh", "pcm4-wireless-collect.sh",
+                   "pcm4-wireless-firewall-restore.sh", "pcm4-wireless-sd-check.sh", "pcm4-reboot.sh")
+LEGACY_README = """# PCM4 CarPlay legacy restore card (v{version})
+
+For a unit installed with a card older than 0.7.7. Cards from 0.8.5-rc3 on do
+not install over such a unit ("Unknown modified file" at the wired step) and
+their Restore stock stops at its old wired files.
+
+1. Put this card in SD1 and open GEM > PCM4_CarPlay.
+2. Run "Restore stock". It puts back the stock wireless and wired files of any
+   version from 0.6.x on. Restart the PCM when it says DONE.
+3. Then install the current card as usual.
+
+This card cannot install anything. Advanced has the status, log, firewall and
+reboot items only.
+
+# PCM4 CarPlay 旧版恢复卡（v{version}）
+
+用于以 0.7.7 之前的卡安装过的车机。0.8.5-rc3 及之后的卡不会覆盖安装这类车机
+（有线步骤提示 "Unknown modified file"），它们的 "Restore stock" 也会停在旧的
+有线文件上。
+
+1. 把本卡插入 SD1，打开 GEM > PCM4_CarPlay。
+2. 运行 "Restore stock"。它会恢复 0.6.x 起任何版本的原厂无线和有线文件。
+   显示 DONE 后重启 PCM。
+3. 然后照常用当前版本的卡安装。
+
+本卡不能安装任何内容。Advanced 里只有状态、日志、防火墙和重启项。
+"""
+
+
+def legacy_known(region, conf):
+    """Add the pre-0.7.7 variants of this profile back to its known lists."""
+    extra = json.loads(LEGACY_KNOWN.read_text())[region]
+    for name, key in LEGACY_KEYS.items():
+        have = [v for v in conf[key].split(",") if v]
+        add = [v for v in extra[name] if v not in have]
+        if any(not SHA.match(v) for v in add):
+            raise ValueError(f"{LEGACY_KNOWN.name}: {region} {name}: not a sha256")
+        conf[key] = ",".join(have + add)
+    return conf
+
+
+def legacy_menu(version):
+    def item(script):
+        label = {s: l for s, _, l in GEM_MAIN + GEM_ADVANCED + (REGION_CHECK,)}[script]
+        return f'script\r\n    value sys 1 0x0100 "{SD}/esd/scripts/{script}"\r\n    label "{label}"\r\n\r\n'
+    text = (f"# PCM4 CarPlay v{version} (legacy restore card), written by package_region.py.\r\n"
+            f"screen {SCREEN} main\r\n\r\n"
+            f'keyValue\r\n    value String sys 0x00000000 0\r\n    label "CarPlay v{version} - legacy restore card"\r\n'
+            "    poll 0\r\n\r\n")
+    text += "".join(item(script) for script in LEGACY_MAIN)
+    text += f"screen {SCREEN}_Advanced {SCREEN}\r\n\r\n"
+    text += "".join(item(script) for script in LEGACY_ADVANCED + (REGION_CHECK[0],))
+    return text.encode()
+
+
+def legacy_restore_card(card, version):
+    """Restore-only GEM shell on a universal card built with LEGACY_RESTORE."""
+    keep = set(LEGACY_MAIN + LEGACY_ADVANCED + (REGION_CHECK[0],))
+    for name in [n for n in card if n.startswith(WRAPPERS)]:
+        if name[len("esd/scripts/"):] not in keep:
+            del card[name]
+    card[MENU] = (legacy_menu(version), card[MENU][1])
+    card["README.md"] = (LEGACY_README.replace("{version}", version).encode(), DATA)
+    card.pop("README-INSTALL.md", None)
+    for script in keep:
+        if "esd/scripts/" + script not in card:
+            raise ValueError(f"legacy restore card: no {script}")
+
+
 def package(region, output):
     conf = region_config(region)
+    if LEGACY_RESTORE:
+        conf = legacy_known(region, conf)
     shared = load_conf(REGIONS / "shared.conf", SHARED_KEYS)
     version = shared_version(shared)
     base = ROOT / conf["base_card"]
@@ -664,7 +750,8 @@ def package(region, output):
     replace_wired_lib(files, conf, record)
     replace_wired_lsd(files, record)
     replace_wired_runtime(files, conf, record)
-    floor_registry(files, conf)
+    if not LEGACY_RESTORE:
+        floor_registry(files, conf)
     add_cluster_routes(files)
     files[RECORD] = ((json.dumps(record, indent=2) + "\n").encode(), files[RECORD][1])
 
@@ -1262,6 +1349,9 @@ def universal(output):
         gate_wireless_release({name: data for name, (data, _) in view.items()}, SD)
         gate_release_rule(view)
     gate_names(card)
+    if LEGACY_RESTORE:
+        legacy_restore_card(card, version)
+        gate_names(card)
     write_card(card, output)
     return card, built
 
@@ -1410,7 +1500,13 @@ if __name__ == "__main__":
     parser.add_argument("--compare", type=Path, help="reference card; print every path that differs")
     parser.add_argument("--activate", nargs=2, metavar=("PROFILE", "UNIVERSAL_ZIP"),
                         help="with --region all: write OUTPUT as select.sh leaves UNIVERSAL_ZIP for PROFILE")
+    parser.add_argument("--legacy-restore", action="store_true",
+                        help="with --region all: the restore-only card for installs before 0.7.7")
     args = parser.parse_args()
+    if args.legacy_restore:
+        if args.region != "all" or args.activate:
+            parser.error("--legacy-restore needs --region all")
+        LEGACY_RESTORE = True
     if args.activate:
         if args.region != "all" or args.activate[0] not in UNIVERSAL:
             parser.error("--activate needs --region all and a universal profile")

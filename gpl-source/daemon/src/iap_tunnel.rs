@@ -447,6 +447,16 @@ impl<A: AuthProvider> TunnelServer<A> {
         false
     }
 
+    /// 0.8.5-rc4: end the Wi-Fi iAPChannel now (the car stopped its hotspot, so
+    /// the phone is off the car Wi-Fi). Same teardown as a socket close.
+    pub fn close(&mut self, receiver: &ReceiverWorker, why: &str) -> Option<u32> {
+        let t = self.active.take()?;
+        let gen_id = t.generation;
+        eprintln!("[iap-tunnel] Wi-Fi iAPChannel closed gen={gen_id:#x} ({why})");
+        let _ = receiver.tunnel_closed(gen_id);
+        Some(gen_id)
+    }
+
     pub fn poll(
         &mut self,
         listener: Option<&TcpListener>,
@@ -938,6 +948,56 @@ mod tests {
         assert_eq!(status[0].session_id, 7);
         assert_eq!(status[0].status, SessionStatus::Close);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hotspot_stop_closes_the_authenticated_tunnel_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let worker = ReceiverWorker::new(MockReceiver::default());
+        let cfg = tunnel_config(None, None);
+        let mut server = TunnelServer::<MockAuth>::default();
+        assert_eq!(server.close(&worker, "no tunnel"), None);
+        let mut phone = Phone::connect(addr);
+        for tick in 0..300u64 {
+            let now = tick * 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            while let Some((gen_id, frame)) = worker.try_outgoing() {
+                server.send_control(gen_id, frame, now);
+            }
+            phone.tick(now);
+            if server.is_authenticated() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(server.is_authenticated(), "tunnel never authenticated");
+        let generation = server.generation().expect("no generation");
+        assert_eq!(server.close(&worker, "hotspot stopped"), Some(generation));
+        assert_eq!(server.generation(), None);
+        assert!(!server.is_authenticated());
+        assert_eq!(server.close(&worker, "again"), None, "a second close is a no-op");
+        // The phone's socket sees the car end the channel.
+        let mut eof = false;
+        let mut buf = [0u8; 4096];
+        for _ in 0..200 {
+            match phone.sock.read(&mut buf) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(_) => {
+                    eof = true;
+                    break;
+                }
+            }
+        }
+        assert!(eof, "phone socket still open");
     }
 
     #[test]
