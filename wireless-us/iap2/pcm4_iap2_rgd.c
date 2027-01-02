@@ -245,7 +245,12 @@ void log_hexdump(log_level_t level, const char *module, const char *prefix,
 /* Framework shim for rgd_hook.c */
 
 hook_context_t *hook_framework_get_context(void) { return &g_ctx; }
-bool hook_is_ready(void) { return g_installed && g_accepted && g_cli != NULL; }
+bool hook_is_ready(void)
+{
+    /* The shared patcher only saw scratch space. The accepted driver
+     * packet must actually contain the component before we ask for 0x5200. */
+    return g_installed && g_accepted && g_append_on && g_appended_round && g_cli != NULL;
+}
 bool hook_is_active(void) { return g_installed != 0; }
 uint16_t hook_get_component_id(void) { return g_component; }
 
@@ -770,6 +775,8 @@ static int ident_builder(void *ctx, void *pkt)
     uint16_t want;
 
     if (rc == -1 || !pkt) return rc;
+    /* The driver can rebuild identification before the phone accepts it. */
+    g_appended_round = 0;
     /* Parameters so far: base at pkt+36 (link header skipped), length at pkt+40. */
     {
         uintptr_t base = *(volatile uint32_t *)((uint8_t *)pkt + 36);
