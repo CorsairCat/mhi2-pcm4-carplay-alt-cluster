@@ -87,7 +87,7 @@ REGION_KEYS = {
     "factory_btstack_sha256", "factory_si_sha256", "factory_si_known_patched_sha256",
     "factory_libairplay_sha256", "stock_dio_sha256", "wired_dio_sha256", "airplay_profile_sha256", "base_si_sha256", "region_si", "region_si_sha256", "si_layout", "si_handler_kick",
     "region_btstack", "region_btstack_sha256", "aac", "si_state18_release", "boot_audio_handback", "touch_second_finger",
-    "iap2_align", "iap2_cfg", "iap2_cfg_stock_sha256", "iap2_driver_sha256", "hotspot_iface", "vdata_port",
+    "spatial_audio", "iap2_align", "iap2_cfg", "iap2_cfg_stock_sha256", "iap2_driver_sha256", "hotspot_iface", "vdata_port",
     "alt_screen_wireless", "markers", "wired_lib", "wired_lib_sha256", "wired_lib_base_sha256",
     "wired_lib_known_sha256", "wired_runtime", "wired_runtime_sha256", "wired_runtime_base_sha256",
     "wired_runtime_known_sha256",
@@ -111,12 +111,22 @@ VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?")
 # Written to the card as pcm4-wireless/region.conf and read by runtime.sh,
 # boot.sh and collect-evidence.sh. No identifiers, only names and switches.
 RUNTIME_KEYS = ("region", "label", "train", "mu", "si_layout", "aac", "si_state18_release", "boot_audio_handback",
-                "touch_second_finger", "iap2_align", "alt_screen_wireless", "hotspot_iface", "vdata_port")
+                "touch_second_finger", "iap2_align", "alt_screen_wireless", "hotspot_iface", "vdata_port", "spatial_audio")
+# Spatial audio (buffered media with 5.1 output) is offered only on a firmware
+# whose receiver and dio_manager seams were checked (docs/SPATIAL_AUDIO_103.md):
+# (factory_libairplay_sha256, stock_dio_sha256). The hook checks the receiver
+# again at run time; the keeper and the settings page read spatial_audio from
+# the card's region.conf.
+SPATIAL_VERIFIED = {
+    ("bd0fff7f7345d58493611d637bd6bce6362ca01d3b44c5be1e320c4f5c9c3c9c",
+     "0d81a2180cc684a2ae4e448523815f094e3550f65f3780827f7b84be65e31706"),  # MU1476
+}
 SWITCHES = {
     "aac": ("auto",),
     "si_state18_release": ("on", "off"),
     "boot_audio_handback": ("on", "off"),
     "touch_second_finger": ("on", "off"),
+    "spatial_audio": ("on", "off"),
     "iap2_align": ("on", "off"),
     "alt_screen_wireless": ("on", "off"),
     "si_layout": ("mu0815", "mu1476"),
@@ -368,6 +378,8 @@ def region_config(name):
     # replace_hmi checks that the add-on jar and this switch agree).
     if ("pcm4ac-boot-audio-handback" in markers) != (conf["boot_audio_handback"] == "on"):
         raise ValueError("The pcm4ac-boot-audio-handback marker must follow boot_audio_handback.")
+    if conf["spatial_audio"] == "on" and (conf["factory_libairplay_sha256"], conf["stock_dio_sha256"]) not in SPATIAL_VERIFIED:
+        raise ValueError("spatial_audio=on needs a firmware listed in SPATIAL_VERIFIED.")
     return conf
 
 

@@ -626,7 +626,12 @@ public final class Pcm4acPageTest {
             /* Parsing and defaults: vehicle on, eap off, motion on, cluster zoom on, cluster turn-by-turn on,
              * 0.8.4 Wi-Fi video bundling off. */
             boolean[] d = Pcm4acPage.Flags.parse(null);
-            check(d[0] && !d[1] && d[2] && d[3] && d[4] && !d[5] && !d[6] && d.length == 7, "defaults");
+            check(d[0] && !d[1] && d[2] && d[3] && d[4] && !d[5] && !d[6] && !d[7] && d.length == 8, "defaults");
+            check(Pcm4acPage.Flags.KEYS[7].equals("spatial") && Pcm4acPage.SPATIAL == Pcm4acPage.FLAG_ROW + 7, "spatial key and row");
+            check(Pcm4acPage.Flags.parse("spatial=1\n")[7] && !Pcm4acPage.Flags.parse("spatial=2\n")[7]
+                && !Pcm4acPage.Flags.parse("spatialok=1\n")[7], "spatial parse");
+            check(Pcm4acPage.Flags.spatialAvailable("early=0\nspatial=0\nspatialok=1\n") && !Pcm4acPage.Flags.spatialAvailable("spatial=1\nspatialok=0\n")
+                && !Pcm4acPage.Flags.spatialAvailable(null) && !Pcm4acPage.Flags.spatialAvailable("xspatialok=1\n"), "spatial availability");
             check(Pcm4acPage.Flags.KEYS[6].equals("early") && Pcm4acPage.EARLY == Pcm4acPage.FLAG_ROW + 6, "early key and row");
             check(Pcm4acPage.Flags.parse("early=1\n")[6] && !Pcm4acPage.Flags.parse("early=2\n")[6], "early parse");
             check(Pcm4acPage.Flags.KEYS[5].equals("aggr") && Pcm4acPage.AGGR == Pcm4acPage.FLAG_ROW + 5, "aggr key and row");
@@ -801,7 +806,7 @@ public final class Pcm4acPageTest {
                 waiting.managePaint(); waiting.managePaint();
                 check(waiting.line1.getText().equals("Arrival time") && waiting.line2.getText().equals("Unavailable")
                     && !waiting.descriptionFailed, "both labels after connect and paints");
-                check(bare.subtitles().equals("16/16"), "subtitles count " + bare.subtitles());
+                check(bare.subtitles().equals("17/17"), "subtitles count " + bare.subtitles());
                 String w = Pcm4acPage.where(new NullPointerException());
                 check(w.startsWith("java.lang.NullPointerException at local.pcm4.Pcm4acPageTest.main:"), "health frame " + w);
                 /* 0.6.6 last-mode guard: CAR (7) is never left as the last mode by our page. */
@@ -874,8 +879,8 @@ public final class Pcm4acPageTest {
             check(panel.getX() == 319 && panel.getWidth() == 481 && panel.getChildren().size() == Pcm4acPage.ORDER.length, "list place");
             for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                 check(panel.getChildren().get(i) == panel.rows[Pcm4acPage.ORDER[i]], "order " + i);
-            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 16
-                && Pcm4acPage.ROWS == 16, "Connect Wireless CarPlay first, no Back item");
+            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 17
+                && Pcm4acPage.ROWS == 17, "Connect Wireless CarPlay first, no Back item");
             check(panel.status.getParent() == Pcm4acPage.find(root, "titleBar") && panel.popup.getParent() == root, "status, popup attached");
             check(!panel.status.isVisible() && !panel.popup.isVisible(), "hidden until opened");
             de.audi.atip.base.IFrameworkAccess savedFramework = Widget.framework;
@@ -885,7 +890,7 @@ public final class Pcm4acPageTest {
             entry.fireEvent();
             entry.fireEvent();   // already open: no second guard call
             check(opened.lastmode == 40 && opened.sets == 1, "page open hands CAR to Home once");
-            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=16/16; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
+            check(read(new File("/tmp/pcm4ac-page-health")).indexOf("OPEN CarPlay page; subtitles=17/17; entry-subtitle=1; LASTMODE 7->40") >= 0, "health line");
             lastmode = null; Widget.framework = savedFramework;
             check(panel.open && Widget.focus == panel && !list.isVisible() && car.isVisible() && panel.status.isVisible(), "open, car stays");
             savingRecheck(panel);
@@ -926,9 +931,15 @@ public final class Pcm4acPageTest {
                     if (Pcm4acPage.ORDER[i] == Pcm4acPage.NAV_WAIT) n = i;
                     if (Pcm4acPage.ORDER[i] == Pcm4acPage.EARLY) e = i;
                 }
-                check(e == n + 1 && e == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Navigation start wait, before Version");
+                int sp = -1;
+                for (int i = 0; i < Pcm4acPage.ORDER.length; i++) if (Pcm4acPage.ORDER[i] == Pcm4acPage.SPATIAL) sp = i;
+                check(e == n + 1 && sp == e + 1 && sp == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Navigation start wait, then Spatial audio, before Version");
             }
-            check(panel.rows.length == 16, "no status or hint items");
+            check(panel.rows.length == 17, "no status or hint items");
+            /* Spatial audio: off and not offered until the keeper reports the firmware as enabled. */
+            check(panel.rows[Pcm4acPage.SPATIAL].text.getText().equals("Spatial audio (5.1, BOSE/Burmester)")
+                && panel.rows[Pcm4acPage.SPATIAL].subtitle().equals("Not available on this PCM version")
+                && !panel.rows[Pcm4acPage.SPATIAL].isEnabled() && !panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial row without keeper support");
             // 0.7.7: the Version row, last, from the install record.
             check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION
                 && panel.rows[Pcm4acPage.VERSION].tick == null, "version row last, no switch");
@@ -967,7 +978,7 @@ public final class Pcm4acPageTest {
             /* 0.7.9: Wireless start wait, no switch; a popup with 15 / 10 / 5 / 1 s (1 s the default from 0.8.5-rc2). */
             {
                 Pcm4acPage.Row wait = panel.rows[Pcm4acPage.WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 4] == Pcm4acPage.WAIT && wait.tick == null
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 5] == Pcm4acPage.WAIT && wait.tick == null
                     && wait.text.getText().equals("Wireless start wait"), "wait row place");
                 request.delete(); state.delete();
                 panel.record = null; panel.refresh();
@@ -1021,12 +1032,14 @@ public final class Pcm4acPageTest {
                     && !panel.rows[Pcm4acPage.AGGR].isEnabled(), "wired: no video bundling");
                 check(panel.rows[Pcm4acPage.EARLY].subtitle().equals("Wireless CarPlay not installed")
                     && !panel.rows[Pcm4acPage.EARLY].isEnabled(), "wired: no before navigation");
+                check(panel.rows[Pcm4acPage.SPATIAL].subtitle().equals("Wireless CarPlay not installed")
+                    && !panel.rows[Pcm4acPage.SPATIAL].isEnabled(), "wired: no spatial audio");
                 panel.record = null; request.delete(); panel.refresh();
             }
             /* 0.7.18: Navigation start wait, after the start wait, before Version; a popup with 20 / 10 / 5 / 3 s. */
             {
                 Pcm4acPage.Row nav = panel.rows[Pcm4acPage.NAV_WAIT];
-                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 3] == Pcm4acPage.NAV_WAIT
+                check(Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 4] == Pcm4acPage.NAV_WAIT
                     && Pcm4acPage.ORDER[Pcm4acPage.ORDER.length - 1] == Pcm4acPage.VERSION && nav.tick == null
                     && nav.text.getText().equals("Navigation start wait"), "nav wait row place");
                 request.delete(); state.delete();
@@ -1125,6 +1138,24 @@ public final class Pcm4acPageTest {
             check(panel.rows[6].tick.isChecked() && !panel.rows[7].tick.isChecked() && !panel.rows[8].tick.isChecked()
                 && !panel.rows[9].tick.isChecked() && panel.rows[Pcm4acPage.AGGR].tick.isChecked()
                 && panel.rows[Pcm4acPage.EARLY].tick.isChecked(), "applied state shown");
+            /* Spatial audio: a press does nothing where it is not offered; with
+             * spatialok=1 it queues spatial=1 and shows the applied state. */
+            panel.rows[Pcm4acPage.SPATIAL].fireEvent();
+            check(!request.exists() && !panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial press ignored when unavailable");
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\nearly=1\nspatial=0\nspatialok=1\n");
+            panel.refresh();
+            check(panel.rows[Pcm4acPage.SPATIAL].isEnabled() && !panel.rows[Pcm4acPage.SPATIAL].tick.isChecked()
+                && panel.rows[Pcm4acPage.SPATIAL].subtitle().equals("Experimental · next CarPlay session"), "spatial row offered");
+            check(new Pcm4acPage.Text(java.util.Locale.GERMAN).heading(Pcm4acPage.SPATIAL).equals("Spatial Audio (5.1, BOSE/Burmester)")
+                && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).heading(Pcm4acPage.SPATIAL).equals("空间音频（5.1，BOSE/Burmester）"), "spatial text");
+            panel.rows[Pcm4acPage.SPATIAL].fireEvent();
+            check(read(request).equals("spatial=1\n") && panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial tap");
+            request.delete();
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\nearly=1\nspatial=1\nspatialok=1\n");
+            panel.refresh();
+            check(panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial applied state shown");
+            Pcm4acSettings.write(state.getPath(), "vehicle=1\neap=1\nmotion=0\nzoom=0\ntbt=0\naggr=1\nearly=1\n");
+            panel.refresh();
 
             /* 0.6.9 Cluster display popup: Standard / Cayenne 958, the saved choice ticked;
                choosing another queues the setting (no DB worker on the host: refused). */

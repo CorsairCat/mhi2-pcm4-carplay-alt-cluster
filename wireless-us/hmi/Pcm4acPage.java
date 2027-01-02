@@ -80,19 +80,27 @@ import de.audi.tghu.system.hmi.porschehigh.FontFactory;
  * with the switches; the keeper creates or removes startup-before-navi.enabled
  * and lsd.sh points the HMI at the profile's reordered start-up list at the
  * next PCM start. Unavailable with the wired package (no list there).
+ *
+ * "Spatial audio" (after CarPlay before navigation), a switch, off by default:
+ * the receiver offers the phone's buffered media stream with 5.1 output for
+ * the BOSE/Burmester amplifier. Sent as spatial=0|1 with the switches; the
+ * keeper creates or removes spatial-audio.enabled and the receiver reads it
+ * at the next CarPlay session. Offered only where the keeper reports
+ * spatialok=1 (a firmware the package enables it for); unavailable with the
+ * wired package.
  */
 public final class Pcm4acPage {
     private static final String MARKER="pcm4ac-page-panel",STATUS="pcm4ac-page-status",POPUP="pcm4ac-page-popup",PROFILES="pcm4ac-page-profiles",WAIT_POPUP="pcm4ac-page-waits",NAV_WAIT_POPUP="pcm4ac-page-navwaits";
     /* Item ids (rows[] index): 0-3 cluster controls, 4 cluster display
      * profile, 5-11 the wireless and cluster switches in Flags.KEYS order
-     * (10 Wi-Fi video bundling, 0.8.4; 11 CarPlay before navigation, 0.8.5),
-     * 12 Connect Wireless CarPlay, 13 Version, 14 Wireless start wait,
-     * 15 Navigation start wait. ORDER is the list order:
+     * (10 Wi-Fi video bundling, 0.8.4; 11 CarPlay before navigation, 0.8.5;
+     * 12 Spatial audio), 13 Connect Wireless CarPlay, 14 Version, 15 Wireless
+     * start wait, 16 Navigation start wait. ORDER is the list order:
      * connect | cluster map, cluster view, cluster display, turn-by-turn | speed
      * limit, ETA, map zoom | vehicle data, app channel, motion, video bundling,
-     * start wait, navigation wait, CarPlay before navigation | version. */
-    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,AGGR=FLAG_ROW+5,EARLY=FLAG_ROW+6,PAIR=12,VERSION=13,WAIT=14,NAV_WAIT=15,ROWS=16;
-    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,AGGR,WAIT,NAV_WAIT,EARLY,VERSION};
+     * start wait, navigation wait, CarPlay before navigation, spatial audio | version. */
+    static final int CLUSTER=0,MODE=1,SPEED=2,ETA=3,PROFILE=4,FLAG_ROW=5,AGGR=FLAG_ROW+5,EARLY=FLAG_ROW+6,SPATIAL=FLAG_ROW+7,PAIR=13,VERSION=14,WAIT=15,NAV_WAIT=16,ROWS=17;
+    static final int[] ORDER={PAIR,CLUSTER,MODE,PROFILE,FLAG_ROW+4,SPEED,ETA,FLAG_ROW+3,FLAG_ROW,FLAG_ROW+1,FLAG_ROW+2,AGGR,WAIT,NAV_WAIT,EARLY,SPATIAL,VERSION};
     static final String INSTALL_RECORD="/mnt/persist/pcm4-carplay/installed";
     /** The install record's version and package, or null when absent or unreadable. */
     static String[] installed(String path) {
@@ -325,6 +333,9 @@ public final class Pcm4acPage {
             {"Navigation start wait","Navi-Startwartezeit","Attente démarrage navigation","Attesa avvio navigazione","Espera de inicio de navegación","导航启动等待","導航啟動等待","ナビ起動待ち","Ожид. запуска навигации"},
             {"CarPlay before navigation","CarPlay vor Navigation","CarPlay avant la navigation","CarPlay prima della navigazione","CarPlay antes que la navegación","CarPlay 先于导航启动","CarPlay 先於導航啟動","ナビより先に CarPlay","CarPlay до навигации"},
             {"Experimental · next PCM start","Experimentell · nächster PCM-Start","Expérimental · prochain démarrage PCM","Sperimentale · prossimo avvio PCM","Experimental · próximo inicio del PCM","实验性 · 下次 PCM 启动后生效","實驗性 · 下次 PCM 啟動後生效","試験的 · 次回 PCM 起動後","Эксперимент · со след. запуска PCM"},
+            {"Spatial audio (5.1, BOSE/Burmester)","Spatial Audio (5.1, BOSE/Burmester)","Audio spatial (5.1, BOSE/Burmester)","Audio spaziale (5.1, BOSE/Burmester)","Audio espacial (5.1, BOSE/Burmester)","空间音频（5.1，BOSE/Burmester）","空間音訊（5.1，BOSE/Burmester）","空間オーディオ (5.1、BOSE/Burmester)","Пространств. звук (5.1, BOSE/Burmester)"},
+            {"Experimental · next CarPlay session","Experimentell · nächste CarPlay-Sitzung","Expérimental · prochaine session CarPlay","Sperimentale · prossima sessione CarPlay","Experimental · próxima sesión de CarPlay","实验性 · 下次 CarPlay 连接后生效","實驗性 · 下次 CarPlay 連線後生效","試験的 · 次回 CarPlay 接続後","Эксперимент · со след. сеанса CarPlay"},
+            {"Not available on this PCM version","Auf dieser PCM-Version nicht verfügbar","Indisponible sur cette version du PCM","Non disponibile su questa versione PCM","No disponible en esta versión del PCM","此 PCM 版本不支持","此 PCM 版本不支援","この PCM バージョンでは利用不可","Недоступно в этой версии PCM"},
             {"%s s · next start","%s s · nächster Start","%s s · prochain démarrage","%s s · prossimo avvio","%s s · próximo arranque","%s 秒 · 下次启动生效","%s 秒 · 下次啟動生效","%s 秒 · 次回起動時","%s с · при след. запуске"},
             {"%s s","%s s","%s s","%s s","%s s","%s 秒","%s 秒","%s 秒","%s с"},
             {"%s s (default)","%s s (Standard)","%s s (par défaut)","%s s (predefinito)","%s s (predeterminado)","%s 秒（默认）","%s 秒（預設）","%s 秒（標準）","%s с (по умолч.)"},
@@ -375,6 +386,7 @@ public final class Pcm4acPage {
                 case FLAG_ROW+4: return t("Turn guidance");
                 case AGGR: return t("Wi-Fi video bundling");
                 case EARLY: return t("CarPlay before navigation");
+                case SPATIAL: return t("Spatial audio (5.1, BOSE/Burmester)");
                 case VERSION: return t("Version");
                 case WAIT: return t("Wireless start wait");
                 case NAV_WAIT: return t("Navigation start wait");
@@ -646,6 +658,10 @@ public final class Pcm4acPage {
             // 0.8.5: CarPlay before navigation; the reordered start-up list ships with the wireless package.
             rows[EARLY].describe(wired?labels.t("Wireless CarPlay not installed"):labels.t("Experimental · next PCM start"));
             rows[EARLY].setEnabled(!wired);
+            // Spatial audio: only the wireless receiver has it, and only on a firmware the package enables it for.
+            boolean spatial=!wired && Flags.spatialAvailable(Flags.readState());
+            rows[SPATIAL].describe(wired?labels.t("Wireless CarPlay not installed"):spatial?labels.t("Experimental · next CarPlay session"):labels.t("Not available on this PCM version"));
+            rows[SPATIAL].setEnabled(spatial);
             // Unknown profile: only the first item stays live, to load the settings.
             rows[CLUSTER].setEnabled(!busy);
             for(int i=MODE;i<=ETA;i++)rows[i].setEnabled(known && !busy);
@@ -778,6 +794,7 @@ public final class Pcm4acPage {
                 health("PAIR "+pairView()[0]);
                 return;
             }
+            if(id==SPATIAL && !Flags.spatialAvailable(Flags.readState())){refresh();return;}
             if(id>=FLAG_ROW && id<FLAG_ROW+Flags.KEYS.length) {
                 // The root keeper applies the request within about 10 s; the
                 // switch shows the requested state meanwhile (Flags.current).
@@ -1226,9 +1243,10 @@ public final class Pcm4acPage {
          * tbt (r4): iPhone route guidance on the cluster's navigation page
          * (ClusterTbt reads the same state file); applies within seconds.
          * aggr (0.8.4): Wi-Fi video bundling; applies at the next hotspot start.
-         * early (0.8.5): CarPlay before navigation; applies at the next PCM start. */
-        static final String[] KEYS={"vehicle","eap","motion","zoom","tbt","aggr","early"};
-        static final boolean[] DEFAULTS={true,false,true,true,true,false,false};
+         * early (0.8.5): CarPlay before navigation; applies at the next PCM start.
+         * spatial: spatial audio (5.1); applies at the next CarPlay session. */
+        static final String[] KEYS={"vehicle","eap","motion","zoom","tbt","aggr","early","spatial"};
+        static final boolean[] DEFAULTS={true,false,true,true,true,false,false,false};
         static final long PENDING_MS=15000L;
         static String statePath="/tmp/pcm4-flags-state",requestPath="/tmp/pcm4-flags-request";
         private final boolean[] pending=new boolean[KEYS.length],requested=new boolean[KEYS.length];
@@ -1306,6 +1324,17 @@ public final class Pcm4acPage {
                 }
             }
             return on;
+        }
+        /** True with a spatialok=1 line: the keeper takes spatial=1 on this firmware. */
+        static boolean spatialAvailable(String text) {
+            if(text==null)return false;
+            int start=0;
+            while(start<text.length()) {
+                int end=text.indexOf('\n',start);if(end<0)end=text.length();
+                if(text.substring(start,end).trim().equals("spatialok=1"))return true;
+                start=end+1;
+            }
+            return false;
         }
         static String readState() {
             try {return Pcm4acSettings.read(statePath,256);}catch(IOException absent){return null;}
