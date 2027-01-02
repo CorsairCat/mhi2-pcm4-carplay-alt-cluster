@@ -1,0 +1,34 @@
+        if(name.equals(TM+"smartphone/carplay/CarPlayDSIManager")){
+            String sm=TM+"statemachine/",dsi=TM+"dsi/carplay/ICarplayDSIController";
+            int sites=0;
+            for(MethodNode m:node.methods){
+                boolean constraint=m.name.equals("requestConstraintsChange") &&
+                        m.desc.equals("(L"+sm+"TMState;L"+sm+"Resource;Z)V");
+                boolean update=m.name.equals("updateState") && m.desc.equals("(L"+sm+"TMState;)V");
+                if(m.name.equals("deactivate") && m.desc.equals("()V")){
+                    m.instructions.insert(new MethodInsnNode(INVOKESTATIC,FIX,"jp18Clear","()V",false));
+                    sites+=100;
+                }
+                if(!constraint && !update)continue;
+                for(AbstractInsnNode end:m.instructions.toArray())if(end.getOpcode()==RETURN){
+                    InsnList post=new InsnList();
+                    post.add(new VarInsnNode(ALOAD,0));
+                    post.add(new VarInsnNode(ALOAD,0));
+                    post.add(new FieldInsnNode(GETFIELD,node.name,"context","L"+TM+"IContext;"));
+                    post.add(new VarInsnNode(ALOAD,0));
+                    post.add(new FieldInsnNode(GETFIELD,node.name,"carPlayDSIController","L"+dsi+";"));
+                    post.add(new VarInsnNode(ALOAD,0));
+                    post.add(new FieldInsnNode(GETFIELD,node.name,"stateHandler","L"+sm+"IStateHandler;"));
+                    post.add(new VarInsnNode(ALOAD,1));
+                    if(constraint){post.add(new VarInsnNode(ALOAD,2));post.add(new VarInsnNode(ILOAD,3));}
+                    else{post.add(new InsnNode(ACONST_NULL));post.add(new InsnNode(ICONST_2));}
+                    post.add(new VarInsnNode(ALOAD,0));
+                    post.add(new FieldInsnNode(GETFIELD,node.name,"active","Z"));
+                    post.add(new MethodInsnNode(INVOKESTATIC,FIX,"jp18Screen",
+                        "(Ljava/lang/Object;L"+TM+"IContext;L"+dsi+";L"+sm+"IStateHandler;L"+sm+"TMState;L"+sm+"Resource;IZ)V",false));
+                    m.instructions.insertBefore(end,post);
+                    sites+=constraint?1:10;
+                }
+            }
+            if(sites!=111)throw new IllegalStateException("JP18 screen sites "+sites);
+        }
