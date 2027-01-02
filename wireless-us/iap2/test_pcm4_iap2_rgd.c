@@ -581,10 +581,6 @@ static void test_integration(void)
         /* 64-bit host: no packet parameters visible, so ID 0x0010. */
         CHECK(added_len == 82 && memcmp(added, edzenis_component, 82) == 0);
     }
-    /* A failing append keeps the stock rc and appends nothing. */
-    add_fail = 1;
-    CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0);
-    add_fail = 0;
 
     /* Accepted: client on our /dev/ipod0, 0x5200 on the next tick. */
     feed_msg(2, m, msg(m, 0x1d02, 0));
@@ -739,6 +735,40 @@ static void test_integration(void)
             }
         }
         CHECK(got);
+    }
+
+    /* The patcher builds the component in scratch space even when the
+     * driver cannot append it. Accept the stock packet and run a heartbeat.
+     * Also exercise a rebuild of a previously successful packet. */
+    {
+        int rebuild;
+        for (rebuild = 0; rebuild <= 1; rebuild++) {
+            int before = nsent;
+            feed_msg(20 + 2 * rebuild, m, msg(m, 0x1d00, 0));
+            if (rebuild) {
+                added_len = 0;
+                CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0 && added_len == 82);
+            }
+            added_len = 0;
+            add_fail = 1;
+            CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0 && added_len == 0);
+            add_fail = 0;
+            feed_msg(21 + 2 * rebuild, m, msg(m, 0x1d02, 0));
+            sleep(1);
+            rgd_test_pass();
+            CHECK(rgd_test_flags(&acc, &app, &starts, &route) == 1 && acc && app);
+            CHECK(nsent == before);
+        }
+    }
+    /* A failed append is local to that packet. A later component works. */
+    {
+        int before = nsent;
+        feed_msg(24, m, msg(m, 0x1d00, 0));
+        CHECK(rgd_test_ident(fake_builder, fake_addparam, NULL, pkt) == 0 && added_len == 82);
+        feed_msg(25, m, msg(m, 0x1d02, 0));
+        sleep(1);
+        rgd_test_pass();
+        CHECK(nsent == before + 1 && before < 8 && sent[before][4] == 0x52 && sent[before][5] == 0x00);
     }
 
     /* New identification cycle, rejected with the component: route guidance
