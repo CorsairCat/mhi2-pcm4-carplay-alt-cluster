@@ -544,7 +544,7 @@ static int stock_main(const void *stream, int32_t *audio_type)
     int32_t type;
     if (!stream || !profile()) return 0;
     memcpy(&type, (const uint8_t *)stream + CP103_STREAM_TYPE_OFFSET, sizeof(type));
-    if (type != 100) return 0;
+    if (type != 100 && type != 102) return 0;   /* main, and realtime media: same device */
     memcpy(audio_type, (const uint8_t *)stream + CP103_STREAM_AUDIO_OFFSET, sizeof(*audio_type));
     return 1;
 }

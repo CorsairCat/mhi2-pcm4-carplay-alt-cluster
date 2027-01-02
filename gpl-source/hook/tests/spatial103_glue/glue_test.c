@@ -256,6 +256,7 @@ static void full(int six_refused)
     { int32_t v = 100; memcpy(stream + 108, &v, 4); v = 3; memcpy(stream + 112, &v, 4); }
     CHECK(AudioStreamPrepare(stream) == 0 && stub.prepare_calls == 1);
     CHECK(stub.device_open_at_prepare == 0 && stub.nv_open == 0 && stub.down_calls == 0);
+    { int32_t v = 100; memcpy(stream + 108, &v, 4); }
     send_packets(fd, 30, 20, 66, 8);
     usleep(150000);
     writes = (int)stub.nv_writes; opens = stub.nv_opens;
@@ -265,8 +266,20 @@ static void full(int six_refused)
     AudioStreamStop(stream, 0);
     wait_for((int *)&stub.nv_writes, writes + 2, 3000);
     CHECK((int)stub.nv_writes >= writes + 2 && stub.type_calls == 2 && stub.nv_channels == 6);
+    /* A realtime media stream (type 102) takes the device the same way; the
+     * alternate stream (101, prompts) is none of our business. */
+    { int32_t v = 101; memcpy(stream + 108, &v, 4); }
+    CHECK(AudioStreamPrepare(stream) == 0 && stub.device_open_at_prepare == 1);
+    AudioStreamStop(stream, 0);
+    { int32_t v = 102; memcpy(stream + 108, &v, 4); v = 1; memcpy(stream + 112, &v, 4); }
+    CHECK(AudioStreamPrepare(stream) == 0 && stub.device_open_at_prepare == 0 && stub.nv_open == 0);
+    AudioStreamStop(stream, 0);
+    send_packets(fd, 50, 10, 66, 8);
+    writes = (int)stub.nv_writes;
+    wait_for((int *)&stub.nv_writes, writes + 1, 3000);
+    CHECK(stub.nv_open == 1 && stub.nv_channels == 6);
     /* A stereo AAC item inside the same stream: stereo out, no upmix. */
-    send_packets(fd, 50, 30, 23, 0);
+    send_packets(fd, 60, 30, 23, 0);
     for (i = 0; i < 4000 && !(stub.nv_channels == 2 && stub.nv_writes && stub.nv_first[0] == 1000); ++i) usleep(1000);
     CHECK(stub.nv_channels == 2 && stub.nv_mask == 0xC0 && stub.nv_first[0] == 1000 && stub.nv_first[1] == -1000);
     /* Pause: answered with a position, device released, route given back. */
