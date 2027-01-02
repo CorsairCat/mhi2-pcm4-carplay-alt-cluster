@@ -182,43 +182,77 @@ void rgd_link_init(rgd_link_t *l)
     l->ctrl_session = -1;
 }
 
+enum { CONTROL_HEADER_SIZE = 6 };
+
+static int valid_header(const uint8_t *p)
+{
+    return p[0] == 0x40 && p[1] == 0x40 && be16(p + 2) >= CONTROL_HEADER_SIZE;
+}
+
 static void messages(rgd_link_t *l, uint8_t session, const uint8_t *p, size_t n, rgd_msg_cb cb, void *u)
 {
-    if (l->asm_need) {
-        if ((int)session != l->ctrl_session) return;
-        if (n > l->asm_need - l->asm_len) n = l->asm_need - l->asm_len;
-        memcpy(l->asm_buf + l->asm_len, p, n);
-        l->asm_len += n;
-        if (l->asm_len == l->asm_need) {
-            l->messages++;
-            cb(u, l->asm_msgid, l->asm_buf, l->asm_len);
-            l->asm_need = l->asm_len = 0;
-        }
-        return;
+    /* Only a complete StartIdentification header can select a control session. */
+    if (session != l->ctrl_session) {
+        if (n < CONTROL_HEADER_SIZE || !valid_header(p) || be16(p + 4) != RGD_MSG_IDENT_START) return;
+        l->ctrl_session = session;
+        l->asm_len = l->skip = 0;
     }
-    while (n >= 6 && p[0] == 0x40 && p[1] == 0x40) {
-        size_t len = be16(p + 2);
-        uint16_t id = be16(p + 4);
-        if (len < 6) return;
-        if (id == RGD_MSG_IDENT_START) l->ctrl_session = session;
-        if (l->ctrl_session < 0 || (int)session != l->ctrl_session) return;
-        if (len > n) {
-            if (rgd_wanted(id) && len <= RGD_ASM_MAX) {
-                memcpy(l->asm_buf, p, n);
-                l->asm_len = n;
-                l->asm_need = len;
-                l->asm_msgid = id;
-            } else if (rgd_wanted(id)) {
-                l->dropped++;
-            }
+
+    while (n) {
+        const uint8_t *m;
+        size_t len, take;
+        uint16_t id;
+        int fragmented, wanted;
+        if (l->skip) {
+            take = n < l->skip ? n : l->skip;
+            l->skip -= take;
+            p += take;
+            n -= take;
+            continue;
+        }
+
+        /* Keep the header in the same buffer as the body. A packet can
+         * finish one message and contain just the start of the next header. */
+        if (l->asm_len < CONTROL_HEADER_SIZE && (l->asm_len || n < CONTROL_HEADER_SIZE)) {
+            take = CONTROL_HEADER_SIZE - l->asm_len;
+            if (take > n) take = n;
+            memcpy(l->asm_buf + l->asm_len, p, take);
+            l->asm_len += take;
+            p += take;
+            n -= take;
+            if (l->asm_len < CONTROL_HEADER_SIZE) return;
+        }
+        m = l->asm_len ? l->asm_buf : p;
+        if (!valid_header(m)) {
+            l->asm_len = 0;
             return;
         }
-        if (rgd_wanted(id)) {
-            l->messages++;
-            cb(u, id, p, len);
+        len = be16(m + 2);
+        id = be16(m + 4);
+        fragmented = l->asm_len || len > n;
+        wanted = rgd_wanted(id);
+        take = len - l->asm_len;
+        if (!wanted || (fragmented && len > RGD_ASM_MAX)) {
+            if (wanted) l->dropped++;
+            l->skip = take;
+            l->asm_len = 0;
+            continue;
         }
-        p += len;
-        n -= len;
+
+        /* Whole messages go straight to the callback. For a continuation,
+         * consume only the bytes still needed, then parse the same packet's tail. */
+        if (fragmented) {
+            if (take > n) take = n;
+            memcpy(l->asm_buf + l->asm_len, p, take);
+            l->asm_len += take;
+            if (l->asm_len < len) return;
+            m = l->asm_buf;
+            l->asm_len = 0;
+        }
+        l->messages++;
+        cb(u, id, m, len);
+        p += take;
+        n -= take;
     }
 }
 
@@ -229,6 +263,11 @@ void rgd_link_feed(rgd_link_t *l, const uint8_t *buf, size_t n, rgd_msg_cb cb, v
         uint8_t ctl = buf[4], seq = buf[5], session = buf[7];
         if (plen < 9 || plen > n) return;
         l->packets++;
+        if (ctl & 0x10) { /* RST ends the session, including any partial message. */
+            l->ctrl_session = -1;
+            l->asm_len = l->skip = 0;
+            l->have_last = 0;
+        }
         /* SYN, RST, SLP and EAK packets carry no session data. */
         if (plen > 10 && !(ctl & 0xb8)) {
             int dup = l->have_last && l->last_seq == seq && l->last_session == session &&
