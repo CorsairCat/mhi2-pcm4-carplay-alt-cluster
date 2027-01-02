@@ -1,0 +1,707 @@
+--- a/pcm4-wireless/boot.sh
++++ b/pcm4-wireless/boot.sh
+@@ -194,6 +194,16 @@
+ }
+
++if [ -f "$state/jp-quarantine" ] || [ -f "$ram/jp-bt-failed" ]; then
++    exec "$root/wired/$service" "$@"
++fi
+ booted=0
+ if claim_boot; then
++    if ! mkdir "$ram/jp-first.$service" 2>/dev/null || [ -f "$ram/jp-bt-failed" ]; then
++        : > "$ram/jp-bt-failed" || :
++        : > "$state/jp-quarantine" || :
++        rm -f "$state/enabled" "$state/trial.pending" || :
++        echo "JP repeat service $service. Factory fallback, restart PCM." >> "$ram/runtime.log" || :
++        exec "$root/wired/$service" "$@"
++    fi
+     booted=1
+     start_wifi_ap || :
+@@ -205,4 +215,14 @@
+         smartphone_integrator)
+             candidate=$root/si_startup
++            if [ -f "$root/jp15-all" ] && [ ! -L "$root/jp15-all" ] &&
++                [ "$(cat "$root/jp15-all")" = jp971-public-v2 ] &&
++                "$root/pcm4-verify" "$root/libpcm4-carplay.so" @JP_LIB_SHA256@ &&
++                [ ! -e "$ram/jp15-ready" ] && [ ! -L "$ram/jp15-ready" ]; then
++                (set -C; echo jp971-public-v2 > "$ram/jp15-ready") || :
++            fi
++            if [ -x "$candidate" ] && [ -f "$root/pcm4ac-iap2-align.sh" ] &&
++                mkdir "$ram/jp-settings-started" 2>/dev/null; then
++                sh "$root/pcm4ac-iap2-align.sh" jp-keep </dev/null >> "$ram/iap2-align.log" 2>&1 &
++            fi
+             # SI records the phones and the wireless daemon dials them from
+             # the same policy store; without this SI used its built-in
+--- a/pcm4-wireless/carplay-child.sh
++++ b/pcm4-wireless/carplay-child.sh
+@@ -10,8 +10,48 @@
+     >> /tmp/carplay_wrapper.log 2>/dev/null || :
+
++unset PCM4_JP15_MAP 2>/dev/null || :
++jp15_map() {
++    jpr=/ramdisk/var/run/pcm4-wireless
++    jps=/mnt/persist/pcm4-wireless
++    [ -f "$root/jp15-all" ] && [ ! -L "$root/jp15-all" ] &&
++        [ -f "$jpr/jp15-ready" ] && [ ! -L "$jpr/jp15-ready" ] &&
++        [ -f "$jpr/active" ] && { [ -f "$jps/enabled" ] || [ -f "$jps/trial.consumed" ]; } &&
++        [ ! -e "$jps/resetting" ] && [ ! -e "$jps/jp-quarantine" ] && [ ! -e "$jpr/jp-bt-failed" ] &&
++        [ -f /mnt/app/root/pcm4-projection/enabled ] && [ -f "$root/libpcm4-carplay.so" ] &&
++        [ ! -L "$root/libpcm4-carplay.so" ] && [ ! -e /tmp/pcm4-cluster-disable ] &&
++        [ ! -e /tmp/hook_level ] || return 0
++    [ "$(cat "$root/jp15-all")" = jp971-public-v2 ] &&
++        [ "$(cat "$jpr/jp15-ready")" = jp971-public-v2 ] || return 0
++    jp_claim="$jpr/jp15-$1.claim"
++    if [ -e "$jp_claim" ] || [ -L "$jp_claim" ] || ! (set -C; echo "$$" > "$jp_claim") 2>/dev/null; then
++        echo "[carplay-child] JP $1 held pid=$$" >> /tmp/carplay_wrapper.log 2>/dev/null || :
++        return 0
++    fi
++    export PCM4_JP15_MAP="$1"
++    if [ "$1" = wired ]; then
++        export LD_PRELOAD="$root/libpcm4-carplay.so"
++    else
++        export LD_PRELOAD="$LD_PRELOAD:$root/libpcm4-carplay.so"
++    fi
++    echo "[carplay-child] JP $1 armed pid=$$" >> /tmp/carplay_wrapper.log 2>/dev/null || :
++}
+ case "${CARPLAY_DIO_OWNER_MODE:-}" in
+     wired)
+-        # The stock wired receiver with its own stock mdnsd (/var/run/mdnsd);
+-        # wireless uses pcm4ac-mdnsd (/var/run/mdnsw), so nothing is shared.
++        # ksh can report a missing optional variable as an error under -e.
++        # No shell child, background process or restart of our own. Keep SI's PID.
++        for key in CP_MDNS_MANAGED CP_MDNS_BINARY CP_MDNS_RUN_DIR DNSSD_UDS_PATH \
++                LD_PRELOAD CP_SI_EPOCH CP_SI_SESSION CP_SI_LINK CP_SI_PARENT_PID \
++                CP_SI_STATE_SOCKET CARPLAY_SI_POLICY_PATH IPL_CONFIG_DIR_SMARTPHONE_INTEGRATOR; do
++            unset "$key" 2>/dev/null || :
++        done
++        export LD_LIBRARY_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib
++        export IPL_CONFIG_DIR_DIO_MANAGER=/etc/eso/production
++        jp15_map wired
++        if [ ! -x /mnt/app/eso/bin/apps/dio_manager ]; then
++            echo "[carplay-child] JP usb missing pid=$$" >> /tmp/carplay_wrapper.log 2>/dev/null || :
++            exit 126
++        fi
++        echo "[carplay-child] JP usb exec pid=$$ argc=$#" >> /tmp/carplay_wrapper.log 2>/dev/null || :
++        trap 'rc=$?; [ "$rc" -eq 0 ] || echo "[carplay-child] JP usb exec failed pid=$$ rc=$rc" >> /tmp/carplay_wrapper.log 2>/dev/null || :' 0
+         [ "$#" -ne 0 ] || exec /mnt/app/eso/bin/apps/dio_manager
+         exec /mnt/app/eso/bin/apps/dio_manager "$@"
+@@ -22,4 +62,5 @@
+
+ [ "${CARPLAY_DIO_OWNER_CLAIMED:-}" = 1 ] || exit 78
++[ ! -f /ramdisk/var/run/pcm4-wireless/jp-bt-failed ] && [ ! -f /mnt/persist/pcm4-wireless/jp-quarantine ] || exit 78
+ [ -n "${CP_SI_EPOCH:-}" ] && [ -n "${CP_SI_SESSION:-}" ] &&
+     [ -n "${CP_SI_LINK:-}" ] && [ -n "${CP_SI_PARENT_PID:-}" ] || exit 78
+@@ -28,7 +69,5 @@
+
+ export CP_MDNS_MANAGED=1
+-# 0.8.4-rc1: the wireless receiver registers with the wireless runtime's own
+-# responder (pcm4ac-mdnsd, uap0 only), not the stock one wired dio starts.
+-[ ! -f "$root/pcm4ac-mdnsd" ] || export DNSSD_UDS_PATH=/var/run/mdnsw/mdnsd
++export DNSSD_UDS_PATH=/var/run/mdnsw/mdnsd
+ export LD_PRELOAD="$root/libcarplay_hook.so"
+ # A19: the hook's vehicle module answers the phone's VehicleStatus subscription
+@@ -48,10 +87,5 @@
+     fi
+ fi
+-# Alt Screen: the wired-only PCM4 hook, rebuilt to take the paired stream-111
+-# key from libcarplay_hook. Without the card copy, or with Alt Screen
+-# switched off, the wireless receiver runs exactly as before.
+-if [ -f /mnt/app/root/pcm4-projection/enabled ] && [ -f "$root/libpcm4-carplay.so" ]; then
+-    LD_PRELOAD="$LD_PRELOAD:$root/libpcm4-carplay.so"
+-fi
++jp15_map wireless
+ [ "$#" -ne 0 ] || exec "$root/wireless/dio_manager"
+ exec "$root/wireless/dio_manager" "$@"
+--- a/pcm4-wireless/pcm4ac-iap2-align.sh
++++ b/pcm4-wireless/pcm4ac-iap2-align.sh
+@@ -65,5 +65,5 @@
+ #     0.7.9: wait=1|5|10|15 (Wireless start wait, seconds the phone must be on
+ #     the car Wi-Fi before CarPlay starts) writes wifi-settle.conf
+-#     (seconds=N; 15, the default, removes it); the daemon reads it when its
++#     (seconds=N; 1, the default, removes it); the daemon reads it when its
+ #     next hold begins. The state file gains wait=N.
+ #     0.7.18: navwait=3|5|10|20 (Navigation start wait, seconds the stock HMI
+@@ -245,46 +245,7 @@
+ # a model change reaches the phone at its next connection.
+ resolve_name() {
+-    name_src=off
+     [ ! -f "$state/car-name.disabled" ] || return 0
+-    name_waited=0
+-    while :; do
+-        base=$(first_line "$hmi_name" 2>/dev/null) || base=
+-        if bt_name_ok "$base"; then
+-            keep_line "$name_cache" "$base"
+-            break
+-        fi
+-        base=$(first_line "$name_cache" 2>/dev/null) || base=
+-        bt_name_ok "$base" && break
+-        base=
+-        [ "$name_waited" -lt "${1:-0}" ] || break
+-        sleep 2
+-        name_waited=$((name_waited + 2))
+-    done
+-    if [ -n "$base" ]; then
+-        name_src=factory
+-        if ! factory_bt "$base"; then
+-            name_src=custom
+-            echo "$base"
+-            return 0
+-        fi
+-    else
+-        id=$(mac_id)
+-        [ -n "$id" ] || { name_src=off; return 0; }
+-        base="Porsche PCM $id"
+-        name_src=fallback
+-    fi
+-    family=$(family_of "$(first_line "$hmi_model" 2>/dev/null)")
+-    if [ -n "$family" ]; then
+-        keep_line "$family_cache" "$family"
+-    else
+-        family=$(family_of "$(first_line "$family_cache" 2>/dev/null)")
+-    fi
+-    if [ -n "$family" ] && short_name "$base - $family"; then
+-        name_src=$name_src+family
+-        echo "$base - $family"
+-    else
+-        echo "$base"
+-    fi
+-    return 0
++    name_src=jp-default
++    echo PORSCHE
+ }
+
+@@ -502,4 +463,5 @@
+ # One request line: key=0|1 -> the flag file. $1 key, $2 flag, $3 value that creates the flag.
+ apply_flag() {
++    [ ! -L "$state/$2" ] || return 0
+     v=$(sed -n "s/^$1=\([01]\)\$/\1/p" "$flags_request" 2>/dev/null | sed -n '$p')
+     [ -n "$v" ] || return 0
+@@ -511,16 +473,16 @@
+ }
+
+-# 0.7.9: wait=1|5|10|15 -> wifi-settle.conf (15 = default = no file).
++# 0.7.9: wait=1|5|10|15 -> wifi-settle.conf (1 = default = no file).
+ apply_wait() {
+     v=$(sed -n 's/^wait=\([0-9][0-9]*\)$/\1/p' "$flags_request" 2>/dev/null | sed -n '$p')
+     case $v in
+-    1|5|10)
++    5|10|15)
+         [ "$(settle_wait)" = "$v" ] && return 0
+         { echo "seconds=$v" > "$state/wifi-settle.conf.new" &&
+             mv -f "$state/wifi-settle.conf.new" "$state/wifi-settle.conf"; } 2>/dev/null &&
+             say "setting wait=$v: wifi-settle.conf written" ;;
+-    15)
++    1)
+         [ ! -f "$state/wifi-settle.conf" ] ||
+-            { rm -f "$state/wifi-settle.conf" 2>/dev/null && say "setting wait=15: wifi-settle.conf removed"; } ;;
++            { rm -f "$state/wifi-settle.conf" 2>/dev/null && say "setting wait=1: wifi-settle.conf removed"; } ;;
+     esac
+ }
+@@ -548,8 +510,8 @@
+ }
+
+-# The wait the daemon will use: 1, 5 or 10 from wifi-settle.conf, else 15.
++# The wait the daemon will use: 5, 10 or 15 from wifi-settle.conf, else 1.
+ settle_wait() {
+     w=$(sed -n 's/^seconds=\([0-9][0-9]*\)$/\1/p' "$state/wifi-settle.conf" 2>/dev/null | sed -n '$p')
+-    case $w in 1|5|10) echo "$w" ;; *) echo 15 ;; esac
++    case $w in 5|10|15) echo "$w" ;; *) echo 1 ;; esac
+ }
+
+@@ -565,4 +527,6 @@
+     echo "zoom=$z"
+     echo "tbt=$t"
++    if [ -f "$state/wifi-video-aggr.disabled" ]; then echo aggr=0; else echo aggr=1; fi
++    if [ -f "$state/startup-before-navi.enabled" ] && [ ! -L "$state/startup-before-navi.enabled" ]; then echo early=1; else echo early=0; fi
+     echo "wait=$(settle_wait)"
+     echo "navwait=$(nav_wait)"
+@@ -576,4 +540,8 @@
+         apply_flag zoom cluster-zoom.disabled 0
+         apply_flag tbt cluster-tbt.disabled 0
++        if [ -f "$ram/active" ] && [ ! -f "$root/jp-map-only" ]; then
++            apply_flag aggr wifi-video-aggr.disabled 0
++            apply_flag early startup-before-navi.enabled 1
++        fi
+         apply_wait
+         apply_navwait
+@@ -581,5 +549,4 @@
+     [ ! -e "$flags_request" ] || rm -f "$flags_request" 2>/dev/null
+     flag_state > "$flags_state.new" 2>/dev/null && mv -f "$flags_state.new" "$flags_state" 2>/dev/null
+-    rgd_keep
+     if small_text "$cal_tmp" && copy_if_changed "$cal_tmp" "$cal_state"; then
+         say "motion calibration kept ($(wc -l < "$cal_state" | awk '{ print $1 + 0 }') lines)"
+@@ -604,4 +571,8 @@
+     say "keeper started: $(flag_state | awk '{ s = s (NR > 1 ? " " : "") $0 } END { print s }')"
+     while :; do
++        if [ -e "$state/resetting" ] || [ -e "$ram/jp-bt-failed" ] || [ ! -e "$ram/active" ]; then
++            rm -f "$flags_state" 2>/dev/null || :
++            return 0
++        fi
+         keep_once
+         [ "${PCM4_KEEPER_ONCE:-0}" = 0 ] || return 0
+@@ -613,11 +584,14 @@
+     name) resolve_name "${2:-0}"; exit 0 ;;
+     name-source) n=$(resolve_name 0); resolve_name 0 >/dev/null; echo "$name_src ${#n}"; exit 0 ;;
++    jp-keep)
++        [ -f "$ram/active" ] && [ -d "$state" ] && [ ! -f "$state/resetting" ] &&
++            [ ! -f "$ram/jp-bt-failed" ] || exit 0
++        mkdir -p "$dir" && chmod 755 "$dir" || exit 1
++        eap_on=0
++        export EAP=0
++        [ -f "$state/keeper.disabled" ] || keeper
++        exit 0 ;;
++    start) exit 0 ;;  # USB identification, mm-ipod and guidance stay stock.
+     keep) mkdir -p "$dir" 2>/dev/null; keeper; exit 0 ;;
+-    start)
+-        mkdir -p "$dir" 2>/dev/null && chmod 755 "$dir" 2>/dev/null
+-        start_services
+-        rgd_setup
+-        [ -f "$state/keeper.disabled" ] || keeper </dev/null &
+-        ;;
+     *) say "usage: $0 start | name [WAIT] | keep"; exit 2 ;;
+ esac
+--- a/pcm4-wireless/runtime.sh
++++ b/pcm4-wireless/runtime.sh
+@@ -8,4 +8,5 @@
+ state=$prefix/mnt/persist/pcm4-wireless
+ export H="$root"
++export CP_JP_REQUIRE_STA=1 CP_STA_MONITOR=1
+ export CP_ENV_FILE="$state/unit.env"
+ export CARPLAY_SI_POLICY_PATH="$state/wireless_policy.conf"
+@@ -30,6 +31,5 @@
+ fi
+
+-running() { [ -f "$ram/active" ] && [ ! -f "$state/resetting" ]; }
+-running || exit 0
++running() { [ ! -f "$ram/jp-bt-failed" ] && [ -f "$ram/active" ] && [ ! -f "$state/resetting" ]; }
+ child=
+ identity_dir=
+@@ -38,4 +38,9 @@
+     status=$?
+     trap - 0
++    if [ -f "$ram/jp-bt-failed" ] && [ -d "$state" ] && [ ! -e "$state/resetting" ]; then
++        : > "$state/jp-quarantine" || :
++        rm -f "$state/enabled" "$state/trial.pending" || :
++        echo "JP Bluetooth fault. Wireless stopped. Restart PCM for factory services."
++    fi
+     if [ "$clear" = 1 ] && ! sh "$root/pcm4ac-firewall.sh" close; then
+         echo 'Could not clear the CarPlay PF anchor. Restart PCM.'
+@@ -50,9 +55,11 @@
+         rm -rf "$identity_dir" || status=78
+     fi
+-    rm -f "$ram/runtime.pid"
++    rm -f "$ram/runtime.pid" "$ram/jp-state" "$ram/jp-request"
+     exit "$status"
+ }
+ trap finish 0
++running || exit 0
+ trap 'exit 1' 1 2 15
++rm -f "$ram/jp-state" "$ram/jp-request"
+ echo "$$" > "$ram/runtime.pid"
+ rm -f "$ram/session.verified" "$ram/session.media" "$ram"/session.*.new
+@@ -117,11 +124,8 @@
+         echo "$label CarPlay wired iap2.cfg identity unusable; keeping the A17 identity."
+     fi
+-    # The car is named after the PCM Bluetooth name on both links (factory
+-    # name: "<name> - <family>"; see pcm4ac-iap2-align.sh). The first boot waits
+-    # up to 30 s for the HMI to report it; later boots use the kept name at
+-    # once. The name is not logged.
++    # Keep the JP name independent of the Bluetooth radio name.
+     car_name=
+     if [ -f "$root/pcm4ac-iap2-align.sh" ]; then
+-        car_name=$(sh "$root/pcm4ac-iap2-align.sh" name 30 2>/dev/null) || car_name=
++        car_name=$(sh "$root/pcm4ac-iap2-align.sh" name 0 2>/dev/null) || car_name=
+     fi
+     if [ -n "$car_name" ]; then
+@@ -132,5 +136,5 @@
+         # without a restart) and falls back to the name above.
+         export CP_CAR_NAME_FILE="$ram/car-name"
+-        echo "$label CarPlay car name set (${#car_name} bytes; PCM Bluetooth name, family suffix on the factory name, or its fallback; updated at each identification)."
++        echo "$label CarPlay car name set (${#car_name} bytes; JP default)."
+     else
+         echo "$label CarPlay car name unavailable; using the wired accessory name."
+@@ -256,44 +260,50 @@
+     echo "Runtime log rotated at ${size} bytes; the previous 3000 lines are in runtime.log.1." >> "$log"
+ }
+-# 0.8.3: an unexpected end of the runtime (the daemon died, as after a wired
+-# release on MU1101 0.8.2) no longer ends wireless for the boot. The runtime
+-# is started again, with a fresh mDNS responder and daemon, at most
+-# restart_max times in a row; a runtime that stayed up steady_polls polls
+-# (about 10 minutes) resets the count. No restart when wireless is being
+-# stopped (resetting, or active gone), on a clean end (0), when another
+-# runtime holds the lock (75) or on a configuration error (78).
+-restart_max=${PCM4_RUNTIME_RESTARTS:-3}
+-restart_delay=${PCM4_RUNTIME_RESTART_DELAY:-3}
+-steady_polls=${PCM4_RUNTIME_STEADY_POLLS:-300}
+-restarts=0
+-while :; do
+-    "$root/wireless_runtime" "$root/wireless-daemon" &
+-    child=$!
+-    ticks=0
+-    polls=0
+-    while kill -0 "$child" 2>/dev/null && running; do
+-        sleep 2
+-        running || exit 0
+-        polls=$((polls + 1))
+-        [ "$polls" -lt "$steady_polls" ] || restarts=0
+-        ticks=$((ticks + 1))
+-        [ "$ticks" -ge 5 ] || continue
+-        ticks=0
+-        rotate_log || :
+-        sh "$root/pcm4ac-firewall.sh" check || exit 78
++# JP trial. Called only after the runtime's normal firewall check succeeds.
++# Sampling does not wait for hashing or interfere with the daemon watchdog.
++jp_last=
++jp_count=0
++jp_worker=
++jp_attempts=0
++jp_sample() {
++    [ -f "$state/trial.consumed" ] && [ ! -e "$state/trial.pending" ] &&
++        [ ! -e "$state/enabled" ] && [ ! -e "$state/resetting" ] &&
++        [ ! -e "$ram/jp-bt-failed" ] && [ ! -e "$state/jp-quarantine" ] && [ -f "$ram/active" ] && [ -S "$prefix/tmp/carplay_si_control.sock" ] &&
++        [ -f "$ram/session.media" ] && [ ! -L "$ram/session.media" ] || return 1
++    IFS=' ' read -r jp_run jp_daemon jp_epoch jp_link jp_id jp_receiver jp_extra < "$ram/session.media" || return 1
++    [ "$jp_run" = "$$" ] && [ -z "$jp_extra" ] || return 1
++    for jp_value in "$jp_daemon" "$jp_epoch" "$jp_link" "$jp_id" "$jp_receiver"; do
++        case "$jp_value" in ''|0*|*[!0-9]*) return 1 ;; esac
+     done
+-    running || exit 0
+-    result=0
+-    wait "$child" || result=$?
+-    child=
+-    case $result in 0|75|78) exit "$result" ;; esac
+-    if [ "$restarts" -ge "$restart_max" ]; then
+-        echo "$label wireless runtime ended (status $result); not restarted again this boot ($restart_max restarts)."
+-        exit "$result"
+-    fi
+-    restarts=$((restarts + 1))
+-    echo "$label wireless runtime ended (status $result); restarting it ($restarts of $restart_max)."
+-    sleep "$restart_delay"
+-    running || exit 0
+-    rm -f "$ram/session.verified" "$ram/session.media" "$ram"/session.*.new
+-done
++    [ "$jp_daemon" != 1 ] && [ "$jp_receiver" != 1 ] &&
++        kill -0 "$jp_daemon" 2>/dev/null && kill -0 "$jp_receiver" 2>/dev/null || return 1
++    jp_now="$jp_run $jp_daemon $jp_epoch $jp_link $jp_id $jp_receiver"
++}
++jp_confirm() {
++    [ -z "$jp_worker" ] || {
++        if kill -0 "$jp_worker" 2>/dev/null; then return 0; fi
++        wait "$jp_worker" 2>/dev/null || :
++        jp_worker=
++    }
++    [ ! -f "$state/enabled" ] && [ "$jp_attempts" -lt 3 ] || return 0
++    if ! jp_sample; then jp_last=; jp_count=0; return 0; fi
++    if [ "$jp_last" != "$jp_now" ]; then jp_last=$jp_now; jp_count=1; return 0; fi
++    jp_count=$((jp_count + 1))
++    [ "$jp_count" -ge 3 ] && [ ! -e "${ram%/*}/.pcm4-wireless-install" ] || return 0
++    jp_count=0
++    jp_attempts=$((jp_attempts + 1))
++    echo "JP: stable wireless media, verifying session (attempt $jp_attempts)."
++    # Avoid competing with the cold media session while confirming the build.
++    if command -v nice >/dev/null 2>&1; then
++        nice -n 10 sh "$root/restore-kit/manage.sh" install "$root" "$jp_now" </dev/null &
++    else
++        sh "$root/restore-kit/manage.sh" install "$root" "$jp_now" </dev/null &
++    fi
++    jp_worker=$!
++}
++
++# Start once in the existing runtime environment. The JP supervisor
++# below only retries a confirmed installation after checking ownership.
++"$root/wireless_runtime" "$root/wireless-daemon" &
++child=$!
++@JP_SUPERVISOR@
+--- a/pcm4-wireless/manage.sh
++++ b/pcm4-wireless/manage.sh
+@@ -398,4 +398,5 @@
+     for service in $services; do
+         remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
++        files_match "$root/wired/$service" "$apps/$service" && continue
+         write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
+     done
+@@ -466,4 +467,6 @@
+         case $rel in *.awk|*.profile|*.rules) chmod 644 "$scratch/$rel" ;; *) chmod 755 "$scratch/$rel" ;; esac
+     done < "$card/payload.sha256"
++    chmod 755 "$scratch/startup"
++    chmod 644 "$scratch/startup/hmi_startup.json"
+     cp "$card/payload.sha256" "$scratch/payload.sha256"
+     verify_tree "$scratch" || fail 'Staged copies failed verification. Nothing was changed.'
+@@ -474,4 +477,5 @@
+     for service in $services; do
+         remove_interrupted_swap "$service" || fail "Could not clear the interrupted swap for $service."
++        files_match "$root/wired/$service" "$apps/$service" && continue
+         write_service "$root/wired/$service" "$apps/$service" || fail "Could not restore $service. The wired copy remains available."
+     done
+@@ -562,4 +566,19 @@
+             cancel_saved_install 'The verified wireless session ended while saving the firewall.'
+     fi
++    # Keep the upstream trial, dispatcher, live socket, process and payload
++    # checks. The installed copy additionally requires the SAME media receipt
++    # that was observed on three consecutive successful runtime checks.
++    if [ "$card" = "$root" ]; then
++        jp_record=$prefix/mnt/persist/pcm4-carplay/installed
++        [ -f "$card/pcm4ac-media-receipt" ] && [ -f "$card/pcm4ac-firewall.sh" ] &&
++            [ -f "$jp_record" ] && [ ! -L "$jp_record" ] && [ ! -L "$jp_record.new" ] &&
++            grep -q '^region=jp1102$' "$jp_record" && grep -q '^package=trial$' "$jp_record" &&
++            [ ! -e "$state/enabled" ] && [ ! -L "$state/enabled" ] && [ ! -L "$state/enabled.new" ] &&
++            [ ! -e "$state/trial.pending" ] && [ ! -e "$state/resetting" ] &&
++            [ ! -e "$ram/jp-bt-failed" ] && [ ! -e "$state/jp-quarantine" ] && [ -f "$ram/active" ] && [ -S "$prefix/tmp/carplay_si_control.sock" ] &&
++            [ -n "${3:-}" ] && [ "${receipt:-}" = "$3" ] &&
++            [ "$(session_receipt)" = "$3" ] || fail 'JP: trial or media changed. Wireless not saved.'
++    fi
++
+     echo 'Saving wireless boot preference.'
+     if ! { : > "$state/enabled.new" && mv -f "$state/enabled.new" "$state/enabled"; }; then
+@@ -573,4 +592,12 @@
+         echo 'Wireless CarPlay enabled. Restart PCM to load the saved firewall.'
+     else
++        if [ "$card" = "$root" ]; then
++            if sed 's/^package=trial$/package=full/' "$jp_record" > "$jp_record.new" &&
++                grep -q '^package=full$' "$jp_record.new" && mv -f "$jp_record.new" "$jp_record"; then
++                sync
++            else
++                echo 'JP: wireless saved, version record not refreshed. Check GEM status.'
++            fi
++        fi
+         echo 'Wireless CarPlay enabled for future boots.'
+     fi
+@@ -602,6 +629,9 @@
+         case $rel in *.awk|*.profile|*.rules) chmod 644 "$scratch/$rel" ;; *) chmod 755 "$scratch/$rel" ;; esac
+     done < "$card/payload.sha256"
++    chmod 755 "$scratch/startup"
++    chmod 644 "$scratch/startup/hmi_startup.json"
+     cp "$card/payload.sha256" "$scratch/payload.sha256"
+     verify_tree "$scratch" || fail 'Staged copies failed verification.'
++    echo jp971-public-v2 > "$scratch/jp15-all"
+     mv "$scratch" "$root"
+     scratch=
+@@ -614,4 +644,5 @@
+ mkdir -p "$state/pairing"
+ chmod 700 "$state" "$state/pairing"
++[ ! -f "$state/jp-quarantine" ] || fail 'Restore stock and restart first.'
+ echo 'Installing verified wireless boot dispatchers.'
+ for service in $services; do
+--- a/pcm4-wireless/carplay.sh
++++ b/pcm4-wireless/carplay.sh
+@@ -108,5 +108,5 @@
+ sd_backup() {
+     echo 'Copying the stock recovery files to the SD card (pcm4ac-kit/backups/).'
+-    manage backup || echo 'WARNING: the SD card copy failed; the copy on the unit is kept. Continuing.'
++    manage backup || fail 'SD recovery backup failed. Check SD1 space and write access.'
+ }
+
+@@ -268,83 +268,16 @@
+     manage test || fail 'The wireless trial could not be staged. See the lines above.'
+     write_record trial
+-    echo "STEP 1 OF 2 DONE (CarPlay v$version)."
+-    echo 'Restart PCM. Then, with USB unplugged, connect the iPhone wirelessly.'
+-    echo 'When CarPlay shows over Wi-Fi, select Install or upgrade again to'
+-    echo 'keep wireless (no further restart).'
++    [ -f "$root/jp15-all" ] && same_wireless || fail 'Combined package not verified. Restore before retrying.'
++    sync
++    echo "DONE: JP trial staged. Restart once without USB."
++    echo 'Pair in CAR and wait for automatic wireless media confirmation.'
++    echo 'No confirmation: factory USB on next boot.'
+ }
+
+ install() {
+-    current=$(wireless_state)
+-    case $current in
+-        installed)
+-            if same_wireless && [ "$(wired_state)" = current ]; then
+-                write_record full
+-                echo "CarPlay v$version is already installed. Nothing changed."
+-                return 0
+-            fi
+-            if same_wireless; then
+-                manage pause || fail 'Nothing was changed. See the lines above.'
+-                wired_install
+-            else
+-                # 0.7.0: wired first, then wireless. A failed wired step leaves the
+-                # older wired and wireless builds together, as they were; a failed
+-                # wireless step leaves the new add-on, which also reads the older
+-                # build's switch files (cn-*). Selecting Install again finishes.
+-                echo "Upgrading wireless CarPlay from v$(installed_version) to v$version."
+-                manage upgrade-check || fail 'Nothing was changed. See the lines above.'
+-                sd_backup
+-                manage pause || fail 'Nothing was changed. See the lines above.'
+-                wired_install
+-                manage upgrade ||
+-                    fail 'The wireless upgrade stopped. Wired CarPlay works; select Install or upgrade again. See the lines above.'
+-            fi
+-            write_record full
+-            echo "DONE: CarPlay v$version installed. Restart PCM once."
+-            echo 'Wireless stays enabled and paired.'
+-            ;;
+-        trial)
+-            if same_wireless && [ -f "$ram/active" ]; then
+-                echo 'Confirming the wireless trial of this boot.'
+-                manage install ||
+-                    fail 'Not confirmed yet. Connect the iPhone wirelessly until CarPlay shows, then select Install or upgrade again.'
+-                write_record full
+-                echo "DONE: CarPlay v$version is installed. No restart needed."
+-                return 0
+-            fi
+-            [ ! -f "$ram/active" ] ||
+-                fail 'A wireless trial of another build is running. Restart PCM, then select Install or upgrade again.'
+-            echo 'The last wireless trial ended without confirmation. Starting over.'
+-            manage reset
+-            first_step
+-            ;;
+-        staged)
+-            if same_wireless; then
+-                wired_install
+-                write_record trial
+-                echo 'STEP 1 IS ALREADY DONE. Restart PCM, connect the iPhone wirelessly,'
+-                echo 'then select Install or upgrade again.'
+-                return 0
+-            fi
+-            echo 'Replacing the staged trial of another build.'
+-            manage reset
+-            first_step
+-            ;;
+-        partial)
+-            echo 'Clearing an incomplete wireless installation first.'
+-            manage reset
+-            first_step
+-            ;;
+-        none) first_step ;;
+-    esac
+-}
+-
+-alt_only() {
+-    if [ "$(wireless_state)" != none ]; then
+-        echo 'Removing wireless CarPlay (Alt Screen only package).'
+-        manage reset || fail 'Wireless could not be removed. See the lines above.'
+-    fi
+-    wired_install
+-    write_record alt-screen
+-    echo "DONE: wired CarPlay, Alt Screen and CarPlay settings page v$version. Restart PCM once."
++    [ "$(wireless_state)" = none ] && [ "$(wired_state)" = stock ] &&
++        [ ! -e "$ram/active" ] && [ ! -e "$ram/jp-bt-failed" ] && [ ! -e "$state/jp-quarantine" ] ||
++        fail 'Use status. Restore the previous installation and restart before staging a new trial.'
++    first_step
+ }
+
+@@ -388,19 +321,19 @@
+             fi
+             ;;
+-        partial) echo 'Wireless CarPlay: incomplete; Install or upgrade clears it.' ;;
++        partial) echo 'Wireless CarPlay: incomplete. Use Restore stock.' ;;
+         none) echo 'Wireless CarPlay: not installed.' ;;
+     esac
+-    case $wireless in
+-        staged) echo 'Next: restart PCM, connect the iPhone wirelessly, select Install or upgrade.' ;;
+-        trial) echo 'Next: with CarPlay shown over Wi-Fi, select Install or upgrade.' ;;
+-        installed) same_wireless && [ "$(wired_state)" = current ] ||
+-            echo 'Next: Install or upgrade brings everything to this card in one step.' ;;
+-        *) echo 'Next: Install or upgrade (two steps: one restart in between).' ;;
+-    esac
++    if [ -f "$state/jp-quarantine" ] || [ -f "$ram/jp-bt-failed" ]; then
++        echo 'Service fault. Restore stock and restart PCM.'
++    elif [ "$wireless" = staged ]; then
++        echo 'Next: restart without USB. Pair in CAR and wait for wireless media confirmation.'
++    elif [ "$wireless" = trial ]; then
++        echo 'Wireless not saved. Without verification the next boot uses factory USB.'
++    fi
+ }
+
+ case $action in
+     install) install ;;
+-    alt-only) alt_only ;;
++    alt-only) exit 2 ;;
+     restore) restore ;;
+     status) status ;;
+--- a/pcm4-wireless/pcm4ac-start-ap.sh
++++ b/pcm4-wireless/pcm4ac-start-ap.sh
+@@ -33,10 +33,13 @@
+ $U coex_config /eso/telephone/coex.cfg
+
+-# pcm4ac: packet aggregation for every WMM category, video (TID 4/5) included.
+-if $U aggrpriotbl 2 255 0 255 1 255 3 255 4 255 5 255 255 255 255 255 >/dev/null 2>&1; then
+-	echo "start-ap: hotspot start (listen-before-talk $1): video aggregation table set" >> "$log" 2>/dev/null
+-	exit 0
++# JP181: preserve the R18 TID 4/5 default. Apply only while the AP is stopped.
++requested=1
++if [ -f /mnt/persist/pcm4-wireless/wifi-video-aggr.disabled ]; then requested=0; fi
++if [ "$requested" = 1 ] && $U aggrpriotbl 2 255 0 255 1 255 3 255 4 255 5 255 255 255 255 255 >/dev/null 2>&1; then
++    echo "JP181 wifi requested=1 applied=1 rc=0" >> "$log" 2>/dev/null
++    exit 0
+ fi
+-echo "start-ap: hotspot start (listen-before-talk $1): video aggregation table refused; stock table" >> "$log" 2>/dev/null
+-# disable packet aggregation for WMM video streams.
+-$U aggrpriotbl 2 255 0 255 1 255 3 255 255 255 255 255 255 255 255 255
++rc=0
++$U aggrpriotbl 2 255 0 255 1 255 3 255 255 255 255 255 255 255 255 255 || rc=$?
++echo "JP181 wifi requested=$requested applied=0 rc=$rc" >> "$log" 2>/dev/null
++exit "$rc"
+--- a/pcm4-wireless/pcm4ac-wifi-ap.sh
++++ b/pcm4-wireless/pcm4ac-wifi-ap.sh
+@@ -85,5 +85,5 @@
+     $link_cmd "$overlay" "$target" 2>/dev/null || { say "link over start-ap.sh failed; stock kept"; return 0; }
+     if same_file "$target" "$overlay"; then
+-        say "start-ap.sh overlay active (video aggregation table at each hotspot start)"
++        say "start-ap.sh overlay active (video bundling checked at each hotspot start)"
+     else
+         say "start-ap.sh overlay did not take; stock kept"
+--- a/pcm4-wireless/pcm4ac-firewall.sh
++++ b/pcm4-wireless/pcm4ac-firewall.sh
+@@ -46,4 +46,40 @@
+         if [ "$status" = 0 ]; then
+             detail=$(sh "$root/saved-readback.sh" "$mode" 2>&1) || status=$?
++            if [ "$status" = 0 ] && [ "$detail" = 'JP22 verifier status=1' ]; then
++                echo "$detail" >&2
++            fi
++            jp19_detail() {
++                case "$detail" in
++                    'Could not verify the CarPlay anchor attachment in the PF root rules.') jp19_code=1 ;;
++                    'PF root rules changed since trial startup.') jp19_code=2 ;;
++                    'The saved CarPlay anchor has unexpected rules.') jp19_code=3 ;;
++                    'PF CarPlay anchor rules changed during the trial.') jp19_code=4 ;;
++                    *'readback timed out'*) jp19_code=5 ;;
++                    *'readback is empty.'*) jp19_code=6 ;;
++                    *'readback failed'*) jp19_code=7 ;;
++                    *) jp19_code=8 ;;
++                esac
++                echo "JP19 monitor phase=$1 rc=$2 reason=$jp19_code" >&2
++            }
++            if [ "$mode" = monitor ] && [ "$status" != 0 ]; then
++                jp19_detail 1 "$status"
++            fi
++            if [ "$mode" = monitor ] && [ "$status" = 1 ] &&
++                [ "$detail" = 'Could not verify the CarPlay anchor attachment in the PF root rules.' ]; then
++                echo "JP18 PF rechecking" >&2
++                # Avoid reading the same transient root snapshot twice.
++                # No delay/retry on a known anchor or baseline mismatch.
++                sleep 1 || exit 1
++                jp18_status=0
++                detail=$(sh "$root/saved-readback.sh" monitor 2>&1) || jp18_status=$?
++                if [ "$jp18_status" = 0 ]; then
++                    status=0
++                    echo "JP18 PF verified" >&2
++                else
++                    jp19_detail 2 "$jp18_status"
++                    echo "JP18 PF refused rc=$jp18_status" >&2
++                    exit 1
++                fi
++            fi
+         fi
+         if [ -n "$detail" ] && { [ "$status" != 75 ] || [ ! -f "$warning" ]; }; then
+--- a/pcm4-wireless/saved-readback.sh
++++ b/pcm4-wireless/saved-readback.sh
+@@ -166,5 +166,13 @@
+     exit 0
+ fi
+-files_match "$work/anchor" "$ram/filter.applied" || {
++jp22_same() {
++    files_match "$work/anchor" "$ram/filter.applied" && return 0
++    [ "$mode" = monitor ] && [ -s "$work/anchor" ] &&
++        [ -s "$ram/filter.applied" ] && [ ! -L "$ram/filter.applied" ] || return 1
++    files_match "$work/anchor" "$ram/filter.applied" &&
++        files_match "$work/anchor" "$ram/filter.applied" || return 1
++    echo 'JP22 verifier status=1' >&2
++}
++jp22_same || {
+     echo 'PF CarPlay anchor rules changed during the trial.' >&2
+     exit 1

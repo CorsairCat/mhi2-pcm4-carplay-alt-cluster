@@ -1,0 +1,35 @@
+# JP181 optional order. Preserve the factory directory for all other installs.
+PCM4_STARTUP_DIR=$BASE_DIR/lsd
+jp181_root=/mnt/app/root/pcm4-wireless
+jp181_state=/mnt/persist/pcm4-wireless
+jp181_cfg=$jp181_root/startup/hmi_startup.json
+jp181_requested=0
+jp181_applied=0
+jp181_reason=0
+rm -f /tmp/pcm4-jp181-early /tmp/pcm4-carplay-app-started 2>/dev/null || :
+if [ -f "$jp181_state/startup-before-navi.enabled" ] && [ ! -L "$jp181_state/startup-before-navi.enabled" ]; then
+    jp181_requested=1
+    jp181_reason=1
+    if [ -f "$jp181_state/enabled" ] && [ ! -e "$jp181_state/resetting" ] &&
+        [ ! -e "$jp181_root/jp-map-only" ] && [ ! -L "$jp181_root/jp15-all" ] &&
+        [ "$(cat "$jp181_root/jp15-all" 2>/dev/null)" = jp971-public-v2 ] &&
+        [ ! -e "$DEV_ACTIVATED" ] && [ ! -e "$BASE_DIR/lsd/hmi_startup.json" ] &&
+        [ ! -L "$BASE_DIR/lsd/hmi_startup.json" ] && [ -f "$LSD_DIR/lsd.jxe" ]; then
+        jp181_reason=2
+        jp181_size=$(ls -lL "$LSD_DIR/lsd.jxe" 2>/dev/null | awk 'NR==1 {print $5}' 2>/dev/null)
+        if [ "$jp181_size" = @SIZE@ ] && [ ! -L "$jp181_root/startup" ] &&
+            [ -f "$jp181_cfg" ] && [ ! -L "$jp181_cfg" ] && [ -r "$jp181_cfg" ] &&
+            [ ! -L "$jp181_root/pcm4-verify" ] &&
+            "$jp181_root/pcm4-verify" "$jp181_cfg" @SHA@ >/dev/null 2>&1; then
+            jp181_reason=3
+            if (umask 022; set -C; echo 1 > /tmp/pcm4-jp181-early) 2>/dev/null; then
+                PCM4_STARTUP_DIR=$jp181_root/startup
+                jp181_applied=1
+                jp181_reason=0
+            fi
+        fi
+    fi
+fi
+(umask 022; rm -f /tmp/pcm4-startup-order && set -C &&
+    echo "JP181 startup requested=$jp181_requested applied=$jp181_applied reason=$jp181_reason" > /tmp/pcm4-startup-order) 2>/dev/null || :
+VMOPTIONS="$VMOPTIONS -Dipl.config.dir.hmi_startup=$PCM4_STARTUP_DIR"
