@@ -1157,7 +1157,7 @@ def replace_wired_lsd(files, record):
 # file but the add-on jar and lsd.sh is this card's own (same base card,
 # library and renderer on every profile), so the wired installer knows only:
 # this card's files and their stock originals (wired/full/manifest), the add-on
-# jars in hmi_known_addon_sha256 (0.7.7 on), the 0.7.7-0.7.17 and 0.7.18-0.8.4
+# jars in hmi_known_addon_sha256 (0.7.7 on), the 0.7.7-0.7.17, 0.7.18-0.8.4 and 0.8.5
 # lsd.sh, and any wired_lib/runtime_known_sha256 entry. An older install stops
 # at the wired step ("Unknown modified file") with nothing changed; its own
 # card or the restore card restores it.
@@ -1174,7 +1174,8 @@ def floor_registry(files, conf):
     for key, path in (("hmi_known_addon_sha256", jar), ("wired_lib_known_sha256", WIRED_LIB_PATH),
                       ("wired_runtime_known_sha256", "/mnt/app/root/pcm4-projection/pcm4-projection-runtime")):
         allowed |= {(path, value) for value in conf[key].split(",") if value}
-    allowed |= {(WIRED_LSD_PATH, WIRED_LSD_0617), (WIRED_LSD_PATH, WIRED_LSD_0718)}
+    # 0.8.6: the 0.8.5 lsd.sh is now an older install too (Navigation start wait removed).
+    allowed |= {(WIRED_LSD_PATH, WIRED_LSD_0617), (WIRED_LSD_PATH, WIRED_LSD_0718), (WIRED_LSD_PATH, WIRED_LSD_085)}
     registry, rmode = files[REGISTRY]
     kept, dropped = [], 0
     for line in registry.decode().splitlines():
