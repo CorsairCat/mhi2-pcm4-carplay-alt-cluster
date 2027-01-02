@@ -192,7 +192,7 @@ public final class Pcm4acPageTest {
         com.elektrobit.hmi.widgets.core.renderer.ImageRenderer fr = (com.elektrobit.hmi.widgets.core.renderer.ImageRenderer)fade.getRenderer();
         check(fade.getWidgetName().equals("pcm4ac-page-fade") && fade.getX() == 0 && fade.getY() == 50 && fade.getWidth() == 800
             && fade.getHeight() == 360 && fr.scaleMode == 1 && fr.scaleY == 360f && fr.ids.length == 1 && fr.ids[0] == 1100203
-            && fr.getBitmapWidths()[0] == 800 && fr.getBitmapHeights()[0] == 1 && root.getChildren().size() == 10 + L
+            && fr.getBitmapWidths()[0] == 800 && fr.getBitmapHeights()[0] == 1 && root.getChildren().size() == 9 + L
             && root.getChildren().indexOf(fade) == 1 + L, "own fade " + root.getChildren().indexOf(fade));
         /* 0.7.23: explicit depths keep the cockpit behind the page rows whatever the
          * attach order (default 10 in front; stock backgrounds 500 behind). */
@@ -347,7 +347,7 @@ public final class Pcm4acPageTest {
         ScreenWidget plain = stock();
         p = page(plain);
         check(p.cockpit == null && Pcm4acPage.Cockpit.note.equals("cockpit off: fade bitmaps absent")
-            && plain.getChildren().size() == 10, "fade bitmap missing: stock tree (four popups)");
+            && plain.getChildren().size() == 9, "fade bitmap missing: stock tree (three popups)");
         p.show();
         check(Pcm4acPage.find(plain, "carImage").isVisible() && p.open && Pcm4acPage.find(plain, "gradientOverlay").isVisible()
             && Pcm4acPage.find(plain, "pcm4ac-page-fade") == null, "fade bitmap missing: stock picture, CAR fade untouched");
@@ -888,7 +888,7 @@ public final class Pcm4acPageTest {
             redrawCheck(panel);
             /* No stock bitmap files: no cockpit, the 0.6.1 look, the stock tree as it was. */
             check(panel.cockpit == null && Pcm4acPage.Cockpit.note.startsWith("cockpit off: bitmap")
-                && root.getChildren().size() == 10 && root.getChildren().get(1) == car, "no cockpit without bitmaps (four popups)");
+                && root.getChildren().size() == 9 && root.getChildren().get(1) == car, "no cockpit without bitmaps (three popups)");
             check(((Label)Pcm4acPage.find(root, "screenTitleLabel")).getText().equals("CarPlay settings"), "title");
             String[] names = { "Vehicle data", "Car app", "Motion data", "Map zoom", "Turn guidance", "Wi-Fi video bundling" };
             for (int i = 0; i < 6; i++) {
