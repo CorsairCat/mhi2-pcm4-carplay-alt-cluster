@@ -232,14 +232,14 @@ static void full(int six_refused)
     CHECK(stub.nv_writes >= 3 && !strcmp(stub.nv_name, "MPL5") && stub.nv_rate == 48000 && stub.nv_bytes == 2);
     CHECK(stub.type_calls == 1 && stub.type_last == 1);   /* media route claimed once */
     if (!six_refused) {
-        /* 5.1.2 folded to 5.1: L R C LFE/2 Ls+TFL/2 Rs+TFR/2, mask 0xFC. */
-        static const float want[6] = { 0.10f, 0.20f, 0.30f, 0.20f, 0.60f, 0.80f };
+        /* 5.1.2 folded to 5.1: L+Ltm/2 R+Rtm/2 C LFE Ls+Ltm/2 Rs+Rtm/2, mask 0xFC. */
+        static const float want[6] = { 0.20f, 0.40f, 0.30f, 0.40f, 0.60f, 0.80f };
         CHECK(stub.nv_channels == 6 && stub.nv_mask == 0xFC && stub.nv_meta_rate == 48000);
         for (i = 0; i < 12; ++i) CHECK(stub.nv_first[i] == cp103_s16(want[i % 6]));
     } else {
         CHECK(stub.nv_channels == 2 && stub.nv_mask == 0xC0);
-        CHECK(stub.nv_first[0] == cp103_s16(0.7071f * (0.10f + 0.7071f * 0.30f + 0.7071f * 0.60f)));
-        CHECK(stub.nv_first[1] == cp103_s16(0.7071f * (0.20f + 0.7071f * 0.30f + 0.7071f * 0.80f)));
+        CHECK(stub.nv_first[0] == cp103_s16(0.7071f * (0.20f + 0.7071f * 0.30f + 0.7071f * 0.60f)));
+        CHECK(stub.nv_first[1] == cp103_s16(0.7071f * (0.40f + 0.7071f * 0.30f + 0.7071f * 0.80f)));
         close(fd);
         cp_spatial103_teardown(session, NULL);
         CHECK(stub.nv_open == 0);

@@ -105,11 +105,25 @@ Offer (in preference order): APAC 48 kHz 5.1.2, APAC 48 kHz 5.1, AAC-LC 48 kHz
 stereo. Without the decoder library only AAC-LC stereo is offered; without an
 AAC decoder nothing is offered.
 
-- APAC 5.1.2 → decoded to 8 float channels → fold to 5.1 with the upstream
-  helper (`spatial_downmix.c`, used unchanged) → S16, 6 channels, mask `0xFC`.
-  Note: the upstream helper mixes each height channel at half level into the
-  surround channel of the same side and halves the LFE; it does not move the
-  heights to the front pair.
+- APAC 5.1.2 → decoded to 8 float channels → our fold to 5.1
+  (`cp103_fold_512` in `spatial103_core.h`) → linked limiter → S16, 6
+  channels, mask `0xFC`. Layout `0x00c20008` is L R C LFE Ls Rs Ltm Rtm
+  (Apple's public CoreAudio header): the heights are top-middle. Each height
+  goes at 0.5 into the front and 0.5 into the surround of its side (equal
+  split, −3 dB height power, the same total as the Dolby AC-4 default fold);
+  centre and LFE pass at unity. Layout `0x00b80008` (C L R Ls Rs LFE Vhl Vhr)
+  is reordered and folded the same way; any other 8-channel layout is refused.
+  Upstream's helper (heights only into the surrounds, LFE halved) is no longer
+  used for 5.1.2: it gave 5.1.2 tracks 6 dB less bass than 5.1 tracks.
+- Linked limiter on all six-channel output: one gain for the whole 1024-frame
+  block (the block is complete before it is written, so no extra latency),
+  ceiling 0.98, 64-frame ramp, ~150 ms recovery. `limiter blocks= limited=
+  min_gain=` is logged when the player stops.
+- Channel statistics, once per stream after ~30 s of multichannel audio, in
+  the decoder's own order: level, share of energy below ~120 Hz (the LFE is
+  near 100 %) and the correlation of the pairs that separate fronts,
+  surrounds and heights (`channel stats layout=…` lines). The 8-channel order
+  has never been measured; these lines confirm it from the first car log.
 - APAC 5.1 → decoder order (C L R Ls Rs LFE) reordered to L R C LFE Ls Rs → S16.
 - AAC-LC stereo → `nvmedia_aac.c` → stereo, mask `0xC0`, no upmix.
 
@@ -169,9 +183,11 @@ Built and host-tested; not car-tested.
 - Settings page: "Spatial audio (5.1, BOSE/Burmester)", after "CarPlay before
   navigation". Disabled with "Not available on this PCM version" unless the
   keeper reports `spatialok=1`. Applies at the next CarPlay session.
-- 5.1.2 to 5.1 uses upstream's helper unchanged: each height channel goes at
-  half level into the surround of its side and the LFE is halved; fronts and
-  centre are not touched.
+- 5.1.2 to 5.1: heights split equally into front and surround of their side,
+  LFE and centre at unity, then the linked limiter (see above). To check in
+  the car: `layout=` of the first 5.1.2 item, the channel statistics, bass on
+  the same track in 5.1.2 and 5.1, each channel from the right speaker, and
+  `limited=` over a few Atmos albums (expected near zero).
 
 Not implemented: loudness normalisation from the stream's per-item gain
 values, exact start at the anchor's network time (playback starts when the
