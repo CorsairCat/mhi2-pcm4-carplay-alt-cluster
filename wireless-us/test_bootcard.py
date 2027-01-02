@@ -406,7 +406,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     if unit / "mnt/app/armle/sbin/uaputl" in originals:
         assert "uaputl: stock file restored." in log, log
         checks.append("restore at boot put the stock uaputl back")
-    connman = apps / "connectionmanager"
+    connman = unit / "mnt/app/eso/bin/apps/connectionmanager"
     if connman in originals and hashlib.sha256(originals[connman].read_bytes()).hexdigest()[:8] in (
             "040b5370", "5995c1bb", "1a0d8fcf"):
         assert "connectionmanager: stock file restored." in log, log
