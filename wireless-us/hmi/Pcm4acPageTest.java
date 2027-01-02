@@ -865,8 +865,8 @@ public final class Pcm4acPageTest {
             check(panel.getX() == 319 && panel.getWidth() == 481 && panel.getChildren().size() == Pcm4acPage.ORDER.length, "list place");
             for (int i = 0; i < Pcm4acPage.ORDER.length; i++)
                 check(panel.getChildren().get(i) == panel.rows[Pcm4acPage.ORDER[i]], "order " + i);
-            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 16
-                && Pcm4acPage.ROWS == 16, "Connect Wireless CarPlay first, no Back item");
+            check(panel.getChildren().get(0) == panel.rows[Pcm4acPage.PAIR] && Pcm4acPage.ORDER.length == 15
+                && Pcm4acPage.ROWS == 15, "Connect Wireless CarPlay first, no Back item");
             check(panel.status.getParent() == Pcm4acPage.find(root, "titleBar") && panel.popup.getParent() == root, "status, popup attached");
             check(!panel.status.isVisible() && !panel.popup.isVisible(), "hidden until opened");
             de.audi.atip.base.IFrameworkAccess savedFramework = Widget.framework;
