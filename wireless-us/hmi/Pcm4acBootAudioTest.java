@@ -97,6 +97,12 @@ public final class Pcm4acBootAudioTest implements Opcodes {
         require(Pcm4acBootAudio.decideScreen(1) == 1, "radio stays");
         require(Pcm4acBootAudio.decideScreen(48) == 48, "CarPlay audio id is not a screen remap");
         require(Pcm4acBootAudio.decideScreen(-1) == -1, "none stays");
+        // E (0.8.5-rc4): Home only for the last session ending on the CarPlay screen during start-up.
+        require(Pcm4acBootAudio.homeOnEnd(true, false, 43), "end during start-up on CarPlay -> Home");
+        require(!Pcm4acBootAudio.homeOnEnd(true, true, 43), "after start-up stock decides");
+        require(!Pcm4acBootAudio.homeOnEnd(true, false, 40), "already Home");
+        require(!Pcm4acBootAudio.homeOnEnd(true, false, 7), "another screen stays");
+        require(!Pcm4acBootAudio.homeOnEnd(false, false, 43), "another session still live");
         require(Pcm4acBootAudio.NS == 20547 && Pcm4acBootAudio.MARKER_KEY == 1295253508, "marker key");
         require(Pcm4acBootAudio.ENABLED.getPath().equals("/mnt/app/root/pcm4-wireless/pcm4ac-boot-audio-handback"), "gate path");
         System.out.println("PASS: boot audio decisions (A, S, marker, B)");

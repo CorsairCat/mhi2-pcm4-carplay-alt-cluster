@@ -44,6 +44,16 @@ import java.util.Hashtable;
  * screen again when the phone connects. Every boot with the switch file, whatever
  * the last session was (a wired phone then shows Home for a few seconds).
  *
+ * E (0.8.5-rc4, session end during start-up): from 0.8.5 CarPlay (wired or
+ * wireless) can start before the stock HMI start-up finishes. While start-up
+ * runs, StartupManager's StartupFilter discards the state-machine event that
+ * leaves the CarPlay screen when a session ends, so the screen stayed on an
+ * empty CarPlay page (MU1101 0.8.5-rc3 boot 3: cable out at 38.6 s, Home only
+ * at 59.0 s). When the last live session ends before /tmp/startupFinishedFlag
+ * exists and the screen app is CarPlay (43), E queues Home (40) through
+ * LastmodeHandler.enqueueLastmodeChange(-1, 40), the call StartupManager.
+ * requestAppStart makes; stock picks Home for a session end on every log.
+ *
  * Everything is off unless the profile's runtime marker file exists. Every
  * entry point catches Throwable and leaves stock behaviour.
  */
@@ -75,6 +85,10 @@ public final class Pcm4acBootAudio {
     static final int DSI_STARTED = 2;
 
     private static volatile FwServices fw;
+    /** E: the stock handler restoreLastmode runs on (kept from boot()). */
+    private static volatile LastmodeHandler lastmode;
+    /** E: the stock start-up flag (the one the daemon and our threads wait for). */
+    static File startupFlag = Pcm4acSmiProbe.STARTUP;
     private static final Hashtable liveWireless = new Hashtable();
     private static final Hashtable liveOther = new Hashtable();
     private static boolean sessionSeen;
@@ -104,6 +118,11 @@ public final class Pcm4acBootAudio {
         return saved == CARPLAY_SCREEN ? HOME : saved;
     }
 
+    /** E: queue Home for this session end? */
+    static boolean homeOnEnd(boolean lastEnded, boolean startupDone, int screen) {
+        return lastEnded && !startupDone && screen == CARPLAY_SCREEN;
+    }
+
     /** Marker after a CarPlay focus change; MISSING = leave it. */
     static int markerFor(boolean focus, boolean wirelessLive, boolean otherLive) {
         if (!focus) return MARKER_CLEAR;
@@ -127,6 +146,7 @@ public final class Pcm4acBootAudio {
                 return saved;
             }
             fw = services;
+            lastmode = handler;
             if (!isCarPlay(saved)) {
                 log("A: saved=" + saved + " not CarPlay; stock");
                 return saved;
@@ -175,6 +195,7 @@ public final class Pcm4acBootAudio {
             boolean wireless = Pcm4acWirelessFix.isWireless(control);
             boolean live = state == DSI_CONNECTED || state == DSI_STARTED;
             boolean held;
+            boolean lastEnded = false;
             synchronized (Pcm4acBootAudio.class) {
                 if (live) {
                     if (!sessionSeen) log("B: off, " + (wireless ? "wireless" : "wired") + " session dsi-state " + state);
@@ -182,16 +203,41 @@ public final class Pcm4acBootAudio {
                     (wireless ? liveWireless : liveOther).put(control, Boolean.TRUE);
                     (wireless ? liveOther : liveWireless).remove(control);
                 } else {
-                    liveWireless.remove(control);
-                    liveOther.remove(control);
+                    boolean was = liveWireless.remove(control) != null;
+                    was = liveOther.remove(control) != null || was;
+                    lastEnded = was && liveWireless.isEmpty() && liveOther.isEmpty();
                 }
                 held = focused;
             }
+            if (lastEnded) endedEarly(wireless, state);
             // CarPlay audio already held when the session goes live (resume).
             if (live && held) update(markerFor(true, wireless, !wireless), null, wireless ? "wireless session live" : "wired session live", true);
         } catch (Throwable ignored) {
             // Stock state handling runs regardless.
         }
+    }
+
+    /** E: off the stock call stack, like release(). */
+    private static void endedEarly(final boolean wireless, final int state) {
+        final LastmodeHandler handler = lastmode;
+        if (handler == null || startupFlag.exists()) return;
+        Thread worker = new Thread("PCM4-early-end") {
+            public void run() {
+                try {
+                    boolean done = startupFlag.exists();
+                    int screen = handler.getLastmode(-1);
+                    boolean home = homeOnEnd(true, done, screen);
+                    log("E: " + (wireless ? "wireless" : "wired") + " session ended (dsi-state " + state
+                        + ") startup-finished=" + done + " screen=" + screen
+                        + (home ? " -> Home" : " -> stock"));
+                    if (home) handler.enqueueLastmodeChange(-1, HOME);
+                } catch (Throwable error) {
+                    log("E: failed " + error.getClass().getName());
+                }
+            }
+        };
+        worker.setDaemon(true);
+        worker.start();
     }
 
     // ---- focus: TerminalModeBapCombi$AudioStateListener.audioFocusChanged
