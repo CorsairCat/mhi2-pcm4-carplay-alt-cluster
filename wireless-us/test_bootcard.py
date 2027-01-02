@@ -5,7 +5,7 @@
 
 Installs CARD as test_combined.py does (GEM Install or upgrade, trial then
 enabled) and runs the INSTALLED pcm4-bootcard.sh with a host clock hook:
-no card, cards that appear late (0.6.12: watched until 600 s), the log card (0.7.14: five snapshots to 15 min, privacy,
+no card, cards that appear late (0.6.12: watched until 600 s), the log card (0.8.5-rc5: 17 snapshots to 2 h, privacy,
 20-boot rotation, removal before 3 min, read-only and remounted cards), the
 restore card (read-only, then restore from the installed files, then later
 boots). Outside the restore, nothing under the unit's flash may change.
@@ -25,6 +25,9 @@ import tempfile
 from zipfile import ZipFile
 
 MAC = "a4:b1:c2:d3:e4:f5"
+# 0.8.5-rc5 snapshot schedule (pcm4-bootcard.sh log_times).
+LOG_TIMES = [60, 180, 300, 600, 900, 1200, 1500, 1800] + list(range(2400, 7201, 600))
+LAST = LOG_TIMES[-1]
 
 
 def tree(path, skip=("ramdisk", "tmp", "fs")):
@@ -237,17 +240,16 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "t=60s no request 60s after the card appeared" in out and not (slot / "pcm4ac-kit").exists(), out
     checks.append("card without request")
 
-    # 4. Log card at boot: five snapshots (0.7.14: 1, 3, 5, 10, 15 min) with Collect's privacy.
+    # 4. Log card at boot: snapshots at 1, 3 min, every 5 min to 30, every 10 to 2 h (rc5), with Collect's privacy.
     card("pcm4-log.txt")
     out = boot()
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
-    assert names == ["callbacks-hook.txt", "display-060s.txt", "display-180s.txt", "display-300s.txt",
-                     "display-600s.txt", "display-900s.txt", "hmi-log.txt",
-                     "hmi-threads-120s.txt", "runtime.txt", "snap-060s.txt", "snap-180s.txt", "snap-300s.txt",
-                     "snap-600s.txt", "snap-900s.txt", "startup-log.txt", "wifi-ap.txt"], names
+    assert names == sorted(["callbacks-hook.txt", "hmi-log.txt", "hmi-threads-120s.txt", "runtime.txt",
+                            "startup-log.txt", "wifi-ap.txt"]
+                           + [f"{kind}-{when:03d}s.txt" for kind in ("display", "snap") for when in LOG_TIMES]), names
     # 0.8.0-rc3: the hotspot marker at each snapshot (the last one written wins the file).
-    assert "hotspot marker at 900s: started" in (folder / "wifi-ap.txt").read_text()
+    assert f"hotspot marker at {LAST}s: started" in (folder / "wifi-ap.txt").read_text()
     calls = (folder / "callbacks-hook.txt").read_text()
     assert "auto-deactivate skipped" in calls and "stale device-gone dropped id <id>" in calls, calls
     assert "Alice" not in calls and "460001234567890" not in calls and "Main Street" not in calls, calls
@@ -270,7 +272,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     dmdt.write_text('#!/bin/sh\necho "dmdt $1"\n')
     env = dict(env, PCM4_BOOTCARD_DMDT_SHA256=hashlib.sha256(dmdt.read_bytes()).hexdigest())
     flash = tree(unit)
-    checks.append("log card: 5 snapshots to 15 min, privacy, callbacks/hook, dmdt gc/gs bounded")
+    checks.append("log card: 17 snapshots to 2 h, privacy, callbacks/hook, dmdt gc/gs bounded")
 
     # 4b. 0.7.5 start-up trace. The ring loses its early lines at 30 s and has
     # later ones: startup-log.txt keeps every line once, in order, without
@@ -322,7 +324,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     out = boot(f'[ "$t" != 100 ] || mv "{slot}" "{work}/removed"\n')
     removed = work / "removed/pcm4ac-kit/bootlogs/boot-0001"
     assert (removed / "snap-060s.txt").is_file() and not (removed / "snap-180s.txt").exists()
-    assert "gone at 180s" in out and "gone at 900s" in out and not slot.exists(), out
+    assert "gone at 180s" in out and f"gone at {LAST}s" in out and not slot.exists(), out
     shutil.rmtree(work / "removed")
     checks.append("removed before 3 min")
 
@@ -335,7 +337,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "t=120s pcm4-log.txt found but the card is read-only: no logs" in out, out
     assert not (slot / "pcm4ac-kit").exists() and not (gate / "staged").exists(), out
     out = boot(mount=f'[ "$1" = "{slot}" ] && chmod 755 "$1"\n')
-    assert "logging done" in out and (slot / "pcm4ac-kit/bootlogs/boot-0001/snap-900s.txt").is_file(), out
+    assert "logging done" in out and (slot / f"pcm4ac-kit/bootlogs/boot-0001/snap-{LAST}s.txt").is_file(), out
     assert "retrying" not in out, out
     shutil.rmtree(slot / "pcm4ac-kit")
     # 0.6.14: read-only at boot, writable at 90 s (as on the CN unit): the
@@ -348,7 +350,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     assert "logging done" in out and not (gate / "staged").exists(), out
     names = sorted(p.name for p in folder.iterdir())
-    assert "snap-060s.txt" in names and "display-060s.txt" in names and "snap-900s.txt" in names, names
+    assert "snap-060s.txt" in names and "display-060s.txt" in names and f"snap-{LAST}s.txt" in names, names
     # The request removed while waiting: given up, nothing written.
     shutil.rmtree(slot / "pcm4ac-kit")
     slot.chmod(0o555)
@@ -655,14 +657,14 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     out = boot()
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
-    assert "snap-900s.txt" in names and "display-900s.txt" in names and "logging done" in out, (names, out)
+    assert f"snap-{LAST}s.txt" in names and f"display-{LAST}s.txt" in names and "logging done" in out, (names, out)
     snap = (folder / "snap-060s.txt").read_text()
     assert "Alt Screen only (wired CarPlay, no wireless) v0." in snap and "the wired copy v0." in snap, snap
     assert "wireless CarPlay: not installed" in snap and "present /mnt/app/root/pcm4-projection/enabled" in snap, snap
     assert "HMI add-on jar: this version" in snap and "result=ready" in snap, snap
     assert "pcm4-wireless/" not in snap and "trial.pending" not in snap, snap
     assert tree(unit) == flash
-    checks.append("log card: 5 snapshots, wireless sections skipped")
+    checks.append("log card: all snapshots, wireless sections skipped")
     card_files("pcm4-restore.txt")
     out = boot()
     assert not (slot / "pcm4-restore.txt").exists() and (slot / "pcm4-restore-done.txt").is_file(), out

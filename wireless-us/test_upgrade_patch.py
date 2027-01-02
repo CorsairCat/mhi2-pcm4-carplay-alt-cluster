@@ -58,7 +58,9 @@ def scenario(old_card, new_card, firmware, stock_dir, work, legacy_card=None):
             with ZipFile(legacy_card) as archive:   # the unit model exists; only the card
                 menu = archive.read("esd/Launcher-sda0.esd")
                 archive.extractall(legacy_sd)
-            assert b'label "Restore stock"' in menu and b"Install" not in menu, menu
+            # No install item ("Installed version and next step" stays).
+            assert b'label "Restore stock"' in menu and b"pcm4-carplay-install.sh" not in menu \
+                and b'label "Install or upgrade' not in menu, menu
             for script in ("pcm4-carplay-install.sh", "pcm4-carplay-alt-only.sh", "pcm4-wireless-backup.sh"):
                 assert not (legacy_sd / "esd/scripts" / script).exists(), script
             run(legacy_sd, environment, "restore", ("DONE: CarPlay files are back to stock.",))

@@ -49,6 +49,8 @@ public final class Pcm4acWirelessFix {
     private static final Hashtable wireless = new Hashtable();
     private static final Hashtable machines = new Hashtable();
     private static final Hashtable live = new Hashtable();
+    /** rc5: wireless controls whose SI session went live and has since ended. */
+    private static final Hashtable ended = new Hashtable();
     private static final Hashtable pending = new Hashtable();
     /** Addresses whose stock popup was left on screen and not yet answered (0.6.12). */
     private static final Hashtable asking = new Hashtable();
@@ -141,6 +143,7 @@ public final class Pcm4acWirelessFix {
             if (state == DSI_CONNECTED || state == DSI_STARTED) {
                 Integer value = new Integer(state);
                 live.put(control, value);
+                ended.remove(control);
                 machines.put(control, machine);
                 session(control, true);
                 if (dropsConnected(current)) {
@@ -155,7 +158,7 @@ public final class Pcm4acWirelessFix {
                     note("dsi-state " + state + " in " + current);
                 }
             } else {
-                live.remove(control);
+                if (live.remove(control) != null) ended.put(control, Boolean.TRUE);
                 pending.remove(control);
                 session(control, false);
                 note("dsi-state " + state + " in " + current + "; SI session not live");
@@ -477,12 +480,41 @@ public final class Pcm4acWirelessFix {
         }
     }
 
-    /** Replaces deactivateDevice() in AutomaticDeviceActivator's readyForActivation handlers. */
+    /** rc5: let stock deactivate a wireless entry? Only after its session ended. */
+    static boolean releaseEnded(boolean wasEnded, boolean isLive, boolean isPending) {
+        return wasEnded && !isLive && !isPending;
+    }
+
+    /** rc5 evidence: connection type and the address digest the dsi lines print. */
+    static String describe(TMDeviceControl control) {
+        try {
+            String address = control.getTmDevice().getUniqueID().address;
+            StateMachine machine = (StateMachine) machines.get(control);
+            return "[addr=" + Pcm4acSmiProbe.address(address) + (machine == null ? "" : " state=" + stateName(machine)) + "]";
+        } catch (Throwable error) {
+            return "[?]";
+        }
+    }
+
+    /** Replaces deactivateDevice() in AutomaticDeviceActivator's readyForActivation handlers.
+     * A wireless phone is kept while it is being admitted (no session yet) or while its
+     * session is live: stock deactivation there sent disconnectDevice to SI and tore the
+     * admitted session down. rc5: once its session has ended, stock deactivation runs.
+     * Kept active, the ended entry held the HMI's active-phone slot, so a cable plugged
+     * in during wireless CarPlay started wired CarPlay in SI with no CarPlay screen or
+     * icon (MU1101 0.8.5-rc4 boot 3, 71.7 s). */
     public static void autoDeactivate(TMDeviceControl control) {
         if (isWireless(control)) {
-            note("automatic deactivateDevice skipped for wireless CarPlay");
+            if (releaseEnded(ended.get(control) != null, live.get(control) != null, pending.get(control) != null)) {
+                ended.remove(control);
+                note("automatic deactivateDevice for ended wireless CarPlay " + describe(control) + " (stock)");
+                control.deactivateDevice();
+                return;
+            }
+            note("automatic deactivateDevice skipped for wireless CarPlay " + describe(control));
             return;
         }
+        note("automatic deactivateDevice " + describe(control) + " (stock)");
         if (bootWired(control)) return;
         control.deactivateDevice();
     }

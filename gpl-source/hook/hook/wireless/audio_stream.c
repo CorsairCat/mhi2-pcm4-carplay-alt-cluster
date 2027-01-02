@@ -5,6 +5,8 @@
 #include "audio_queue.h"
 #include "media.h"
 #include "stock210_abi.h"
+#include "mainhigh_control.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #ifndef HOOK_AUDIO
@@ -30,6 +32,37 @@ struct stream {
     int16_t input_pcm[960];
 };
 static struct stream streams[AUDIO_STREAMS];
+/* rc5: media.c; the main-high (102) stream's retransmit counters, 0 if none. */
+int cp_media_audio_retx(void *jitter,struct cp_mh_stats *out);
+/* rc5: retransmit counters at each stream's last audio line. Only the thread
+ * that claimed a period under rx_lock reports it; this lock keeps the table. */
+static struct { void *jitter; struct cp_mh_stats at; } retx_logged[AUDIO_STREAMS];
+static pthread_mutex_t retx_lock = PTHREAD_MUTEX_INITIALIZER;
+static int retx_period(void *jitter,unsigned *req,unsigned *retry,unsigned *ok,unsigned *futile)
+{
+    struct cp_mh_stats now,was;
+    unsigned i,slot=0;
+    memset(&now,0,sizeof(now));
+    if(!cp_media_audio_retx(jitter,&now)) return 0;
+    pthread_mutex_lock(&retx_lock);
+    for(i=0;i<AUDIO_STREAMS;++i) if(retx_logged[i].jitter==jitter){slot=i;break;}
+    if(i==AUDIO_STREAMS) {
+        for(i=0;i<AUDIO_STREAMS;++i) if(!retx_logged[i].jitter) break;
+        slot=i<AUDIO_STREAMS?i:0;
+        memset(&retx_logged[slot],0,sizeof(retx_logged[slot]));
+        retx_logged[slot].jitter=jitter;
+    }
+    was=retx_logged[slot].at;
+    /* A new session's engine restarts from zero at the same jitter address. */
+    if(now.retx_req_tx<was.retx_req_tx || now.retx_resp_rx<was.retx_resp_rx) memset(&was,0,sizeof(was));
+    retx_logged[slot].at=now;
+    pthread_mutex_unlock(&retx_lock);
+    *req=now.retx_req_tx-was.retx_req_tx;
+    *retry=now.retx_retry_tx-was.retx_retry_tx;
+    *ok=now.retx_resp_rx-was.retx_resp_rx;
+    *futile=now.retx_futile_rx-was.retx_futile_rx;
+    return 1;
+}
 static struct {
     int (*init)(void *,int,int,int);
     int (*put_free)(void *,void *);
@@ -297,7 +330,7 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
     int err=kStateErr,report=0;
     struct cp_audio_queue_stats now_st,was;
     uint64_t format=0,t=now_ns(),period_ms=0;
-    unsigned rate=0,latency=0;
+    unsigned rate=0,latency=0,dec_max=0;
     struct stream *s=stream_begin(stream_capture(jitter),&rx_lock);
     if(s) {
         err=cp_audio_queue_put(s->queue,timestamp,au,length,t);
@@ -307,6 +340,7 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
             was=s->logged; s->logged=now_st;
             period_ms=(t-s->log_ns)/UINT64_C(1000000); s->log_ns=t;
             format=s->format; rate=s->geometry.rate; latency=s->eff_latency;
+            dec_max=cp_audio_queue_take_decode_max(s->queue);
             report=1;
         }
         pthread_mutex_unlock(&rx_lock);
@@ -323,11 +357,16 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
         unsigned dec_err=now_st.decode_errors-was.decode_errors;
         unsigned decodes=now_st.decodes-was.decodes;
         unsigned dec_avg=decodes?(unsigned)((now_st.decode_us_sum-was.decode_us_sum)/decodes):0u;
-        unsigned dec_max=now_st.decode_max_us>was.decode_max_us?now_st.decode_max_us:0u;
-        if(gaps || late || empty || reanchors || resets || dec_err || dec_max>=AUDIO_SLOW_DECODE_US)
-            LOG_WARN(LOG_MODULE,"audio %llums format=%#llx eff=%u: gaps=%u gap_ms=%u late=%u empty=%u reanchors=%u resets=%u decodes=%u dec_err=%u dec_avg_us=%u dec_max_us=%u",
+        /* rc5: music (102) also reports its retransmit requests: req sent,
+         * retry re-sent, ok answered, futile answered as unavailable. */
+        unsigned req=0,retry=0,ok=0,futile=0;
+        int retx=retx_period(jitter,&req,&retry,&ok,&futile);
+        char retx_text[96]="";
+        if(retx) snprintf(retx_text,sizeof(retx_text)," retx_req=%u retx_retry=%u retx_ok=%u retx_futile=%u",req,retry,ok,futile);
+        if(gaps || late || empty || reanchors || resets || dec_err || dec_max>=AUDIO_SLOW_DECODE_US || req || futile)
+            LOG_WARN(LOG_MODULE,"audio %llums format=%#llx eff=%u: gaps=%u gap_ms=%u late=%u empty=%u reanchors=%u resets=%u decodes=%u dec_err=%u dec_avg_us=%u dec_max_us=%u%s",
                      (unsigned long long)period_ms,(unsigned long long)format,latency,
-                     gaps,gap_ms,late,empty,reanchors,resets,decodes,dec_err,dec_avg,dec_max);
+                     gaps,gap_ms,late,empty,reanchors,resets,decodes,dec_err,dec_avg,dec_max,retx_text);
     }
     return err;
 }
