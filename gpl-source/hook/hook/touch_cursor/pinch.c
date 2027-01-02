@@ -299,6 +299,12 @@ static void put_le16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v & 0xFFu); p[1]
  *   0x15a268 bl  HIDSingleTouchScreenFillReport (PLT 0x113488)   ebfee486
  *   0x15a26c return address; element 0 read at 0x15a2cc..0x15a2e0 and
  *   0x15a2b4..0x15a2c4 (US libairplay 0x60b5c has the same five stores).
+ * ER MU1394 / MU1101 / MU1302 / CN POG24 MU1102 dio_manager
+ * (sendTouchScreenHIDReport at US + 0x18, branch targets apart); the call
+ * goes to its own HIDSingleTouchScreenFillReport PLT 0x11349c:
+ *   0x15a27c add r6,r4,#272            e2846e11
+ *   0x15a280 bl  HIDSingleTouchScreenFillReport   ebfee485
+ *   0x15a284 return address; element 0 read at US + 0x18.
  * The PLT has a canonical address (dynsym st_value 0x112adc), so a pointer to
  * the real function would be dio's own stub and recurse into this one. The
  * stock body is five byte stores (libairplay 0x60a4c) and is reproduced here.
@@ -308,6 +314,7 @@ static void put_le16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v & 0xFFu); p[1]
 #define DIO_FILL_RETURN 0x0015b094u    /* CN MU0815 */
 #define DIO_FILL_RETURN_US 0x0015a26cu /* US MU1476 */
 #define DIO_FILL_RETURN_MU0818 0x0015ac14u /* MU0818: MU0815 code 0x480 lower, same PLT 0x112adc */
+#define DIO_FILL_RETURN_ER 0x0015a284u /* ER MU1394 / MU1101 / MU1302 / CN POG24 MU1102 */
 #define SECOND_RING 8
 #define SECOND_MAX_AGE_MS 250u
 
@@ -343,6 +350,9 @@ static const struct { uint32_t ret, add, bl, at[4], word[4]; } dio_sites[] = {
       { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
     { DIO_FILL_RETURN_US, 0xe2846e11u, 0xebfee486u,
       { 0x0015a2c0u, 0x0015a2c4u, 0x0015a2d8u, 0x0015a2e0u },
+      { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
+    { DIO_FILL_RETURN_ER, 0xe2846e11u, 0xebfee485u,
+      { 0x0015a2d8u, 0x0015a2dcu, 0x0015a2f0u, 0x0015a2f8u },
       { 0xe5903004u, 0xe1d330b4u, 0xe5903004u, 0xe1d320b0u } },
 };
 #define DIO_SITES (sizeof(dio_sites) / sizeof(dio_sites[0]))
