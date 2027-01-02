@@ -16,6 +16,7 @@ restored to exact stock by that card instead of its own.
 """
 import argparse
 import hashlib
+import shutil
 from pathlib import Path
 import tempfile
 from zipfile import ZipFile
@@ -58,6 +59,21 @@ def scenario(old_card, new_card, firmware, stock_dir, work, legacy_card=None):
             with ZipFile(legacy_card) as archive:   # the unit model exists; only the card
                 menu = archive.read("esd/Launcher-sda0.esd")
                 archive.extractall(legacy_sd)
+            # As prepare() does for the other cards: the host-built pcm4-verify
+            # stands in for the card's QNX binary, with its checksum registered.
+            verifier = new_sd / "pcm4ac-kit/integration/pcm4-verify"
+            checksum = hashlib.sha256(verifier.read_bytes()).hexdigest()
+            project = legacy_sd / "pcm4ac-kit"
+            for target in (project / "integration/pcm4-verify", project / "wired/full/pcm4-verify"):
+                shutil.copy2(verifier, target)
+            with (project / "wired/known-variants.manifest").open("a") as stream:
+                stream.write(f"/mnt/app/root/pcm4-projection/pcm4-verify|{checksum}\n")
+            manifest = project / "wired/full/manifest"
+            rows = [line.split("|") for line in manifest.read_text().splitlines()]
+            for row in rows:
+                if row[0] == "pcm4-verify":
+                    row[3] = checksum
+            manifest.write_text("".join("|".join(row) + "\n" for row in rows))
             # No install item ("Installed version and next step" stays).
             assert b'label "Restore stock"' in menu and b"pcm4-carplay-install.sh" not in menu \
                 and b'label "Install or upgrade' not in menu, menu
