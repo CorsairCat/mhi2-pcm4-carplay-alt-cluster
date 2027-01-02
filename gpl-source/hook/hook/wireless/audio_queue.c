@@ -69,6 +69,10 @@ void cp_audio_queue_get_stats(const cp_audio_queue *q, struct cp_audio_queue_sta
     if (!q) { memset(out, 0, sizeof(*out)); return; }
     *out = q->stats;
 }
+uint32_t cp_audio_queue_take_decode_max(cp_audio_queue *q)
+{
+    return q ? __atomic_exchange_n(&q->stats.decode_period_max_us, 0u, __ATOMIC_RELAXED) : 0u;
+}
 static void pop(cp_audio_queue *q)
 {
     uint8_t slot=q->order[0];
@@ -304,7 +308,10 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             if(t1>=t0) {
                 uint64_t us=t1-t0;
                 q->stats.decodes++; q->stats.decode_us_sum+=us;
-                if(us>q->stats.decode_max_us) q->stats.decode_max_us=us>UINT32_MAX?UINT32_MAX:(uint32_t)us;
+                uint32_t us32=us>UINT32_MAX?UINT32_MAX:(uint32_t)us;
+                if(us32>q->stats.decode_max_us) q->stats.decode_max_us=us32;
+                if(us32>__atomic_load_n(&q->stats.decode_period_max_us,__ATOMIC_RELAXED))
+                    __atomic_store_n(&q->stats.decode_period_max_us,us32,__ATOMIC_RELAXED);
             }
             if(err || (frames && frames!=q->geometry.frames)) {
                 q->stats.decode_errors++;

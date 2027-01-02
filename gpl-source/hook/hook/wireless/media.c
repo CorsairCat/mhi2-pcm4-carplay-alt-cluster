@@ -237,6 +237,23 @@ unsigned cp_media_audio_latency(void *jitter)
     pthread_mutex_unlock(&media_lock);
     return latency;
 }
+/* rc5: the main-high stream's retransmit counters for the 30 s audio line.
+ * The control engine takes only its own lock, never media_lock. */
+int cp_media_audio_retx(void *jitter,struct cp_mh_stats *out)
+{
+    int found=0;
+    unsigned i;
+    pthread_mutex_lock(&media_lock);
+    for(i=0;i<SESSIONS;++i)if(sessions[i].owner && sessions[i].streams[0].active &&
+        sessions[i].streams[0].mh_ctrl &&
+        (uint8_t *)sessions[i].session+S_MAIN+32==(uint8_t *)jitter) {
+        cp_mainhigh_control_snapshot(sessions[i].streams[0].mh_ctrl,NULL,out);
+        found=1;
+        break;
+    }
+    pthread_mutex_unlock(&media_lock);
+    return found;
+}
 int cp_media_audio_is_alt(void *jitter)
 {
     int alt=0;
@@ -498,7 +515,8 @@ static void destroy_mh_controls(cp_mainhigh_control **list, unsigned count)
         struct cp_mh_stats st;
         memset(&st, 0, sizeof(st));
         cp_mainhigh_control_snapshot(list[i], NULL, &st);
-        LOG_INFO(LOG_MODULE,
+        /* rc5: WARN so the car log (WARN only) keeps each session's totals. */
+        LOG_WARN(LOG_MODULE,
                  "MainHigh control stats remote_port=%u peer=%d sync=%u req=%u retry=%u resp=%u futile=%u auth_fail=%u malformed=%u",
                  (unsigned)st.remote_port, st.peer_valid, st.sync_rx,
                  st.retx_req_tx, st.retx_retry_tx, st.retx_resp_rx,

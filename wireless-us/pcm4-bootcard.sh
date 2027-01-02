@@ -22,7 +22,8 @@
 #                     on the card: pcm4ac-kit/logs/restore-at-boot-NNNN.txt.
 #                     Nothing in the boot path waits for this script: our
 #                     components start as in 0.6.4.
-#   pcm4-log.txt      logging for this boot: at 1, 3, 5, 10 and 15 min after boot.sh
+#   pcm4-log.txt      logging for this boot: at 1 and 3 min, every 5 min to 30
+#                     min and every 10 min to 2 h (0.8.5-rc5) after boot.sh
 #                     started, a status snapshot and our /tmp logs go to
 #                     pcm4ac-kit/bootlogs/boot-NNNN/ (counter kept on the card,
 #                     last 20 boots kept, 2 MB per boot), then this exits.
@@ -81,8 +82,10 @@ gate=$run/pcm4-bootcard
 tmp=$prefix/tmp
 projection=$prefix/mnt/app/root/pcm4-projection
 slots="$prefix/fs/sda0 $prefix/fs/sdb0"
-# 0.7.14: 10 and 15 min added (0.6.5-0.7.13: 1, 3, 5 min).
-log_times="60 180 300 600 900"
+# 0.7.14: 10 and 15 min added (0.6.5-0.7.13: 1, 3, 5 min). 0.8.5-rc5: every
+# 5 min to 30 min, then every 10 min to 2 h (long drives; the card folder cap
+# still applies).
+log_times="60 180 300 600 900 1200 1500 1800 2400 3000 3600 4200 4800 5400 6000 6600 7200"
 log_cap=2097152
 keep_boots=20
 card_wait=20

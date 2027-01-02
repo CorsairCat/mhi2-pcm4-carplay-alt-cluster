@@ -44,15 +44,20 @@ import java.util.Hashtable;
  * screen again when the phone connects. Every boot with the switch file, whatever
  * the last session was (a wired phone then shows Home for a few seconds).
  *
- * E (0.8.5-rc4, session end during start-up): from 0.8.5 CarPlay (wired or
- * wireless) can start before the stock HMI start-up finishes. While start-up
+ * E (0.8.5-rc4, rc5: session end during start-up): from 0.8.5 CarPlay (wired
+ * or wireless) can start before the stock HMI start-up finishes. While start-up
  * runs, StartupManager's StartupFilter discards the state-machine event that
  * leaves the CarPlay screen when a session ends, so the screen stayed on an
  * empty CarPlay page (MU1101 0.8.5-rc3 boot 3: cable out at 38.6 s, Home only
- * at 59.0 s). When the last live session ends before /tmp/startupFinishedFlag
- * exists and the screen app is CarPlay (43), E queues Home (40) through
- * LastmodeHandler.enqueueLastmodeChange(-1, 40), the call StartupManager.
- * requestAppStart makes; stock picks Home for a session end on every log.
+ * at 59.0 s). rc4 queued Home at once; the filter also discarded the resulting
+ * model update, so the record said Home while the screen stayed black (rc4
+ * boot 1). The filter passes only key presses of apps with a start-up key code
+ * (Navi, Map, Phone, Tuner, Media, Car, Tone); Home has none. rc5: when the last
+ * live session ends before /tmp/startupFinishedFlag exists, E waits for the
+ * flag and then, if no CarPlay session is live and the screen app is still
+ * CarPlay (43), queues Home (40) through LastmodeHandler.enqueueLastmodeChange
+ * (-1, 40), the call StartupManager.requestAppStart makes; stock picks Home
+ * for a session end on every log.
  *
  * Everything is off unless the profile's runtime marker file exists. Every
  * entry point catches Throwable and leaves stock behaviour.
@@ -118,9 +123,9 @@ public final class Pcm4acBootAudio {
         return saved == CARPLAY_SCREEN ? HOME : saved;
     }
 
-    /** E: queue Home for this session end? */
-    static boolean homeOnEnd(boolean lastEnded, boolean startupDone, int screen) {
-        return lastEnded && !startupDone && screen == CARPLAY_SCREEN;
+    /** E: once start-up has finished after an early session end, queue Home? */
+    static boolean homeOnEnd(boolean noneLive, boolean startupDone, int screen) {
+        return noneLive && startupDone && screen == CARPLAY_SCREEN;
     }
 
     /** Marker after a CarPlay focus change; MISSING = leave it. */
@@ -217,22 +222,41 @@ public final class Pcm4acBootAudio {
         }
     }
 
-    /** E: off the stock call stack, like release(). */
+    /** E: waits for the start-up flag (at most E_WAIT_MS) off the stock call stack. */
+    static final long E_WAIT_MS = 180000L;
+    private static volatile boolean waiting;
+
+    private static boolean anyLive() {
+        synchronized (Pcm4acBootAudio.class) {
+            return !liveWireless.isEmpty() || !liveOther.isEmpty();
+        }
+    }
+
     private static void endedEarly(final boolean wireless, final int state) {
         final LastmodeHandler handler = lastmode;
         if (handler == null || startupFlag.exists()) return;
+        log("E: " + (wireless ? "wireless" : "wired") + " session ended (dsi-state " + state
+            + ") before start-up finished; Home after start-up if still on CarPlay");
+        synchronized (Pcm4acBootAudio.class) {
+            if (waiting) return;
+            waiting = true;
+        }
         Thread worker = new Thread("PCM4-early-end") {
             public void run() {
                 try {
+                    long began = System.currentTimeMillis();
+                    while (!startupFlag.exists() && System.currentTimeMillis() - began < E_WAIT_MS) Thread.sleep(250L);
                     boolean done = startupFlag.exists();
+                    boolean live = anyLive();
                     int screen = handler.getLastmode(-1);
-                    boolean home = homeOnEnd(true, done, screen);
-                    log("E: " + (wireless ? "wireless" : "wired") + " session ended (dsi-state " + state
-                        + ") startup-finished=" + done + " screen=" + screen
-                        + (home ? " -> Home" : " -> stock"));
+                    boolean home = homeOnEnd(!live, done, screen);
+                    log("E: start-up finished=" + done + " after " + (System.currentTimeMillis() - began)
+                        + " ms, session live=" + live + " screen=" + screen + (home ? " -> Home" : " -> stock"));
                     if (home) handler.enqueueLastmodeChange(-1, HOME);
                 } catch (Throwable error) {
                     log("E: failed " + error.getClass().getName());
+                } finally {
+                    waiting = false;
                 }
             }
         };

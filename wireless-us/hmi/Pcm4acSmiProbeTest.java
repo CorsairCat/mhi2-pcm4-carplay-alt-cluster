@@ -129,6 +129,10 @@ public final class Pcm4acSmiProbeTest {
         Pcm4acWirelessFix.devices(new Device[] { new Device(24, "Phone", 2, "wlan-carplay", 2) });
         require(Pcm4acWirelessFix.isListed("wlan-carplay"), "relisted");
         require(Pcm4acWirelessFix.isWirelessAddress("wlan-carplay"), "WLAN CarPlay not recognised");
+        require(Pcm4acWirelessFix.releaseEnded(true, false, false), "ended wireless entry kept active");
+        require(!Pcm4acWirelessFix.releaseEnded(false, false, false), "wireless phone being admitted deactivated");
+        require(!Pcm4acWirelessFix.releaseEnded(true, true, false), "live wireless session deactivated");
+        require(!Pcm4acWirelessFix.releaseEnded(true, false, true), "held CONNECTED deactivated");
         require(!Pcm4acWirelessFix.isWirelessAddress("usb-carplay") && !Pcm4acWirelessFix.isWirelessAddress("wlan-android")
             && !Pcm4acWirelessFix.isWirelessAddress(null), "non-wireless device treated as wireless");
         require(Pcm4acWirelessFix.activationTimeout(10000L, null) == 10000L, "non-wireless activation timeout changed");
