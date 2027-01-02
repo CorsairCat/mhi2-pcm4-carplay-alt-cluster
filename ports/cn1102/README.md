@@ -24,7 +24,7 @@ No vendor binaries, OEM JARs, generated SD images, or private logs are included.
 
 ### Known open items
 
-* Two-finger pinch-to-zoom on `0x15a284` `dio_manager` firmware is fixed in PR #53 (`DIO_FILL_RETURN_ER`). The `v0.8.5-rc3` base release ships the pre-#53 `libcarplay_hook.so`; like upstream and PR #44, `card/build_cards.py` does not cross-compile `libcarplay_hook.so`. Use a newer upstream base card containing PR #53 once released, or pass `CN1102_HOOK_SO=/path/to/libcarplay_hook.so` to inject a locally rebuilt hook into the CN overlay.
+* Two-finger pinch-to-zoom on `0x15a284` `dio_manager` firmware is fixed in PR #53 (`DIO_FILL_RETURN_ER`). The pinned `v0.8.5-rc3` base release (`BASE_SHA` = `5b5ebd2d...`) ships the pre-#53 `libcarplay_hook.so`; like upstream and PR #44, `card/build_cards.py` does not cross-compile `libcarplay_hook.so`. On top of `v0.8.5-rc3`, pass `CN1102_HOOK_SO=/path/to/libcarplay_hook.so` (and optionally `CN1102_HOOK_SHA256`) to inject a locally rebuilt hook into the CN overlay. Using a newer upstream base release containing PR #53 will require updating `BASE_SHA` (and baseline checks) in `card/build_cards.py` first.
 * Steering-wheel scroll wheel map zoom on the cluster still needs target testing with Apple Maps / additional logs.
 
 ## Design summary
@@ -65,8 +65,9 @@ Optional SD card build (`python3 -B ports/cn1102/card/build_cards.py`) resolves 
 | `CN1102_LAB` | `~/cn1102-build` | Private working directory for toolchains, releases, and build outputs |
 | `EXPORT_DIR` | `$CN1102_LAB/export` | Unit collector export directory |
 | `CN1102_OUT` | `$CN1102_LAB/out` | Output directory for generated SD card ZIPs |
-| `CN1102_BASE_ZIP` | `$CN1102_LAB/private/releases/pcm4-wireless-carplay-v0.8.5-rc3-universal-sd.zip` | Base universal SD release archive |
-| `CN1102_HOOK_SO` | unset | Optional path to a rebuilt 32-bit ARM LE `libcarplay_hook.so` (e.g. including PR #53) injected into the CN overlay only |
+| `CN1102_BASE_ZIP` | `$CN1102_LAB/private/releases/pcm4-wireless-carplay-v0.8.5-rc3-universal-sd.zip` | Path to the pinned `v0.8.5-rc3` base universal SD archive (`BASE_SHA` must be updated in `build_cards.py` to move to a newer base release) |
+| `CN1102_HOOK_SO` | unset | Optional path to a rebuilt 32-bit ARM LE `ET_DYN` `libcarplay_hook.so` (e.g. including PR #53); validated for ELF structure/segments/markers and injected into the CN overlay only |
+| `CN1102_HOOK_SHA256` | unset | Optional expected 64-hex SHA-256 digest checked against `CN1102_HOOK_SO` |
 | `CN1102_EXTRA_LOAD_JAR` | unset | Optional extra `load.jar` accepted alongside stock `load.orig` |
 
-All card-builder invariants use explicit `require()` checks (raising `RuntimeError`) instead of `assert`, so checks remain active even under `python3 -O`.
+All card-builder invariants use explicit `require()` checks (raising `RuntimeError`) instead of `assert`, so checks remain active even under `python3 -O`. Both output archives and their `.sha256` sidecars are written to `.tmp` files, fully verified, and only then atomically replaced via `os.replace()`; a failed build cleans up temporary files without deleting previously verified outputs.

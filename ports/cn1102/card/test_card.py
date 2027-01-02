@@ -15,6 +15,7 @@ Explicitly verifies installation, promotion, and recovery invariants:
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,7 @@ from build_cards import (
     check_views,
     checked_card,
     digest,
+    load_hook_override,
     profiles,
     refresh,
     region_files,
@@ -133,7 +135,95 @@ def read_zip(path):
     return {k: v[0] for k, v in checked_card(path).items()}
 
 
+def verify_hook_override():
+    """Verify CN1102_HOOK_SO rejects malformed/truncated/wrong-binary inputs and accepts valid hooks."""
+    saved_so = os.environ.get("CN1102_HOOK_SO")
+    saved_sha = os.environ.get("CN1102_HOOK_SHA256")
+    try:
+        os.environ.pop("CN1102_HOOK_SO", None)
+        os.environ.pop("CN1102_HOOK_SHA256", None)
+        require(load_hook_override() is None, "unset CN1102_HOOK_SO should return None")
+
+        def expect_reject(path, label, expected_sha=None):
+            os.environ["CN1102_HOOK_SO"] = str(path)
+            if expected_sha is None:
+                os.environ.pop("CN1102_HOOK_SHA256", None)
+            else:
+                os.environ["CN1102_HOOK_SHA256"] = expected_sha
+            try:
+                load_hook_override()
+            except RuntimeError:
+                return
+            raise AssertionError(f"expected CN1102_HOOK_SO rejection: {label}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            # 1. Non-ELF garbage
+            bad = tdir / "garbage.so"
+            bad.write_bytes(b"not an elf binary")
+            expect_reject(bad, "non-ELF")
+
+            # 2. Wrong architecture (ELF64 x86_64)
+            elf64 = bytearray(64)
+            elf64[0:7] = b"\x7fELF\x02\x01\x01"
+            struct.pack_into("<HH", elf64, 16, 3, 62)
+            p64 = tdir / "elf64.so"
+            p64.write_bytes(bytes(elf64))
+            expect_reject(p64, "ELF64 x86_64")
+
+            # 3. Header-only 52-byte ARM32 ET_DYN stub (no PT_LOAD/PT_DYNAMIC/markers)
+            stub = bytearray(52)
+            stub[0:7] = b"\x7fELF\x01\x01\x01"
+            struct.pack_into("<HHIIIIIHHHHHH", stub, 16, 3, 40, 1, 0, 52, 0, 0, 52, 32, 0, 40, 0, 0)
+            pstub = tdir / "stub.so"
+            pstub.write_bytes(bytes(stub))
+            expect_reject(pstub, "header-only stub")
+
+            # 4. Synthetic valid ARM32 ET_DYN with PT_LOAD + PT_DYNAMIC but no hook markers
+            synth = bytearray(52 + 64 + 32)
+            synth[0:7] = b"\x7fELF\x01\x01\x01"
+            struct.pack_into("<HHIIIIIHHHHHH", synth, 16, 3, 40, 1, 0, 52, 0, 0, 52, 32, 2, 40, 0, 0)
+            struct.pack_into("<8I", synth, 52, 1, 0, 0, 0, len(synth), len(synth), 5, 0x1000)
+            struct.pack_into("<8I", synth, 84, 2, 116, 116, 116, 16, 16, 6, 4)
+            psynth = tdir / "nomarkers.so"
+            psynth.write_bytes(bytes(synth))
+            expect_reject(psynth, "ARM32 ELF without hook markers")
+
+            # 5. Real unrelated ARM32 shared library (if present in export dir)
+            unrelated = D / "libairplay.so"
+            if unrelated.is_file():
+                expect_reject(unrelated, "unrelated libairplay.so")
+
+            # 6. Real libcarplay_hook.so from BASE_ZIP: truncated & wrong SHA rejected, valid accepted
+            real_hook = read_zip(BASE_ZIP)[W + "libcarplay_hook.so"]
+            trunc = tdir / "trunc_hook.so"
+            trunc.write_bytes(real_hook[:-4096])
+            expect_reject(trunc, "truncated real hook")
+
+            valid = tdir / "valid_hook.so"
+            valid.write_bytes(real_hook)
+            expect_reject(valid, "mismatched CN1102_HOOK_SHA256", "0" * 64)
+            expect_reject(valid, "malformed CN1102_HOOK_SHA256", "not-a-sha")
+
+            os.environ["CN1102_HOOK_SO"] = str(valid)
+            os.environ.pop("CN1102_HOOK_SHA256", None)
+            require(load_hook_override() == real_hook, "valid real hook rejected without SHA")
+            os.environ["CN1102_HOOK_SHA256"] = sha(real_hook)
+            require(load_hook_override() == real_hook, "valid real hook rejected with matching SHA")
+    finally:
+        if saved_so is None:
+            os.environ.pop("CN1102_HOOK_SO", None)
+        else:
+            os.environ["CN1102_HOOK_SO"] = saved_so
+        if saved_sha is None:
+            os.environ.pop("CN1102_HOOK_SHA256", None)
+        else:
+            os.environ["CN1102_HOOK_SHA256"] = saved_sha
+    print("PASS corrupt/invalid CN1102_HOOK_SO rejection and valid hook acceptance", flush=True)
+
+
 def verify():
+    verify_hook_override()
     require(digest(BASE_ZIP) == BASE_SHA, "base v0.8.5-rc3 zip mismatch")
     base = read_zip(BASE_ZIP)
     card = read_zip(OUT / INSTALL)

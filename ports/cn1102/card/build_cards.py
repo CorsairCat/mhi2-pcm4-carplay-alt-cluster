@@ -47,9 +47,51 @@ def load_hook_override():
         and data[:4] == b"\x7fELF"
         and data[4] == 1
         and data[5] == 1
-        and struct.unpack_from("<HH", data, 16) == (3, 40),
-        f"CN1102_HOOK_SO is not a 32-bit LE ARM ET_DYN ELF: {raw_path}",
+        and data[6] == 1,
+        f"CN1102_HOOK_SO is not a 32-bit LE ELF (v1): {raw_path}",
     )
+    (
+        e_type, e_machine, _e_ver, _e_entry, e_phoff, e_shoff,
+        _e_flags, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, _e_shstrndx,
+    ) = struct.unpack_from("<HHIIIIIHHHHHH", data, 16)
+    require(
+        e_type == 3 and e_machine == 40 and e_ehsize == 52 and e_phentsize == 32 and e_phnum > 0,
+        f"CN1102_HOOK_SO is not an ARM ET_DYN shared object: {raw_path}",
+    )
+    require(
+        e_phoff >= 52 and e_phoff + e_phnum * e_phentsize <= len(data),
+        f"CN1102_HOOK_SO program header table is truncated: {raw_path}",
+    )
+    has_load = False
+    has_dyn = False
+    for idx in range(e_phnum):
+        p_type, p_offset, _p_va, _p_pa, p_filesz, _p_memsz, _p_flags, _p_align = struct.unpack_from(
+            "<8I", data, e_phoff + idx * e_phentsize
+        )
+        require(p_offset + p_filesz <= len(data), f"CN1102_HOOK_SO segment {idx} is truncated: {raw_path}")
+        if p_type == 1 and p_filesz > 0:
+            has_load = True
+        elif p_type == 2 and p_filesz > 0:
+            has_dyn = True
+    require(has_load and has_dyn, f"CN1102_HOOK_SO missing PT_LOAD or PT_DYNAMIC segment: {raw_path}")
+    if e_shoff != 0:
+        require(
+            e_shentsize == 40 and e_shoff + e_shnum * e_shentsize <= len(data),
+            f"CN1102_HOOK_SO section header table is truncated: {raw_path}",
+        )
+        for idx in range(e_shnum):
+            _sh_name, sh_type, _sh_flags, _sh_addr, sh_off, sh_size = struct.unpack_from(
+                "<6I", data, e_shoff + idx * e_shentsize
+            )
+            if sh_type != 8:
+                require(sh_off + sh_size <= len(data), f"CN1102_HOOK_SO section {idx} is truncated: {raw_path}")
+    for marker in (b"HIDDevicePostReport", b"HIDSingleTouchScreenFillReport", b"Eso_TouchScreen", b"cursor-pinch"):
+        require(marker in data, f"CN1102_HOOK_SO missing expected hook marker {marker.decode()}: {raw_path}")
+    expected_sha = os.environ.get("CN1102_HOOK_SHA256", "").strip().lower()
+    if expected_sha:
+        require(re.fullmatch("[0-9a-f]{64}", expected_sha), f"CN1102_HOOK_SHA256 is not a 64-hex SHA-256: {expected_sha}")
+        actual_sha = sha(data)
+        require(actual_sha == expected_sha, f"CN1102_HOOK_SO SHA-256 mismatch: got {actual_sha}, expected {expected_sha}")
     return data
 def one(b, old, new):
     require(b.count(old) == 1, f"expected 1 match for {old[:60]!r}, got {b.count(old)}")
@@ -671,9 +713,6 @@ def main():
     # Write BOTH ZIPs through write_card() so BOTH get root SHA256SUMS and pass checked_card()!
     univ_path = OUT / "cn1102-v0.8.5-rc3-experimental-universal-sd.zip"
     rec_path = OUT / "cn1102-v0.8.5-rc3-manual-restore-sd.zip"
-    for p in (univ_path, rec_path):
-        if p.exists():
-            p.unlink()
 
     def _attr(k, b):
         if k in attrs:
@@ -686,61 +725,83 @@ def main():
         exec_bit = k.endswith(".sh") or b.startswith(b"\x7fELF") or b.startswith(b"#!/bin/sh")
         return (0o100755 if exec_bit else 0o100644) << 16
 
-    for label, zp, card, recovery in [
-        ("UNIVERSAL", univ_path, univ_card, False),
-        ("RECOVERY", rec_path, rec_card, True),
-    ]:
-        write_card({k: (v, _attr(k, v)) for k, v in card.items()}, zp)
-        # Re-read and verify via checked_card() (validates root SHA256SUMS)
-        reread = {k: v[0] for k, v in checked_card(zp).items()}
-        check_views(r, reread, f, recovery)
-        require(not {"pcm4-log.txt", "pcm4-restore.txt"}.intersection(reread), (label, "boot marker present"))
-        sh_cnt = 0
-        for name, data in sorted(reread.items()):
-            if name.endswith(".sh"):
-                subprocess.run(["sh", "-n"], input=data, check=True)
-                sh_cnt += 1
-        ov_rows = reread[CN + "overlay.sha256"].decode().splitlines()
-        common_set = {l.split()[1] for l in reread[SELECT + "cn-common.sha256"].decode().splitlines()}
-        ov_set = {l.split()[1] for l in ov_rows}
-        require(not (common_set & ov_set), (label, "overlap", common_set & ov_set))
-        mat = view(reread, CN)
-        # Verify factory.sha256 exact entry + region=cn1102 in BOTH manage.sh copies
-        p_entries = {l.split()[1] for l in mat[W + "payload.sha256"].decode().splitlines()}
-        require("factory.sha256" in p_entries and "restore-kit/factory.sha256" in p_entries, label)
-        for mpath in (W + "manage.sh", REC + "manage.sh"):
-            mtxt = mat[mpath].decode()
-            require("region=jp1102" not in mtxt and "grep -q '^region=cn1102$' \"$jp_record\"" in mtxt, (label, mpath))
-        for line in mat[W + "payload.sha256"].decode().splitlines():
-            h, rel = line.split()
-            require(sha(mat[W + rel]) == h, (label, "payload", rel))
-        for line in mat[W + "saved-pf.sha256"].decode().splitlines():
-            h, rel = line.split()
-            require(sha(mat[W + rel]) == h, (label, "saved-pf", rel))
-        for line in mat[FULL + "SHA256SUMS"].decode().splitlines():
-            h, rel = line.split()
-            require(sha(mat[FULL + rel]) == h, (label, "wired", rel))
-        if hook_override is not None:
-            require(sha(mat[W + "libcarplay_hook.so"]) == sha(hook_override), (label, "hook override mismatch"))
-        # Confirm NO g24cp.jar and stock load.orig hash present
-        im_txt = reread[CN + "identity.manifest"].decode()
-        require("g24cp.jar" not in im_txt, (label, "g24cp.jar must not appear in identity.manifest"))
-        require("23df7c7c4d9f7996358b82d1852bf059dff03ee30e3828be64525f3970dcf785" in im_txt, (label, "missing stock load.orig hash"))
-        require("17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5" in mat[W + "payload.sha256"].decode(), (label, "missing wireless dio_manager hash in payload.sha256"))
-        require("6595dfe602b68e2aaf0b268562575f0484e605037576b9998aa197fc9560b33a" in im_txt, (label, "missing stock CN dio_manager hash in identity.manifest"))
-        require((W + "startup/hmi_startup.json") in mat and (W + "startup/lsd.jxe.size") in mat, (label, "missing startup order files"))
-        require(b"startup-before-navi.enabled" in mat[FULL + "lsd.sh"] and b"jp181_applied" in mat[FULL + "lsd.sh"], (label, "lsd.sh missing startup/jp181 markers"))
-        require(b"jp17_policy" in mat[W + "runtime.sh"] and b"jp19_safe" in mat[W + "runtime.sh"], (label, "runtime.sh missing jp17/jp19 markers"))
-        require(b"jp971-public-v2" in mat[W + "boot.sh"] and b"jp971-public-v2" in mat[W + "carplay-child.sh"], (label, "boot/child missing jp971-public-v2 marker"))
-        require(b"jp971-public-v2" in mat[W + "manage.sh"] and b"jp971-public-v2" in mat[FULL + "lsd.sh"], (label, "manage/lsd missing jp971-public-v2 marker"))
-        if recovery:
-            esd = reread["esd/Launcher-sda0.esd"]
-            require(b"\r\n" in esd and b"\n" not in esd.replace(b"\r\n", b""), "recovery esd must use CRLF line endings")
-            require(b'value sys 1 0x0100 "/net/mmx/fs/sda0/esd/scripts/pcm4-check.sh"' in esd, "recovery esd missing pcm4-check.sh entry")
-            require(b'select.sh" check' in reread["esd/scripts/pcm4-check.sh"], "pcm4-check.sh missing select.sh check")
-        zsha = digest(zp)
-        (OUT / (zp.name + ".sha256")).write_text(f"{zsha}  {zp.name}\n")
-        print(f"VERIFIED {label}: {zp.name} size={zp.stat().st_size} sha256={zsha} entries={len(reread)} sh_checked={sh_cnt} common={len(common_set)} overlay={len(ov_rows)} overlap=0")
+    staged = []
+    created_tmp = []
+    try:
+        for label, zp, card, recovery in [
+            ("UNIVERSAL", univ_path, univ_card, False),
+            ("RECOVERY", rec_path, rec_card, True),
+        ]:
+            tmp_zp = OUT / (zp.name + ".tmp")
+            tmp_sha = OUT / (zp.name + ".sha256.tmp")
+            created_tmp.extend((tmp_zp, tmp_sha))
+            write_card({k: (v, _attr(k, v)) for k, v in card.items()}, tmp_zp)
+            # Re-read and verify via checked_card() (validates root SHA256SUMS)
+            reread = {k: v[0] for k, v in checked_card(tmp_zp).items()}
+            check_views(r, reread, f, recovery)
+            require(not {"pcm4-log.txt", "pcm4-restore.txt"}.intersection(reread), (label, "boot marker present"))
+            sh_cnt = 0
+            for name, data in sorted(reread.items()):
+                if name.endswith(".sh"):
+                    subprocess.run(["sh", "-n"], input=data, check=True)
+                    sh_cnt += 1
+            ov_rows = reread[CN + "overlay.sha256"].decode().splitlines()
+            common_set = {l.split()[1] for l in reread[SELECT + "cn-common.sha256"].decode().splitlines()}
+            ov_set = {l.split()[1] for l in ov_rows}
+            require(not (common_set & ov_set), (label, "overlap", common_set & ov_set))
+            mat = view(reread, CN)
+            # Verify factory.sha256 exact entry + region=cn1102 in BOTH manage.sh copies
+            p_entries = {l.split()[1] for l in mat[W + "payload.sha256"].decode().splitlines()}
+            require("factory.sha256" in p_entries and "restore-kit/factory.sha256" in p_entries, label)
+            for mpath in (W + "manage.sh", REC + "manage.sh"):
+                mtxt = mat[mpath].decode()
+                require("region=jp1102" not in mtxt and "grep -q '^region=cn1102$' \"$jp_record\"" in mtxt, (label, mpath))
+            for line in mat[W + "payload.sha256"].decode().splitlines():
+                h, rel = line.split()
+                require(sha(mat[W + rel]) == h, (label, "payload", rel))
+            for line in mat[W + "saved-pf.sha256"].decode().splitlines():
+                h, rel = line.split()
+                require(sha(mat[W + rel]) == h, (label, "saved-pf", rel))
+            for line in mat[FULL + "SHA256SUMS"].decode().splitlines():
+                h, rel = line.split()
+                require(sha(mat[FULL + rel]) == h, (label, "wired", rel))
+            if hook_override is not None:
+                require(sha(mat[W + "libcarplay_hook.so"]) == sha(hook_override), (label, "hook override mismatch"))
+            # Confirm NO g24cp.jar and stock load.orig hash present
+            im_txt = reread[CN + "identity.manifest"].decode()
+            require("g24cp.jar" not in im_txt, (label, "g24cp.jar must not appear in identity.manifest"))
+            require("23df7c7c4d9f7996358b82d1852bf059dff03ee30e3828be64525f3970dcf785" in im_txt, (label, "missing stock load.orig hash"))
+            require("17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5" in mat[W + "payload.sha256"].decode(), (label, "missing wireless dio_manager hash in payload.sha256"))
+            require("6595dfe602b68e2aaf0b268562575f0484e605037576b9998aa197fc9560b33a" in im_txt, (label, "missing stock CN dio_manager hash in identity.manifest"))
+            require((W + "startup/hmi_startup.json") in mat and (W + "startup/lsd.jxe.size") in mat, (label, "missing startup order files"))
+            require(b"startup-before-navi.enabled" in mat[FULL + "lsd.sh"] and b"jp181_applied" in mat[FULL + "lsd.sh"], (label, "lsd.sh missing startup/jp181 markers"))
+            require(b"jp17_policy" in mat[W + "runtime.sh"] and b"jp19_safe" in mat[W + "runtime.sh"], (label, "runtime.sh missing jp17/jp19 markers"))
+            require(b"jp971-public-v2" in mat[W + "boot.sh"] and b"jp971-public-v2" in mat[W + "carplay-child.sh"], (label, "boot/child missing jp971-public-v2 marker"))
+            require(b"jp971-public-v2" in mat[W + "manage.sh"] and b"jp971-public-v2" in mat[FULL + "lsd.sh"], (label, "manage/lsd missing jp971-public-v2 marker"))
+            if recovery:
+                esd = reread["esd/Launcher-sda0.esd"]
+                require(b"\r\n" in esd and b"\n" not in esd.replace(b"\r\n", b""), "recovery esd must use CRLF line endings")
+                require(b'value sys 1 0x0100 "/net/mmx/fs/sda0/esd/scripts/pcm4-check.sh"' in esd, "recovery esd missing pcm4-check.sh entry")
+                require(b'select.sh" check' in reread["esd/scripts/pcm4-check.sh"], "pcm4-check.sh missing select.sh check")
+            zsha = digest(tmp_zp)
+            with open(tmp_sha, "w", encoding="utf-8", newline="\n") as sf:
+                sf.write(f"{zsha}  {zp.name}\n")
+            summary = (
+                f"VERIFIED {label}: {zp.name} size={tmp_zp.stat().st_size} sha256={zsha} "
+                f"entries={len(reread)} sh_checked={sh_cnt} common={len(common_set)} "
+                f"overlay={len(ov_rows)} overlap=0"
+            )
+            staged.append((tmp_zp, zp, tmp_sha, OUT / (zp.name + ".sha256"), summary))
+    except BaseException:
+        for p in created_tmp:
+            if p.exists():
+                p.unlink()
+        raise
+    # Publish only after both archives and sidecars pass verification.
+    for tmp_zp, zp, tmp_sha, sha_path, summary in staged:
+        os.replace(tmp_zp, zp)
+        os.replace(tmp_sha, sha_path)
+        print(summary)
 
 if __name__ == "__main__":
     main()
