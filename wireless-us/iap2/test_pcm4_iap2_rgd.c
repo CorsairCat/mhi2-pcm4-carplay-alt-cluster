@@ -224,13 +224,16 @@ static void test_image(const char *dir, const char *region)
 /* ------------------------------------------------------------------------ */
 /* Link layer */
 
-struct seen { int n; uint16_t ids[16]; size_t lens[16]; uint8_t last[64]; };
+struct seen { int n; uint16_t ids[16]; size_t lens[16]; uint8_t bytes[16][64]; };
 
 static void cb(void *u, uint16_t id, const uint8_t *msg, size_t len)
 {
     struct seen *s = (struct seen *)u;
-    if (s->n < 16) { s->ids[s->n] = id; s->lens[s->n] = len; }
-    memcpy(s->last, msg, len < 64 ? len : 64);
+    if (s->n < 16) {
+        s->ids[s->n] = id;
+        s->lens[s->n] = len;
+        memcpy(s->bytes[s->n], msg, len < 64 ? len : 64);
+    }
     s->n++;
 }
 
@@ -250,6 +253,127 @@ static size_t msg(uint8_t *out, uint16_t id, size_t body)
     out[4] = (uint8_t)(id >> 8); out[5] = (uint8_t)id;
     for (i = 0; i < body; i++) out[6 + i] = (uint8_t)i;
     return len;
+}
+
+static void feed_payload(rgd_link_t *l, struct seen *s, uint8_t seq, uint8_t session,
+                         const uint8_t *data, size_t len)
+{
+    static uint8_t p[RGD_ASM_MAX + 128];
+    if (len > sizeof(p) - 10) { CHECK(0); return; }
+    size_t n = packet(p, 0x40, seq, session, data, len);
+    rgd_link_feed(l, p, n, cb, s);
+}
+
+static void start_link(rgd_link_t *l, struct seen *s)
+{
+    uint8_t ident[6];
+    rgd_link_init(l);
+    memset(s, 0, sizeof(*s));
+    feed_payload(l, s, 1, 10, ident, msg(ident, RGD_MSG_IDENT_START, 0));
+    CHECK(s->n == 1 && s->ids[0] == RGD_MSG_IDENT_START);
+    s->n = 0;
+}
+
+static void test_link_splits(void)
+{
+    static rgd_link_t l;
+    struct seen s;
+    uint8_t m[80];
+    size_t a = msg(m, 0x5201, 44), b = msg(m + a, 0x5202, 24);
+    size_t cut, passed = 0;
+
+    /* Every split of two messages, including both six-byte headers. At
+     * cut 32 the second packet completes 0x5201 and contains all of 0x5202. */
+    for (cut = 1; cut < a + b; cut++) {
+        start_link(&l, &s);
+        feed_payload(&l, &s, 2, 10, m, cut);
+        feed_payload(&l, &s, 3, 10, m + cut, a + b - cut);
+        if (s.n == 2 && s.ids[0] == 0x5201 && s.ids[1] == 0x5202 &&
+            s.lens[0] == a && s.lens[1] == b && !l.dropped &&
+            !memcmp(s.bytes[0], m, a) && !memcmp(s.bytes[1], m + a, b)) {
+            passed++;
+        } else {
+            fprintf(stderr, "split %zu: %d callbacks, dropped=%lu\n", cut, s.n, l.dropped);
+        }
+    }
+    printf("link splits: %zu/%zu\n", passed, a + b - 1);
+    CHECK(passed == a + b - 1);
+
+    /* A fragment tail immediately followed by another partial header. */
+    start_link(&l, &s);
+    feed_payload(&l, &s, 2, 10, m, 32);
+    feed_payload(&l, &s, 3, 10, m + 32, a - 32 + 2);
+    CHECK(s.n == 1 && s.ids[0] == 0x5201);
+    feed_payload(&l, &s, 4, 10, m + a + 2, b - 2);
+    CHECK(s.n == 2 && !memcmp(s.bytes[1], m + a, b));
+
+    /* Duplicate fragment and unrelated session in the middle of a header. */
+    start_link(&l, &s);
+    feed_payload(&l, &s, 2, 10, m, 3);
+    feed_payload(&l, &s, 2, 10, m, 3);
+    feed_payload(&l, &s, 3, 11, m + a, b);
+    for (cut = 3; cut < a + b; cut++)
+        feed_payload(&l, &s, (uint8_t)(cut + 1), 10, m + cut, 1);
+    CHECK(s.n == 2 && !memcmp(s.bytes[0], m, a) && !memcmp(s.bytes[1], m + a, b));
+}
+
+static void test_link_boundaries(void)
+{
+    static rgd_link_t l;
+    static uint8_t m[RGD_ASM_MAX + 64];
+    struct seen s;
+    size_t a, b;
+    uint8_t rst[9];
+
+    /* Ignore the entire unwanted body, even if it looks like a message. */
+    start_link(&l, &s);
+    a = msg(m, 0x5001, 12);
+    msg(m + 6, 0x5201, 6);
+    b = msg(m + a, 0x5202, 0);
+    feed_payload(&l, &s, 2, 10, m, 6);
+    feed_payload(&l, &s, 3, 10, m + 6, a + b - 6);
+    CHECK(s.n == 1 && s.ids[0] == 0x5202 && !l.dropped);
+
+    /* Exactly full, then one byte over the reassembly limit. */
+    for (a = RGD_ASM_MAX; a <= RGD_ASM_MAX + 1; a++) {
+        start_link(&l, &s);
+        msg(m, 0x5201, a - 6);
+        b = msg(m + a, 0x5204, 0);
+        feed_payload(&l, &s, 2, 10, m, 12);
+        feed_payload(&l, &s, 3, 10, m + 12, a + b - 12);
+        if (a == RGD_ASM_MAX) {
+            CHECK(s.n == 2 && s.lens[0] == a && s.ids[1] == 0x5204 && !l.dropped);
+        } else {
+            CHECK(s.n == 1 && s.ids[0] == 0x5204 && l.dropped == 1);
+        }
+    }
+
+    /* A malformed split header must not poison the next packet. */
+    start_link(&l, &s);
+    msg(m, 0x5201, 0);
+    m[3] = 5;
+    feed_payload(&l, &s, 2, 10, m, 3);
+    feed_payload(&l, &s, 3, 10, m + 3, 3);
+    feed_payload(&l, &s, 4, 10, m, msg(m, 0x5202, 0));
+    CHECK(s.n == 1 && s.ids[0] == 0x5202);
+
+    /* A new control session cannot inherit the old fragment. */
+    start_link(&l, &s);
+    msg(m, 0x5201, 8);
+    feed_payload(&l, &s, 2, 10, m, 8);
+    feed_payload(&l, &s, 3, 11, m, msg(m, RGD_MSG_IDENT_START, 0));
+    feed_payload(&l, &s, 4, 11, m, msg(m, 0x5202, 0));
+    CHECK(s.n == 2 && s.ids[0] == RGD_MSG_IDENT_START && s.ids[1] == 0x5202);
+
+    /* A reset discards the partial message and requires fresh identification. */
+    start_link(&l, &s);
+    a = msg(m, 0x5201, 8);
+    feed_payload(&l, &s, 2, 10, m, 8);
+    rgd_link_feed(&l, rst, packet(rst, 0x10, 3, 0, NULL, 0), cb, &s);
+    feed_payload(&l, &s, 4, 10, m, a);
+    CHECK(s.n == 0);
+    feed_payload(&l, &s, 5, 10, m, msg(m, RGD_MSG_IDENT_START, 0));
+    CHECK(s.n == 1 && s.ids[0] == RGD_MSG_IDENT_START);
 }
 
 static void test_link(void)
@@ -798,6 +922,8 @@ int main(int argc, char **argv)
 {
     const char *re = argc > 1 ? argv[1] : NULL;
     test_link();
+    test_link_splits();
+    test_link_boundaries();
     test_misc();
     if (re) {
         test_image(re, "cn");

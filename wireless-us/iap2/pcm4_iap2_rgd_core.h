@@ -117,8 +117,8 @@ typedef struct {
     int have_last;
     uint8_t last_seq, last_session;
     uint16_t last_len;
-    size_t asm_len, asm_need;
-    uint16_t asm_msgid;
+    size_t asm_len;                 /* buffered control bytes, including a partial header */
+    size_t skip;                    /* remaining bytes of a filtered or oversized message */
     uint8_t asm_buf[RGD_ASM_MAX];
     unsigned long packets, messages, dropped;
 } rgd_link_t;
