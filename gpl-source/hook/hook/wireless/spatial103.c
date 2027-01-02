@@ -718,6 +718,8 @@ struct player {
     spa_apac_decoder_t *apac; uint8_t *cookie; size_t cookie_len; uint32_t layout, channels;
     float decoded[CP103_FRAMES * SPA_APAC_MAX_CHANNELS], work[CP103_FRAMES * 6];
     int16_t pcm[CP103_FRAMES * 6];
+    cp103_limiter lim;
+    cp103_chstats stats;
 };
 
 static void player_reset_decoders(struct player *p)
@@ -730,6 +732,10 @@ static void player_reset_decoders(struct player *p)
 static void player_free(struct player *p)
 {
     const spa_apac_codec_api_t *api = apac_api();
+    if (p->lim.blocks)
+        LOG_WARN(LOG_MODULE, "limiter blocks=%llu limited=%llu min_gain=%d%%",
+                 (unsigned long long)p->lim.blocks, (unsigned long long)p->lim.limited,
+                 (int)(p->lim.min_gain * 100.0f + 0.5f));
     sink_close(&p->sink);
     if (p->aac) cp_nvaac_destroy(p->aac);
     if (p->apac && api) api->destroy(p->apac);
@@ -743,6 +749,31 @@ static void sink_state(int open)
     g.sink_open = open;
     pthread_cond_broadcast(&cond);
     pthread_mutex_unlock(&lock);
+}
+
+/* One line per stream after ~30 s of multichannel audio, in the decoder's
+ * own channel order: level (dBFS), share of energy below ~120 Hz, and the
+ * correlation (x100) of the pairs that tell fronts, surrounds and heights
+ * apart. The LFE is the channel with a low share near 100. */
+static void player_log_stats(const struct player *p)
+{
+    const cp103_chstats *s = &p->stats;
+    char line[256];
+    size_t n = 0;
+    unsigned c, a, b;
+    static const unsigned char pairs[][2] = { {0,1},{1,2},{0,2},{3,4},{4,5},{6,7},{0,4},{1,5},{0,6},{1,7},{4,6},{5,7} };
+    line[0] = 0;
+    for (c = 0; c < s->channels && n < sizeof(line); ++c)
+        n += (size_t)snprintf(line + n, sizeof(line) - n, " ch%u=%ddB/%d%%", c,
+                              cp103_chstats_db10(s, c) / 10, cp103_chstats_low_pct(s, c));
+    LOG_WARN(LOG_MODULE, "channel stats layout=%#x level/low:%s", (unsigned)p->layout, line);
+    n = 0; line[0] = 0;
+    for (a = 0; a < sizeof(pairs) / sizeof(pairs[0]) && n < sizeof(line); ++a) {
+        c = pairs[a][0]; b = pairs[a][1];
+        if (b >= s->channels) continue;
+        n += (size_t)snprintf(line + n, sizeof(line) - n, " %u%u=%d", c, b, cp103_chstats_corr(s, c, b));
+    }
+    LOG_WARN(LOG_MODULE, "channel stats layout=%#x corr:%s", (unsigned)p->layout, line);
 }
 
 /* Decode one stored packet (extension fields + access unit). Returns frames
@@ -788,12 +819,15 @@ static unsigned player_decode(struct player *p, const uint8_t *plain, size_t len
             p->channels = ch; p->layout = si.channelLayoutTag;
             LOG_WARN(LOG_MODULE, "APAC decoder ready index=%lld channels=%u layout=%#x",
                      (long long)index, ch, (unsigned)p->layout);
+            cp103_chstats_reset(&p->stats, ch > 2 ? ch : 0);
         }
         if (!p->apac) return 0;
         if (api->decodeF32(p->apac, au, au_len, p->decoded, CP103_FRAMES * SPA_APAC_MAX_CHANNELS, &got) != SPA_APAC_OK ||
             got > CP103_FRAMES) { api->reset(p->apac); return 0; }
         frames = got;
-        *channels = cp103_render_apac(p->decoded, p->channels, p->layout, frames, want_six ? 6 : 2, p->work, p->pcm);
+        if (cp103_chstats_add(&p->stats, p->decoded, frames)) player_log_stats(p);
+        *channels = cp103_render_apac(p->decoded, p->channels, p->layout, frames, want_six ? 6 : 2,
+                                      p->work, p->pcm, &p->lim);
         if (!*channels) return 0;
     }
     spa_apap_trim_window(&ext, CP103_RATE, frames, &start, &count);
@@ -808,6 +842,7 @@ static void *play_main(void *arg)
     unsigned seen_flushes = 0, primed = 0, need = CP103_PRIME_PACKETS;
     uint64_t idle_since = 0, retry_after = 0;
     if (!p) return NULL;
+    cp103_limiter_init(&p->lim);
     for (;;) {
         const uint8_t *plain; size_t length = 0, first = 0;
         uint32_t seq = 0, rtp = 0;

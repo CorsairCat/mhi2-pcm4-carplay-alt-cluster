@@ -126,33 +126,105 @@ static void test_render(void)
 {
     float in8[2 * 8] = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.2f, 0.4f,
                          1.0f, -1.0f, 0, 0, 0.9f, -0.9f, 0.9f, -0.9f };
+    float c71[8] = { 0.3f, 0.1f, 0.2f, 0.5f, 0.6f, 0.4f, 0.2f, 0.4f };  /* C L R Ls Rs LFE Vhl Vhr */
     float in6[6] = { 0.3f, 0.1f, 0.2f, 0.5f, 0.6f, 0.4f };     /* decoder order C L R Ls Rs LFE */
     float in2[2] = { 0.25f, -0.5f }, work[2 * 6];
     int16_t out[2 * 6];
-    /* 5.1.2 -> 5.1 with the upstream fold: each height at half level into the
-     * surround of its side, LFE halved, fronts and centre untouched. */
-    assert(cp103_render_apac(in8, 8, SPA_APAC_5_1_2_LAYOUT_TAG, 2, 6, work, out) == 6);
-    assert(out[0] == cp103_s16(0.1f) && out[1] == cp103_s16(0.2f) && out[2] == cp103_s16(0.3f));
-    assert(out[3] == cp103_s16(0.2f));
+    cp103_limiter lim;
+    /* 5.1.2 -> 5.1: each top-middle height at half level into the front and
+     * the surround of its side; LFE and centre at unity. No limiter here. */
+    assert(cp103_render_apac(in8, 8, SPA_APAC_5_1_2_LAYOUT_TAG, 2, 6, work, out, NULL) == 6);
+    assert(out[0] == cp103_s16(0.1f + 0.1f) && out[1] == cp103_s16(0.2f + 0.2f) && out[2] == cp103_s16(0.3f));
+    assert(out[3] == cp103_s16(0.4f));
     assert(out[4] == cp103_s16(0.5f + 0.1f) && out[5] == cp103_s16(0.6f + 0.2f));
-    assert(out[6] == 32767 && out[7] == -32767);
-    assert(out[10] == 32767 && out[11] == -32768);             /* 0.9 + 0.45 clips, no wrap */
+    assert(out[6] == cp103_s16(1.45f) && out[7] == -32768);    /* saturates, no wrap */
+    assert(out[10] == 32767 && out[11] == -32768);
+    /* 0x00b80008 (C L R Ls Rs LFE Vhl Vhr): same fold after reordering. */
+    assert(cp103_render_apac(c71, 8, CP103_LAYOUT_C_7_1_HEIGHTS, 1, 6, work, out, NULL) == 6);
+    assert(out[0] == cp103_s16(0.1f + 0.1f) && out[1] == cp103_s16(0.2f + 0.2f) && out[2] == cp103_s16(0.3f));
+    assert(out[3] == cp103_s16(0.4f) && out[4] == cp103_s16(0.5f + 0.1f) && out[5] == cp103_s16(0.6f + 0.2f));
+    /* With the limiter, the loud frame is pulled under the ceiling on every
+     * channel by the same gain (the image keeps its balance). */
+    cp103_limiter_init(&lim);
+    assert(cp103_render_apac(in8, 8, SPA_APAC_5_1_2_LAYOUT_TAG, 2, 6, work, out, &lim) == 6);
+    assert(lim.blocks == 1 && lim.limited == 1 && lim.min_gain < 0.7f);
+    {
+        int c;
+        for (c = 0; c < 12; ++c) assert(out[c] <= cp103_s16(0.981f) && out[c] >= -cp103_s16(0.981f));
+        /* ratio L/R of frame 1 preserved: 1.45 vs -1.45 */
+        assert(out[6] == -out[7] || out[6] == -out[7] - 1 || out[6] == -out[7] + 1);
+    }
     /* 5.1: decoder order to L R C LFE Ls Rs. */
-    assert(cp103_render_apac(in6, 6, SPA_APAC_5_1_LAYOUT_TAG, 1, 6, work, out) == 6);
+    assert(cp103_render_apac(in6, 6, SPA_APAC_5_1_LAYOUT_TAG, 1, 6, work, out, NULL) == 6);
     assert(out[0] == cp103_s16(0.1f) && out[1] == cp103_s16(0.2f) && out[2] == cp103_s16(0.3f) &&
            out[3] == cp103_s16(0.4f) && out[4] == cp103_s16(0.5f) && out[5] == cp103_s16(0.6f));
     /* Stereo stays stereo: no upmix. */
-    assert(cp103_render_apac(in2, 2, 0, 1, 6, work, out) == 2);
+    assert(cp103_render_apac(in2, 2, 0, 1, 6, work, out, NULL) == 2);
     assert(out[0] == cp103_s16(0.25f) && out[1] == cp103_s16(-0.5f));
     /* Device refused six channels: 5.1 folded to stereo. */
-    assert(cp103_render_apac(in6, 6, SPA_APAC_5_1_LAYOUT_TAG, 1, 2, work, out) == 2);
+    assert(cp103_render_apac(in6, 6, SPA_APAC_5_1_LAYOUT_TAG, 1, 2, work, out, NULL) == 2);
     assert(out[0] == cp103_s16(0.7071f * (0.1f + 0.7071f * 0.3f + 0.7071f * 0.5f)));
     assert(out[1] == cp103_s16(0.7071f * (0.2f + 0.7071f * 0.3f + 0.7071f * 0.6f)));
     /* Unknown layouts are not guessed. */
-    assert(cp103_render_apac(in8, 8, 0x1234, 2, 6, work, out) == 0);
-    assert(cp103_render_apac(in6, 6, SPA_APAC_5_1_2_LAYOUT_TAG, 1, 6, work, out) == 0);
-    assert(cp103_render_apac(in8, 4, 0, 1, 6, work, out) == 0);
+    assert(cp103_render_apac(in8, 8, 0x1234, 2, 6, work, out, NULL) == 0);
+    assert(cp103_render_apac(in6, 6, SPA_APAC_5_1_2_LAYOUT_TAG, 1, 6, work, out, NULL) == 0);
+    assert(cp103_render_apac(in8, 4, 0, 1, 6, work, out, NULL) == 0);
     assert(cp103_s16(2.0f) == 32767 && cp103_s16(-2.0f) == -32768 && cp103_s16(0) == 0);
+}
+
+/* Limiter: quiet blocks pass untouched, a loud block never exceeds the
+ * ceiling, and the gain recovers over later quiet blocks. */
+static void test_limiter(void)
+{
+    static float blk[CP103_FRAMES * 6];
+    cp103_limiter l;
+    size_t i;
+    int k;
+    float g1;
+    cp103_limiter_init(&l);
+    for (i = 0; i < CP103_FRAMES * 6; ++i) blk[i] = 0.5f;
+    cp103_limit(&l, blk, CP103_FRAMES, 6);
+    for (i = 0; i < CP103_FRAMES * 6; ++i) assert(blk[i] == 0.5f);
+    assert(l.gain == 1.0f && l.limited == 0);
+    for (i = 0; i < CP103_FRAMES * 6; ++i) blk[i] = (i % 2) ? -1.5f : 1.5f;
+    cp103_limit(&l, blk, CP103_FRAMES, 6);
+    for (i = 0; i < CP103_FRAMES * 6; ++i) assert(blk[i] <= 0.9801f && blk[i] >= -0.9801f);
+    assert(l.limited == 1);
+    g1 = l.gain;
+    assert(g1 > 0.64f && g1 < 0.66f);
+    for (k = 0; k < 40; ++k) {
+        for (i = 0; i < CP103_FRAMES * 6; ++i) blk[i] = 0.1f;
+        cp103_limit(&l, blk, CP103_FRAMES, 6);
+        for (i = 0; i < CP103_FRAMES * 6; ++i) assert(blk[i] <= 0.1f);
+    }
+    assert(l.gain > 0.99f && l.limited == 1);
+}
+
+/* Channel statistics find the LFE and the pairs. */
+static void test_chstats(void)
+{
+    static float blk[CP103_FRAMES * 8];
+    cp103_chstats s;
+    size_t i;
+    unsigned b;
+    int done = 0;
+    cp103_chstats_reset(&s, 8);
+    for (b = 0; b < CP103_STATS_BLOCKS; ++b) {
+        for (i = 0; i < CP103_FRAMES; ++i) {
+            size_t t = (size_t)b * CP103_FRAMES + i;
+            float hi = (t % 2) ? 0.3f : -0.3f;                 /* 24 kHz: all high */
+            float lo = ((t / 480) % 2) ? 0.3f : -0.3f;         /* 50 Hz square: ~3/4 below 120 Hz */
+            float *x = blk + i * 8;
+            x[0] = hi; x[1] = 0.9f * hi; x[2] = 0.5f * hi; x[3] = lo;
+            x[4] = -hi; x[5] = -hi; x[6] = 0.2f * hi; x[7] = 0.2f * hi;
+        }
+        done += cp103_chstats_add(&s, blk, CP103_FRAMES);
+    }
+    assert(done == 1 && cp103_chstats_add(&s, blk, CP103_FRAMES) == 0);
+    assert(cp103_chstats_low_pct(&s, 3) > 60 && cp103_chstats_low_pct(&s, 0) < 5);
+    assert(cp103_chstats_corr(&s, 0, 1) == 100 && cp103_chstats_corr(&s, 0, 4) == -100);
+    assert(cp103_chstats_corr(&s, 6, 7) == 100);
+    assert(cp103_chstats_db10(&s, 0) <= -100 && cp103_chstats_db10(&s, 0) >= -120);  /* 0.3 rms = -10.5 dB */
 }
 
 /* Call, Siri and alerts over buffered media, as the player applies them. */
@@ -255,7 +327,7 @@ static void test_profile(void)
 
 int main(void)
 {
-    test_offer(); test_validate(); test_verbs(); test_time(); test_render();
+    test_offer(); test_validate(); test_verbs(); test_time(); test_render(); test_limiter(); test_chstats();
     test_route(); test_lifecycle(); test_profile();
     puts("OK  offer gate, amplifier, SETUP descriptor, control verbs, timeline, 5.1.2/5.1/stereo output, route priority, flush/rate, profile gate");
     return 0;
