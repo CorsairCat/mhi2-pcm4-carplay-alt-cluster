@@ -2,16 +2,14 @@ from pathlib import Path
 import hashlib, io, json, os, re, shutil, struct, subprocess, sys, tempfile, zipfile
 
 P = Path(os.environ.get("CN1102_LAB", str(Path.home() / "cn1102-build")))
-A = P / "repo"
-D = P / "export"
+A = Path(__file__).resolve().parents[3]
+D = Path(os.environ.get("EXPORT_DIR", str(P / "export")))
 T = P / "private/arm"
 R = P / ".tools/rgi"
 Z = P / ".tools/llvm/ziglang/zig"
 Q = P / ".tools/qnx65"
-OUT = P / "out"
-OUT.mkdir(parents=True, exist_ok=True)
-CARD_DIR = A / "ports/cn1102/card"
-CARD_DIR.mkdir(parents=True, exist_ok=True)
+OUT = Path(os.environ.get("CN1102_OUT", str(P / "out")))
+CARD_DIR = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(A / "wireless-us"))
 sys.path.insert(0, str(A / "gpl-source/patchers"))
@@ -36,8 +34,25 @@ SELECTOR = SELECT + "select.sh"
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 def digest(p): return sha(p.read_bytes())
+def require(cond, detail="invariant failed"):
+    if not cond:
+        raise RuntimeError(f"CN1102 card build check failed: {detail}")
+def load_hook_override():
+    raw_path = os.environ.get("CN1102_HOOK_SO")
+    if not raw_path:
+        return None
+    data = Path(raw_path).read_bytes()
+    require(
+        len(data) >= 52
+        and data[:4] == b"\x7fELF"
+        and data[4] == 1
+        and data[5] == 1
+        and struct.unpack_from("<HH", data, 16) == (3, 40),
+        f"CN1102_HOOK_SO is not a 32-bit LE ARM ET_DYN ELF: {raw_path}",
+    )
+    return data
 def one(b, old, new):
-    assert b.count(old) == 1, f"expected 1 match for {old[:60]!r}, got {b.count(old)}"
+    require(b.count(old) == 1, f"expected 1 match for {old[:60]!r}, got {b.count(old)}")
     return b.replace(old, new, 1)
 def sums(files, names, base=""):
     return "".join(sha(files[base + n]) + "  " + n + "\n" for n in sorted(names)).encode()
@@ -69,16 +84,17 @@ def index(card, profile):
 
 def check_views(before, after, cn_view, recovery):
     expected_profiles = [CN] if recovery else sorted(profiles(before) + [CN])
-    assert profiles(after) == expected_profiles, f"profile list mismatch: {profiles(after)}"
+    require(profiles(after) == expected_profiles, f"profile list mismatch: {profiles(after)}")
     for profile in profiles(after):
         actual = view(after, profile)
         expected = cn_view if profile == CN else view(before, profile)
-        assert actual == expected, f"changed materialized payload for {profile}"
-        assert actual[W + "identity.manifest"] == after[profile + "identity.manifest"], f"identity mismatch {profile}"
+        require(actual == expected, f"changed materialized payload for {profile}")
+        require(actual[W + "identity.manifest"] == after[profile + "identity.manifest"], f"identity mismatch {profile}")
         rows = after[profile + "overlay.sha256"].decode().splitlines()
         files = region_files(after, profile)
-        assert len(rows) == len(files) and set(rows) == {sha(data) + " " + n for n, data in files.items()}, (
-            f"overlay rows mismatch for {profile}"
+        require(
+            len(rows) == len(files) and set(rows) == {sha(data) + " " + n for n, data in files.items()},
+            f"overlay rows mismatch for {profile}",
         )
 
 def recovery_menu(card):
@@ -119,7 +135,7 @@ def segments(data):
     for i in range(count):
         typ, off, virt, phys, size, mem, flags, align = struct.unpack_from("<8I", data, start + i * stride)
         if typ == 1:
-            assert off + size <= len(data)
+            require(off + size <= len(data), "ELF segment extends past end of file")
             segs.append((virt, flags, mem, align, data[off:off+size]))
     return segs
 
@@ -128,7 +144,7 @@ def build_cn_btstack(work):
         if name == "graft.c":
             data = (A / "gpl-source/hook/wireless/graft/graft.c").read_bytes()
             hdr = (Q / "sdp/target/qnx6/usr/include/sys/socket.h").read_bytes()
-            assert b"MSG_NOSIGNAL\t0x0800" in hdr
+            require(b"MSG_NOSIGNAL\t0x0800" in hdr, "QNX sys/socket.h missing MSG_NOSIGNAL 0x0800")
             data = one(data, b"SEND(fd, data, count, 0x80); /* MSG_DONTWAIT */",
                        b"SEND(fd, data, count, 0x0880); /* MSG_DONTWAIT | MSG_NOSIGNAL */")
         else:
@@ -140,16 +156,16 @@ def build_cn_btstack(work):
     subprocess.run([sys.executable, "-B", str(work / "build_universal_blob.py")], cwd=work, stdout=subprocess.DEVNULL, check=True)
     out = work / "btstack"
     rc, res = bt.apply_graft(str(work / "out"), str(D / "btstack"), str(out))
-    assert rc == 0 and res["status"] == "patched", (rc, res)
+    require(rc == 0 and res["status"] == "patched", (rc, res))
     data = out.read_bytes()
-    assert bt.has_current_graft(data)
-    assert len(segments(data)) == len(segments((D / "btstack").read_bytes())) + 2
+    require(bt.has_current_graft(data), "btstack missing current graft after patch")
+    require(len(segments(data)) == len(segments((D / "btstack").read_bytes())) + 2, "btstack PT_LOAD segment delta != +2")
     return data
 
 def build_cn_si(work):
     out = work / "smartphone_integrator"
     rc, res = si.apply_si_stage2(str(D / "smartphone_integrator"), str(out))
-    assert rc == 0 and res["hooks"] == 6, (rc, res)
+    require(rc == 0 and res["hooks"] == 6, (rc, res))
     return out.read_bytes()
 
 def cn_startup_order():
@@ -353,7 +369,7 @@ child=$!
         b"grep -q '^region=jp1102$' \"$jp_record\"",
         b"grep -q '^region=cn1102$' \"$jp_record\"",
     )
-    assert b"region=jp1102" not in mg and b"grep -q '^region=cn1102$' \"$jp_record\"" in mg
+    require(b"region=jp1102" not in mg and b"grep -q '^region=cn1102$' \"$jp_record\"" in mg, "manage.sh region check mismatch")
     mg_path.write_bytes(mg)
 
     # v3 hardening: WC2 legacy jar hard-block inside carplay.sh install()
@@ -368,7 +384,7 @@ child=$!
         b'    done\n'
         b'    [ "$(wireless_state)" = none ] && [ "$(wired_state)" = stock ] &&',
     )
-    assert b"Legacy WC2 jar found" in cp
+    require(b"Legacy WC2 jar found" in cp, "carplay.sh missing legacy WC2 jar guard")
     cp_path.write_bytes(cp)
 
     for s in scripts:
@@ -387,15 +403,16 @@ def merge_pf(r, files):
             b'anchor "PCM4WirelessCarPlay" in on uap0 inet from (uap0:network) to any\n'
             b'load anchor "PCM4WirelessCarPlay" from "/etc/pcm4-carplay-pf.conf"\n'
         )
-        assert one(r[E + dst], anchor, b"") == r[E + src] and b"PCM4WirelessCarPlay" not in cn_pf
+        require(one(r[E + dst], anchor, b"") == r[E + src] and b"PCM4WirelessCarPlay" not in cn_pf, f"unexpected pf template diff for {src}")
         fence = b"block in quick on $wlan_if from any to ($wlan_if)\n"
-        assert re.search(rb'(?m)^wlan_if\s*=\s*"uap0"\s*$', cn_pf)
+        require(re.search(rb'(?m)^wlan_if\s*=\s*"uap0"\s*$', cn_pf), f"missing uap0 wlan_if in {src}")
         files[src] = cn_pf
         files[dst] = one(cn_pf, fence, anchor + fence)
-        assert files[dst].replace(anchor, b"") == cn_pf
+        require(files[dst].replace(anchor, b"") == cn_pf, f"modified pf anchor round-trip mismatch for {dst}")
 
 def main():
-    assert digest(BASE_ZIP) == BASE_SHA, "base v0.8.5-rc3 zip mismatch"
+    OUT.mkdir(parents=True, exist_ok=True)
+    require(digest(BASE_ZIP) == BASE_SHA, "base v0.8.5-rc3 zip mismatch")
     r_raw = checked_card(BASE_ZIP)
     attrs = {k: a for k, (_, a) in r_raw.items()}
     r = {k: b for k, (b, _) in r_raw.items()}
@@ -405,7 +422,7 @@ def main():
     # 1. Wired section: keep unmodified CN stock dio_manager (6595dfe6...) with LD_PRELOAD=libpcm4-carplay.so
     rows = [line.split("|") for line in r[E + FULL + "manifest"].decode().splitlines()]
     orig = {name: stock for name, _, _, _, stock in rows if stock != "NEW"}
-    assert set(orig) == {"lsd.sh", "dio_manager"}
+    require(set(orig) == {"lsd.sh", "dio_manager"}, f"unexpected wired orig set: {sorted(orig)}")
     f[FULL + "dio_manager"] = (D / "dio_manager").read_bytes()
     f[FULL + "install.sh"] = one(
         f[FULL + "install.sh"],
@@ -458,14 +475,14 @@ def main():
         si_bin = build_cn_si(Path(tmp))
         patch_runtime_v085(f, Path(tmp))
     daemon = (T / "wireless-daemon").read_bytes()
-    assert all(x in daemon for x in (b"jp-request", b"jp-state", b"jp-priority", b"jp191-hold"))
+    require(all(x in daemon for x in (b"jp-request", b"jp-state", b"jp-priority", b"jp191-hold")), "wireless-daemon missing JP mailbox markers")
     f[W + "wireless-daemon"] = daemon
     f[W + "wireless/btstack"] = bt_bin
     f[W + "wireless/smartphone_integrator"] = si_bin
     # CRITICAL: use car-proven MU1101 wireless/dio_manager (17bde898...) which passes dio_symbols.h!
     # Wired /mnt/app/eso/bin/apps/dio_manager remains unmodified CN stock (6595dfe6...).
     f[W + "wireless/dio_manager"] = r[E + W + "wireless/dio_manager"]
-    assert sha(f[W + "wireless/dio_manager"]) == "17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5"
+    require(sha(f[W + "wireless/dio_manager"]) == "17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5", "unexpected wireless dio_manager SHA-256")
 
     f[W + "region.conf"] = (
         r[E + W + "region.conf"]
@@ -485,7 +502,7 @@ def main():
     # 4. Build strict CN MU1102 identity.manifest (stock load.orig, optional CN1102_EXTRA_LOAD_JAR).
     im = ["# CN POG24 P1102 MU1102 HW055 experimental profile. Accepts stock load.orig."]
     def row(kind, path, *hashes):
-        assert all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes), (path, hashes)
+        require(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes), (path, hashes))
         im.append(" ".join([kind, path, ",".join(sorted(set(hashes)))]))
     row("need", "/mnt/app/eso/lib/libairplay.so", digest(D / "libairplay.so"))
     row("need", "/mnt/app/armle/lib/libnvss_video.so", digest(D / "libnvss_video.so"))
@@ -520,6 +537,12 @@ def main():
     row("need", "/mnt/app/eso/telephone/start-ap.sh", digest(D / "start-ap.sh"), sha(f[W + "pcm4ac-start-ap.sh"]))
     f[W + "identity.manifest"] = ("\n".join(im) + "\n").encode()
 
+    # Optional custom libcarplay_hook.so (e.g. built with PR #53 DIO_FILL_RETURN_ER fix).
+    hook_override = load_hook_override()
+    if hook_override is not None:
+        require((W + "libcarplay_hook.so") in f, "base card missing libcarplay_hook.so")
+        f[W + "libcarplay_hook.so"] = hook_override
+
     # 5. Refresh all manifests & restore-kit copies
     refresh(f, W + "saved-pf.sha256", W)
     for n in ("saved-pf.sha256", "factory.sha256", "carplay.sh", "manage.sh"):
@@ -538,11 +561,11 @@ def main():
     final_entries = {
         line.split()[1] for line in f[W + "payload.sha256"].decode().splitlines() if line.strip()
     }
-    assert "factory.sha256" in final_entries and "restore-kit/factory.sha256" in final_entries, final_entries
+    require("factory.sha256" in final_entries and "restore-kit/factory.sha256" in final_entries, final_entries)
 
     # 6. Assemble BOTH cards following PR #44 assemble.py (zero common/overlay overlap!)
     original = profiles(r)
-    assert len(original) == 9 and CN not in original, original
+    require(len(original) == 9 and CN not in original, original)
 
     def build_archive(recovery=False):
         card = dict(r)
@@ -578,6 +601,7 @@ def main():
                 b"All 9 upstream POG11 profiles are byte-identical to v0.8.5-rc3.\n"
                 b"wireless/dio_manager uses MU1101 (17bde898... car-proven); wired dio_manager is CN stock (6595dfe6...).\n"
                 b"Accepts stock load.orig (23df7c7c...) at load.jar (plus CN1102_EXTRA_LOAD_JAR if set at build time).\n"
+                b"Optional CN1102_HOOK_SO overrides pcm4-wireless/libcarplay_hook.so in the CN overlay only.\n"
             )
         for profile in ([] if recovery else original) + [CN]:
             index(card, profile)
@@ -591,7 +615,7 @@ def main():
         common_set = set(common)
         for profile in ([] if recovery else original) + [CN]:
             overlap = common_set & set(region_files(card, profile))
-            assert not overlap, f"common/overlay overlap in {profile}: {sorted(overlap)}"
+            require(not overlap, f"common/overlay overlap in {profile}: {sorted(overlap)}")
         card[SELECT + "cn-common.sha256"] = sums(card, common)
         script = card[SELECTOR]
         g = b""
@@ -670,7 +694,7 @@ def main():
         # Re-read and verify via checked_card() (validates root SHA256SUMS)
         reread = {k: v[0] for k, v in checked_card(zp).items()}
         check_views(r, reread, f, recovery)
-        assert not {"pcm4-log.txt", "pcm4-restore.txt"}.intersection(reread), (label, "boot marker present")
+        require(not {"pcm4-log.txt", "pcm4-restore.txt"}.intersection(reread), (label, "boot marker present"))
         sh_cnt = 0
         for name, data in sorted(reread.items()):
             if name.endswith(".sh"):
@@ -679,39 +703,41 @@ def main():
         ov_rows = reread[CN + "overlay.sha256"].decode().splitlines()
         common_set = {l.split()[1] for l in reread[SELECT + "cn-common.sha256"].decode().splitlines()}
         ov_set = {l.split()[1] for l in ov_rows}
-        assert not (common_set & ov_set), (label, "overlap", common_set & ov_set)
+        require(not (common_set & ov_set), (label, "overlap", common_set & ov_set))
         mat = view(reread, CN)
         # Verify factory.sha256 exact entry + region=cn1102 in BOTH manage.sh copies
         p_entries = {l.split()[1] for l in mat[W + "payload.sha256"].decode().splitlines()}
-        assert "factory.sha256" in p_entries and "restore-kit/factory.sha256" in p_entries, label
+        require("factory.sha256" in p_entries and "restore-kit/factory.sha256" in p_entries, label)
         for mpath in (W + "manage.sh", REC + "manage.sh"):
             mtxt = mat[mpath].decode()
-            assert "region=jp1102" not in mtxt and "grep -q '^region=cn1102$' \"$jp_record\"" in mtxt, (label, mpath)
+            require("region=jp1102" not in mtxt and "grep -q '^region=cn1102$' \"$jp_record\"" in mtxt, (label, mpath))
         for line in mat[W + "payload.sha256"].decode().splitlines():
             h, rel = line.split()
-            assert sha(mat[W + rel]) == h, (label, "payload", rel)
+            require(sha(mat[W + rel]) == h, (label, "payload", rel))
         for line in mat[W + "saved-pf.sha256"].decode().splitlines():
             h, rel = line.split()
-            assert sha(mat[W + rel]) == h, (label, "saved-pf", rel)
+            require(sha(mat[W + rel]) == h, (label, "saved-pf", rel))
         for line in mat[FULL + "SHA256SUMS"].decode().splitlines():
             h, rel = line.split()
-            assert sha(mat[FULL + rel]) == h, (label, "wired", rel)
+            require(sha(mat[FULL + rel]) == h, (label, "wired", rel))
+        if hook_override is not None:
+            require(sha(mat[W + "libcarplay_hook.so"]) == sha(hook_override), (label, "hook override mismatch"))
         # Confirm NO g24cp.jar and stock load.orig hash present
         im_txt = reread[CN + "identity.manifest"].decode()
-        assert "g24cp.jar" not in im_txt
-        assert "23df7c7c4d9f7996358b82d1852bf059dff03ee30e3828be64525f3970dcf785" in im_txt
-        assert "17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5" in mat[W + "payload.sha256"].decode()
-        assert "6595dfe602b68e2aaf0b268562575f0484e605037576b9998aa197fc9560b33a" in im_txt
-        assert (W + "startup/hmi_startup.json") in mat and (W + "startup/lsd.jxe.size") in mat
-        assert b"startup-before-navi.enabled" in mat[FULL + "lsd.sh"] and b"jp181_applied" in mat[FULL + "lsd.sh"]
-        assert b"jp17_policy" in mat[W + "runtime.sh"] and b"jp19_safe" in mat[W + "runtime.sh"]
-        assert b"jp971-public-v2" in mat[W + "boot.sh"] and b"jp971-public-v2" in mat[W + "carplay-child.sh"]
-        assert b"jp971-public-v2" in mat[W + "manage.sh"] and b"jp971-public-v2" in mat[FULL + "lsd.sh"]
+        require("g24cp.jar" not in im_txt, (label, "g24cp.jar must not appear in identity.manifest"))
+        require("23df7c7c4d9f7996358b82d1852bf059dff03ee30e3828be64525f3970dcf785" in im_txt, (label, "missing stock load.orig hash"))
+        require("17bde8987c03df05f2151f29c8457ea2bc612e9213070170ea069d5466363cd5" in mat[W + "payload.sha256"].decode(), (label, "missing wireless dio_manager hash in payload.sha256"))
+        require("6595dfe602b68e2aaf0b268562575f0484e605037576b9998aa197fc9560b33a" in im_txt, (label, "missing stock CN dio_manager hash in identity.manifest"))
+        require((W + "startup/hmi_startup.json") in mat and (W + "startup/lsd.jxe.size") in mat, (label, "missing startup order files"))
+        require(b"startup-before-navi.enabled" in mat[FULL + "lsd.sh"] and b"jp181_applied" in mat[FULL + "lsd.sh"], (label, "lsd.sh missing startup/jp181 markers"))
+        require(b"jp17_policy" in mat[W + "runtime.sh"] and b"jp19_safe" in mat[W + "runtime.sh"], (label, "runtime.sh missing jp17/jp19 markers"))
+        require(b"jp971-public-v2" in mat[W + "boot.sh"] and b"jp971-public-v2" in mat[W + "carplay-child.sh"], (label, "boot/child missing jp971-public-v2 marker"))
+        require(b"jp971-public-v2" in mat[W + "manage.sh"] and b"jp971-public-v2" in mat[FULL + "lsd.sh"], (label, "manage/lsd missing jp971-public-v2 marker"))
         if recovery:
             esd = reread["esd/Launcher-sda0.esd"]
-            assert b"\r\n" in esd and b"\n" not in esd.replace(b"\r\n", b"")
-            assert b'value sys 1 0x0100 "/net/mmx/fs/sda0/esd/scripts/pcm4-check.sh"' in esd
-            assert b'select.sh" check' in reread["esd/scripts/pcm4-check.sh"]
+            require(b"\r\n" in esd and b"\n" not in esd.replace(b"\r\n", b""), "recovery esd must use CRLF line endings")
+            require(b'value sys 1 0x0100 "/net/mmx/fs/sda0/esd/scripts/pcm4-check.sh"' in esd, "recovery esd missing pcm4-check.sh entry")
+            require(b'select.sh" check' in reread["esd/scripts/pcm4-check.sh"], "pcm4-check.sh missing select.sh check")
         zsha = digest(zp)
         (OUT / (zp.name + ".sha256")).write_text(f"{zsha}  {zp.name}\n")
         print(f"VERIFIED {label}: {zp.name} size={zp.stat().st_size} sha256={zsha} entries={len(reread)} sh_checked={sh_cnt} common={len(common_set)} overlay={len(ov_rows)} overlap=0")

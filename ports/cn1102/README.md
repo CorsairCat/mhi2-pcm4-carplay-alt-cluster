@@ -24,7 +24,7 @@ No vendor binaries, OEM JARs, generated SD images, or private logs are included.
 
 ### Known open items
 
-* Two-finger pinch-to-zoom on `0x15a284` `dio_manager` firmware is fixed separately in the standalone `pinch.c` PR (`DIO_FILL_RETURN_ER`).
+* Two-finger pinch-to-zoom on `0x15a284` `dio_manager` firmware is fixed in PR #53 (`DIO_FILL_RETURN_ER`). The `v0.8.5-rc3` base release ships the pre-#53 `libcarplay_hook.so`; like upstream and PR #44, `card/build_cards.py` does not cross-compile `libcarplay_hook.so`. Use a newer upstream base card containing PR #53 once released, or pass `CN1102_HOOK_SO=/path/to/libcarplay_hook.so` to inject a locally rebuilt hook into the CN overlay.
 * Steering-wheel scroll wheel map zoom on the cluster still needs target testing with Apple Maps / additional logs.
 
 ## Design summary
@@ -42,8 +42,8 @@ This Draft PR expects:
 * Open PR #43 (Panamera 971 cluster maps & CAR settings)
 * Open PR #44 (local build for universal SD card & supervisor)
 * Open PR #48 (wired iAP2 fragment reassembly fix)
-* Standalone CN `POG24 MU1102` patcher support PR (`si_wireless_patcher.py`, `prepare_pcm4_loader.py`, `region-select.sh`)
-* Standalone `pinch.c` `DIO_FILL_RETURN_ER` fix PR (for two-finger pinch-to-zoom)
+* PR #54 (standalone CN `POG24 MU1102` patcher support & `region-select.sh` `awk` exit guard)
+* PR #53 (standalone `pinch.c` `DIO_FILL_RETURN_ER` fix for two-finger pinch-to-zoom)
 
 ## Reproduce host checks
 
@@ -58,4 +58,15 @@ python3 -B ports/cn1102/test_hmi.py
 python3 -B ports/cn1102/test_native.py "$EXPORT_DIR" "$CN1102_LAB/.tools" --loopback
 ```
 
-Optional SD card build and offline sandbox verification require a local `v0.8.5-rc3` universal base archive (override with `CN1102_BASE_ZIP` if placed outside `$CN1102_LAB/private/releases/`). If your unit uses a non-stock `load.jar`, supply its path explicitly via `CN1102_EXTRA_LOAD_JAR`.
+Optional SD card build (`python3 -B ports/cn1102/card/build_cards.py`) resolves the repository root from the script location and honors:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CN1102_LAB` | `~/cn1102-build` | Private working directory for toolchains, releases, and build outputs |
+| `EXPORT_DIR` | `$CN1102_LAB/export` | Unit collector export directory |
+| `CN1102_OUT` | `$CN1102_LAB/out` | Output directory for generated SD card ZIPs |
+| `CN1102_BASE_ZIP` | `$CN1102_LAB/private/releases/pcm4-wireless-carplay-v0.8.5-rc3-universal-sd.zip` | Base universal SD release archive |
+| `CN1102_HOOK_SO` | unset | Optional path to a rebuilt 32-bit ARM LE `libcarplay_hook.so` (e.g. including PR #53) injected into the CN overlay only |
+| `CN1102_EXTRA_LOAD_JAR` | unset | Optional extra `load.jar` accepted alongside stock `load.orig` |
+
+All card-builder invariants use explicit `require()` checks (raising `RuntimeError`) instead of `assert`, so checks remain active even under `python3 -O`.
