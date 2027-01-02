@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0.8.3 runtime restart (runtime.sh), run with sh.
+"""0.8.3 runtime restart (runtime.sh), run with sh; 0.8.4 slow retries.
 
 The supervision loop is cut out of runtime.sh and run against a scratch unit
 with a stand-in wireless_runtime that exits with scripted statuses: an
@@ -39,7 +39,7 @@ exit "$2"
 """
 
 
-def run(plan, steady_polls=300, restarts=3):
+def run(plan, steady_polls=300, restarts=3, slow=0):
     with tempfile.TemporaryDirectory() as unit:
         root = os.path.join(unit, "root")
         os.mkdir(root)
@@ -59,7 +59,8 @@ def run(plan, steady_polls=300, restarts=3):
             f"{loop_text()}"
         )
         env = dict(os.environ, UNIT=unit, PCM4_RUNTIME_RESTART_DELAY="0",
-                   PCM4_RUNTIME_STEADY_POLLS=str(steady_polls), PCM4_RUNTIME_RESTARTS=str(restarts))
+                   PCM4_RUNTIME_STEADY_POLLS=str(steady_polls), PCM4_RUNTIME_RESTARTS=str(restarts),
+                   PCM4_RUNTIME_SLOW_RESTARTS=str(slow), PCM4_RUNTIME_SLOW_DELAY="0")
         result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=120)
         launches = int(open(os.path.join(unit, "launches")).read())
         return result.returncode, launches, result.stdout
@@ -68,9 +69,19 @@ def run(plan, steady_polls=300, restarts=3):
 def main():
     status, launches, out = run(["0 1"] * 10)
     assert (status, launches) == (1, 4), (status, launches, out)
-    assert out.count("restarting it (") == 3 and "not restarted again this boot (3 restarts)" in out, out
+    assert out.count("restarting it (") == 3 and "not restarted again this boot (3 + 0 restarts)" in out, out
     assert "MU1101 wireless runtime ended (status 1); restarting it (1 of 3)." in out, out
     print("daemon death restarts the runtime at most 3 times:ok")
+
+    # 0.8.4: slow retries after the quick ones (the default is 20, 30 s apart).
+    status, launches, out = run(["0 1"] * 10, slow=2)
+    assert (status, launches) == (1, 6), (status, launches, out)
+    assert out.count("restarting it (") == 3 and out.count("slow retry") == 2, out
+    assert "restarting it in 0 s (slow retry 1 of 2)." in out, out
+    assert "not restarted again this boot (3 + 2 restarts)" in out, out
+    status, launches, out = run(["0 1"] * 4 + ["0 0"], slow=2)
+    assert (status, launches) == (0, 5), (status, launches, out)
+    print("then slow retries, at most slow_max more:ok")
 
     status, launches, out = run(["0 1", "0 75"])
     assert (status, launches) == (75, 2), (status, launches, out)

@@ -101,6 +101,9 @@ static int (*bridge_open)(void *,const unsigned char *,unsigned char *,uint32_t 
 static void (*bridge_release)(void *);
 static unsigned char master[16];
 static uint64_t generation;
+#ifdef PCM4_JP_POG24
+static int jp22_pending_main;
+#endif
 static const char *uuid="5a924e64-639d-4ac3-bf30-50434d340060";
 static const char *layout_url(unsigned mode)
 {
@@ -778,6 +781,9 @@ static Status security_hook(void *session,const unsigned char *key,const unsigne
     if(key_session)pcm4_command_cancel(key_session);
     stop_receiver();
     wipe(master,sizeof(master));key_valid=0;
+#ifdef PCM4_JP_POG24
+    jp22_pending_main=0;
+#endif
     if(key_session!=session)session_started=0;
     retired=key_session;key_session=NULL;
     if(!result && key){key_session=(void *)cf.retain(session);memcpy(master,key,16);key_valid=1;}
@@ -935,11 +941,70 @@ static Status control_hook(void *session,uint32_t flags,CF command,CF qualifier,
     if(enabled && !projection_disabled() && command_is(command,"modesChanged"))pcm4_trace("modes-changed",rc,0);
     return rc;
 }
+#if defined(PCM4_JP_POG24) && !defined(PCM4_HOST_TEST)
+/* Called under life. No screen operation here. Replace a small event in RAM
+ * instead of trying to infer current ownership from the diagnostic tail. */
+#define JP21_SCREEN "/ramdisk/var/run/pcm4-wireless/jp21-main"
+static void jp21_screen(unsigned event)
+{
+    int saved=errno,fd,n,ok=0;struct timespec now;char path[80],line[112];
+    long pid=(long)getpid();
+    if(clock_gettime(CLOCK_REALTIME,&now))goto done;
+    snprintf(path,sizeof(path),JP21_SCREEN ".%ld",pid);
+    n=snprintf(line,sizeof(line),"%ld %llu %llu %d %u\n",pid,(unsigned long long)generation,
+       (unsigned long long)now.tv_sec*1000+now.tv_nsec/1000000,paired_mode?1:0,event);
+    if(n<=0 || n>=(int)sizeof(line))goto done;
+    fd=open(path,O_CREAT|O_EXCL|O_WRONLY|O_NONBLOCK,0600);
+    if(fd<0)goto done;
+    ok=write(fd,line,n)==n;
+    if(close(fd))ok=0;
+    if(ok)ok=rename(path,JP21_SCREEN)==0;
+    if(!ok)unlink(path);
+done:
+    if(!ok)unlink(JP21_SCREEN);
+    pcm4_trace("jp21-screen",event,ok?(paired_mode?1:0):-1);
+    errno=saved;
+}
+/* life is held. Main SETUP, START and the auxiliary receiver may arrive
+ * in either order. Publish once, and only for the current USB session. */
+static void jp22_publish(void *session)
+{
+    if(jp22_pending_main && !paired_mode && key_session==session && key_valid &&
+       session_started && receiver_available()){
+        jp22_pending_main=0;
+        jp21_screen(2);
+    }
+}
+#else
+#define jp22_publish(x) ((void)0)
+#define jp21_screen(x) ((void)0)
+#endif
 static Status setup_hook(void *session,CF request,CF *out)
 {
     CF base=NULL,descriptor=NULL,old;Mutable result=NULL,a=NULL,desc=NULL;Status error;
     int count,okay,port=-1,show=0;uint64_t id;void *paired=NULL,*retired=NULL;
+#ifdef PCM4_JP_POG24
+    int jp22_main=enabled && find_stream(request,110,NULL)!=0;
+    if(jp22_main){
+        pthread_mutex_lock(&life);
+        /* Cancel an old release receipt immediately. A pending USB SETUP
+         * cannot yet authorize the optional guidance helper. */
+        jp22_pending_main=0;
+        jp21_screen(paired_mode?2:0);
+        pthread_mutex_unlock(&life);
+    }
+#endif
     error=stock_setup(session,request,&base);
+#ifdef PCM4_JP_POG24
+    if(jp22_main && !error && base){
+        pthread_mutex_lock(&life);
+        if(!paired_mode && key_session==session && key_valid){
+            jp22_pending_main=1;
+            jp22_publish(session);
+        }
+        pthread_mutex_unlock(&life);
+    }
+#endif
     pcm4_trace("setup-stock-result",error,base!=NULL);
     if(error || !enabled || projection_disabled() || !cluster_session_enabled(session))goto done;
     if(paired_mode) {
@@ -977,6 +1042,7 @@ static Status setup_hook(void *session,CF request,CF *out)
     port=start_receiver(id,paired);paired=NULL;if(port<0)goto unlock;
     if(put_int(desc,"dataPort",port)||put_int(desc,"streamID",111)){stop_receiver();port=-1;goto unlock;}
     cf.append(a,desc);if(put(result,"streams",a)){stop_receiver();port=-1;goto unlock;}
+    jp22_publish(session);
     show=session_started;if(show)cf.retain(session);
 unlock:
     if(paired){bridge_release(paired);paired=NULL;}
@@ -994,6 +1060,7 @@ static Status start_hook(void *session,void *info)
     pthread_mutex_lock(&life);
     if(enabled && !rc && key_session==session)session_started=1;
     active=enabled && !rc && key_session==session && receiver_available();
+    if(active)jp22_publish(session);
     if(active)cf.retain(session);
     pthread_mutex_unlock(&life);
     if(active){request_projection(session);cf.release(session);}return rc;
@@ -1111,6 +1178,12 @@ static void *teardown_session(void *session,CF request,Status reason,Boolean *do
     full=request==NULL;pcm4_trace("teardown",full,aux);
     if(full)cluster_session_end(session);
     if(enabled){pthread_mutex_lock(&life);
+#ifdef PCM4_JP_POG24
+        if(session==key_session && (full || aux || main_stream))jp22_pending_main=0;
+#endif
+        if(session==key_session && (full || aux || main_stream))
+            jp21_screen(!full && !aux && main_stream==1 && n==1 && session_started &&
+                receiver_available() && !projection_disabled() ? 1 : 0);
         if(session==key_session && (full || aux!=0)){
             pcm4_command_release(session);
             stop_receiver();if(full){wipe(master,16);key_valid=0;session_started=0;retired=key_session;key_session=NULL;}

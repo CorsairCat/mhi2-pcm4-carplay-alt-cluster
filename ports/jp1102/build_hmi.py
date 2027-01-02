@@ -69,6 +69,8 @@ def tool_source(name):
            'PatchSettings': H/'base/PatchSettings.java'}.get(name,H/(name+'.java')).read_text()
     if name=='PatchSmi':
         tm='de/audi/app/terminalmode/'
+        anchor="        for (Map.Entry<MethodNode, InsnList> code : entry.entrySet())"
+        src=replace_once(src,anchor,(S/'JPRecovery.asm.in').read_text()+anchor)
         base={'': '', 'TM':tm, 'STATE':tm+'device/TMDeviceControl$SM$BaseState$'}
         def target(m):
             return m[0][:-64]+PINS[base[m[1] or '']+m[2]]
@@ -215,7 +217,7 @@ def build(tmp):
         run(JD/'bin/java','-Xverify:all','-cp',f'{tmp}/tools:{ASM}',cls,*args)
     from page import page_sources
     page_sources(H,S,tmp,pin("CarScreenFactory"))
-    names='PatchBluetooth PatchSmi PatchVehicle PatchClusterTbt PatchClusterZoom PatchPorsche PatchSettings PatchBootAudio PatchTel PatchSrc PatchNp PatchActivating'.split()
+    names='PatchNavi PatchBluetooth PatchSmi PatchVehicle PatchClusterTbt PatchClusterZoom PatchPorsche PatchSettings PatchBootAudio PatchTel PatchSrc PatchNp PatchActivating'.split()
     for name in names:
         (tmp/(name+'.java')).write_text(tool_source(name))
     javac('tools',ASM,*sorted(tmp.glob('Patch*.java')),S/'Kombi.java')
@@ -225,7 +227,7 @@ def build(tmp):
     (tmp/'ProjectionBridge.java').write_text(bridge_source())
     javac('bridge',cp,tmp/'ProjectionBridge.java',legacy=True)
     javac('settings',cp,H/'base/Pcm4acSettings.java',H/'base/de/audi/tghu/storage/Pcm4acFlush.java',legacy=True)
-    helpers='Pcm4acSmiProbe Pcm4acWirelessFix Pcm4acBluetoothProbe Pcm4acPairWindow Pcm4acVehicleMotion Pcm4acVehicleData Pcm4acClusterSource Pcm4acBootAudio ClusterZoom TbtRoute TbtOutput TbtMapper TbtGate ClusterTbt'.split()
+    helpers='Pcm4acNaviGuard Pcm4acSmiProbe Pcm4acWirelessFix Pcm4acBluetoothProbe Pcm4acPairWindow Pcm4acVehicleMotion Pcm4acVehicleData Pcm4acClusterSource Pcm4acBootAudio ClusterZoom TbtRoute TbtOutput TbtMapper TbtGate ClusterTbt'.split()
     # JP's BAP interface has a route-abort notification. Keep it with the
     # other route events, so a cancelled OEM route cannot clear phone guidance.
     sources=[]
@@ -261,6 +263,9 @@ def build(tmp):
         if name in ('Pcm4acBluetoothProbe','Pcm4acPairWindow','Pcm4acWirelessFix'):
             import devices
             body=devices.inject(name,path.read_text(),replace_once)
+            if name=='Pcm4acWirelessFix':
+                body=replace_once(body,'public final class Pcm4acWirelessFix {','public final class Pcm4acWirelessFix implements Runnable {')
+                body=body[:body.rindex('}')]+(S/'JPRecovery.java.in').read_text()+'}\n'
             path=tmp/path.name
             path.write_text(body)
         sources.append(path)
@@ -277,7 +282,9 @@ def build(tmp):
     tbt=tmp/'tbt.jar'
     patch('PatchClusterTbt','patch','jp1102',STOCK,prev,classes,tbt)
     final=tmp/'page.jar'
-    patch('PatchPage',STOCK,tbt,tmp/'page',final)
+    nav=tmp/'nav.jar'
+    patch('PatchNavi',STOCK,tbt,classes,nav)
+    patch('PatchPage',STOCK,nav,tmp/'page',final)
     # A deterministic build makes it possible to distinguish any software change.
     with zipfile.ZipFile(final) as z, zipfile.ZipFile(tmp/'candidate.jar','x') as result:
         for name in sorted(z.namelist()):

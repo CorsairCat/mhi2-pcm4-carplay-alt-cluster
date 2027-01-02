@@ -196,6 +196,47 @@ public final class JPPageTest implements InvocationHandler {
         check(d.cells[1].available && !d.cells[3].available && !Pcm4acWirelessFix.disconnectOne(B),"wrong owner");
         click(d.cells[1]);check(c.stops==1 && Devices.read(path,128).endsWith(" pause "+A),"native disconnect");
         table("live").clear();Files.delete(Paths.get(path));state("idle"+both);p.refresh();
+        org.dsi.ifc.smartphoneintegration.Device wlan=new org.dsi.ifc.smartphoneintegration.Device();
+        wlan.connectionType=2;wlan.connectionMethod=2;wlan.deviceID=7;wlan.deviceAddress=A;
+        org.dsi.ifc.smartphoneintegration.Device[] air={wlan};
+        Pcm4acWirelessFix.devices(air);Pcm4acSmiProbe.devices(air,1);Pcm4acSmiProbe.wirelessState(7,2);
+        table("live").put(c,2);
+        String r=Devices.RAM;
+        Files.delete(Paths.get(r+"jp-state"));
+        write(r+"jp15-ready","jp971-public-v2\n");
+        check(Pcm4acWirelessFix.jp191Phone()==null,"inactive TMDevice");
+        Field link=TMDevice.class.getDeclaredField("connectionState");link.setAccessible(true);
+        link.set(c.device,TMDevice.ConnectionState.ACTIVE);
+        p.refresh();
+        check("native".equals(Devices.status()[1]) && !d.cells[1].available && !d.cells[2].available,"readback without exit");
+        write(r+"jp18-control-lost","12-23-1\n");write(r+"jp191-owner","12-23-1 "+B+"\n");p.refresh();
+        check(!d.cells[1].available,"wrong phone receipt");
+        write(r+"jp191-owner","12-23-1 "+A+"\n");p.refresh();
+        check(d.cells[1].available && "backup".equals(d.shown) && !d.cells[3].available,"single active fallback");
+        write(r+"jp18-control-lost","12-23-2\n");write(r+"jp191-owner","12-23-2 "+A+"\n");
+        click(d.cells[1]);check(c.stops==1,"generation changed");
+        d.until=0;p.refresh();write(r+"jp-request","busy");click(d.cells[1]);
+        check(c.stops==1,"pending request");Files.delete(Paths.get(path));
+        Pcm4acSmiProbe.devices(air,2);p.refresh();check(!d.cells[1].available,"invalid SI");
+        Pcm4acSmiProbe.devices(new org.dsi.ifc.smartphoneintegration.Device[]{wlan,usb},1);
+        p.refresh();check(!d.cells[1].available,"USB preemption");
+        Pcm4acSmiProbe.devices(air,1);table("live").put(c,1);p.refresh();
+        check(!d.cells[1].available,"not started");table("live").put(c,2);
+        Pcm4acBluetoothProbe.trustedDevices(new TrustedDevice[]{a,b,phone("01:23:45:67:89:AB")},1);
+        p.refresh();check(!d.cells[1].available,"ambiguous stock roster");
+        Pcm4acBluetoothProbe.trustedDevices(pair,1);p.refresh();
+        write(r+"jp191-gate","restart");click(d.cells[1]);
+        check(c.stops==1 && !Files.exists(Paths.get(r+"jp191-hold")),"cutover exclusion");
+        Files.delete(Paths.get(r+"jp191-gate"));d.until=0;p.refresh();
+        state("idle"+both);click(d.cells[1]);check(c.stops==1 && !Files.exists(Paths.get(path)),"service racing");
+        Files.delete(Paths.get(r+"jp-state"));p.refresh();click(d.cells[1]);click(d.cells[1]);
+        check(c.stops==2 && !Files.exists(Paths.get(path)) && Devices.read(r+"jp191-hold",24).equals(A)
+             && !Files.exists(Paths.get(r+"jp191-gate")),"one native disconnect with hold");
+        table("live").clear();Pcm4acSmiProbe.wirelessState(7,0);p.refresh();
+        check("recovering".equals(Devices.status()[1]) && !d.cells[1].available,"no false connection");
+        for(String name:new String[]{"jp191-hold","jp18-control-lost","jp191-owner","jp15-ready"})Files.delete(Paths.get(r+name));
+        state("idle"+both);p.refresh();check(d.cells[1].available,"explicit dial after restart");
+        System.out.println("PASS JP191 readback, outage, wrong phone, ambiguity, USB, gate, stale tap, single native cut, resume");
         Field f=Pcm4acBluetoothProbe.class.getDeclaredField("INSTANCE");f.setAccessible(true);
         ((Pcm4acBluetoothProbe)f.get(null)).onSince=System.currentTimeMillis()-20000;
         state("idle"+both+" bt:AB:89:67:45:23:01");p.refresh();
@@ -264,8 +305,8 @@ public final class JPPageTest implements InvocationHandler {
         click(p.entry);
         check(p.open && p.isVisible() && !p.stock.isVisible() && p.getX()==704,"RHD open");
         check(changes==1 && lastmode==54,"CAR to MyScreen");
-        check(p.rows.length==14 && !p.rows[MODE].available && !p.rows[WAIT].available,"startup gates");
-        check(!p.rows[FLAG_ROW].available && !p.rows[PAIR].available,"wired-only controls");
+        check(p.rows.length==16 && !p.rows[MODE].available && !p.rows[WAIT].available,"startup gates");
+        check(!p.rows[AGGR].available && !p.rows[EARLY].available && !p.rows[FLAG_ROW].available && !p.rows[PAIR].available,"wired-only controls");
         check(!p.rows[FLAG_ROW+4].available,"no route without bridge");
         write(Flags.statePath,"vehicle=1\neap=0\nmotion=1\nzoom=1\ntbt=1\nwait=15\nnavwait=20\n");
         p.refresh();
@@ -295,6 +336,12 @@ public final class JPPageTest implements InvocationHandler {
         int[] values={257,258,256};
         for(int i=2;i>=0;i--){
             click(p.rows[MODE]);click(p.buttons[i]);expect(values[i]);
+            // The settings worker clears uiBusy before it posts notifyUi.
+            // Wait for the dispatcher event without forcing a refresh or a second tap.
+            for(int n=0;n<100 && !p.rows[MODE].detail.getText().equals(p.labels.modeName(i));n++){
+                Thread.sleep(10);
+                drain();
+            }
             check(p.rows[MODE].detail.getText().equals(p.labels.modeName(i)),"mode label "+i);
         }
         click(p.rows[SPEED]);expect(261);
@@ -362,7 +409,8 @@ public final class JPPageTest implements InvocationHandler {
         state("idle");p.refresh();
         System.out.println("PASS JP7 BT failure blocks pairing until restart");
         devices(p);
-        for(int i=0;i<5;i++){
+        check(Flags.KEYS.length==7 && Flags.DEFAULTS[5] && !Flags.DEFAULTS[6] && Flags.CHOICE_DEFAULTS[0]==1,"JP181 defaults");
+        for(int i=0;i<Flags.KEYS.length;i++){
             click(p.rows[FLAG_ROW+i]);
             check(Pcm4acSettings.read(Flags.requestPath,256).contains(Flags.KEYS[i]+"="+(Flags.DEFAULTS[i]?"0":"1")),"switch "+i);
         }
@@ -379,6 +427,6 @@ public final class JPPageTest implements InvocationHandler {
         click(p.entry);check(p.open,"open for disconnect");
         p.disconnecting();drain();
         check(!p.open && !p.isVisible() && p.stock.isVisible() && events==0,"restore on disconnect");
-        System.out.println("PASS JP CAR 600166 factory, native controls, 15 rows, database, touch/back, language and wait requests");
+        System.out.println("PASS JP CAR 600166 factory, native controls, 17 rows, database, touch/back, language and wait requests");
     }
 }

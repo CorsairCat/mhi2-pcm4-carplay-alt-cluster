@@ -37,32 +37,47 @@ run() {
         PCM4_WIFI_AP_ONCE=1 sh "$t/r/mnt/app/root/pcm4-wireless/pcm4ac-wifi-ap.sh" "$@" > "$t/out" 2>&1
 }
 
-# 1. Stock script, hotspot not started: overlay laid; running it sets our table.
+# 1. Stock script, hotspot not started: overlay laid; with the setting off
+# (0.8.4 default) running it sets the stock table only.
 setup
 run start
 grep -q "overlay active" "$t/out" || { cat "$t/out"; fail "overlay not laid"; }
 cmp -s "$t/r/eso/telephone/start-ap.sh" "$here/pcm4ac-start-ap.sh" || fail "target is not ours"
+flag="$t/r/mnt/persist/pcm4-wireless/wifi-video-aggr.enabled"
+ap() { PCM4_UAPUTL="$t/uaputl" PCM4_WIFI_AP_LOG="$t/aplog" PCM4_WIFI_VIDEO_AGGR="$flag" bash "$t/r/eso/telephone/start-ap.sh" "$@"; }
 rm -f "$t/calls"
-PCM4_UAPUTL="$t/uaputl" PCM4_WIFI_AP_LOG="$t/aplog" bash "$t/r/eso/telephone/start-ap.sh" 0 /tmp/uaputl.cfg
-grep -qx "aggrpriotbl 2 255 0 255 1 255 3 255 4 255 5 255 255 255 255 255" "$t/calls" || fail "video table not sent"
+ap 0 /tmp/uaputl.cfg
+grep -qx "aggrpriotbl 2 255 0 255 1 255 3 255 255 255 255 255 255 255 255 255" "$t/calls" || fail "stock table not sent"
+grep -q "aggrpriotbl.* 3 255 4 255 5 255 " "$t/calls" && fail "video table sent with the setting off"
+[ "$(grep -c aggrpriotbl "$t/calls")" = 1 ] || fail "more than one table call"
+grep -q "addbapara" "$t/calls" && fail "block ack window touched"
 grep -q "sys_config /tmp/uaputl.cfg" "$t/calls" || fail "stock config step missing"
 grep -q "coex_config /eso/telephone/coex.cfg" "$t/calls" || fail "stock coex step missing"
 grep -q "ed_mac_enable" "$t/calls" && fail "listen-before-talk ran with param 0"
-grep -q "video aggregation table set" "$t/aplog" || fail "overlay did not log"
+grep -q "video bundling off: stock table" "$t/aplog" || fail "default not logged"
 # Every stock command line is in ours, in the same order (uaputl as $U); the
-# stock table line comes last, after our refused-table fallback.
+# stock table line comes last.
 sed -n '/^[^#]/s#/mnt/app/armle/sbin/uaputl#$U#gp' "$here/pcm4ac-start-ap.stock" > "$t/stock-cmds"
 grep -v '^[[:space:]]*#' "$here/pcm4ac-start-ap.sh" | awk 'NR == FNR { want[++n] = $0; next }
     $0 == want[i + 1] { i++ } END { if (i != n) { print "missing: " want[i + 1]; exit 1 } }' "$t/stock-cmds" - ||
     fail "overlay lost a stock step"
 grep -c "^[^#]*aggrpriotbl" "$here/pcm4ac-start-ap.stock" | grep -qx 1 || fail "stock table line count"
+grep -q "addbapara" "$here/pcm4ac-start-ap.sh" && fail "script sets the block ack window"
 
-# 2. Firmware refuses our table: the stock table is set.
+# 1b. Setting on: the video table only.
+rm -f "$t/calls"; : > "$flag"
+ap 0 /tmp/uaputl.cfg
+grep -qx "aggrpriotbl 2 255 0 255 1 255 3 255 4 255 5 255 255 255 255 255" "$t/calls" || fail "video table not sent with the setting on"
+[ "$(grep -c aggrpriotbl "$t/calls")" = 1 ] || fail "stock table also sent after the video table"
+grep -q "video bundling on (setting): video aggregation table set" "$t/aplog" || fail "setting on not logged"
+
+# 2. Setting on, firmware refuses the video table: the stock table is set.
 rm -f "$t/calls"; : > "$t/refuse"
-PCM4_UAPUTL="$t/uaputl" PCM4_WIFI_AP_LOG="$t/aplog" bash "$t/r/eso/telephone/start-ap.sh" 1 /tmp/uaputl.cfg
+ap 1 /tmp/uaputl.cfg
 grep -qx "aggrpriotbl 2 255 0 255 1 255 3 255 255 255 255 255 255 255 255 255" "$t/calls" || fail "no stock fallback"
 grep -q "ed_mac_enable" "$t/calls" || fail "listen-before-talk missing with param 1"
 grep -q "refused; stock table" "$t/aplog" || fail "refusal not logged"
+rm -f "$flag" "$t/refuse"
 
 # 3. Second start in the same boot: no second link.
 run start

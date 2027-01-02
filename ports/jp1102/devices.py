@@ -65,6 +65,16 @@ def inject(name,src,replace):
     // active selects a boot mode. Only a current daemon receipt authorizes
     // discovery. The page and voice-key listener share this same test.
     static String jpOwner(){
+        String owner=jpRawOwner();
+        if("off".equals(owner))return owner;
+        boolean lost=new File(ACTIVE.getParent(),"jp18-control-lost").isFile();
+        if(lost || "offline".equals(owner)){
+            if(Pcm4acWirelessFix.jp191Phone()!=null)return "native";
+            if(lost)return "recovering";
+        }
+        return owner;
+    }
+    static String jpRawOwner(){
         java.io.FileInputStream in=null;
         try{
             if(Pcm4acBluetoothProbe.jpFailed())return "off";
@@ -140,24 +150,62 @@ def inject(name,src,replace):
     // cross-thread sends, extra timers, deactivateDevice or fabricated consent.
     private static volatile long jpUsbSince;
     private static final Hashtable jpClocks=new Hashtable();
+    private static final Hashtable jp22Controls=new Hashtable();
+    private static String jp22Target;
     public static void jpDone(TMDeviceControl control){
-        if(control!=null)jpClocks.remove(control);
+        if(control!=null){jpClocks.remove(control);jp22Controls.remove(control);}
     }
-    static void jpDevices(Device[] devices,int valid){
+    static synchronized void jpDevices(Device[] devices,int valid){
+        String target=null;
         int count=0;
+        jp191Wlan=null;
+        String sole=null;
+        boolean blocked=valid!=1 || devices==null;
         if(valid==1 && devices!=null)for(int i=0;i<devices.length;i++){
             Device d=devices[i];
-            if(d!=null && d.connectionType==1 && (d.connectionMethod&4)!=0)count++;
+            if(d==null || d.connectionType==1)blocked=true;
+            if(d!=null && d.connectionType==WLAN && (d.connectionMethod&CARPLAY_METHODS)!=0){
+                if(sole!=null || d.deviceAddress==null)blocked=true;
+                sole=d.deviceAddress;
+            }
+            if(d!=null && d.connectionType==1 && (d.connectionMethod&4)!=0){
+                count++;target=d.deviceAddress;
+            }
         }
+        // Preserve the wireless timer. Fence only the USB extension,
+        // including A -> B -> A during one clock tick on the same port.
+        if(count!=1 || target==null || target.length()==0)target=null;
+        if(target==null || !target.equals(jp22Target))jp22Controls.clear();
+        jp22Target=target;
+        if(!blocked)jp191Wlan=sole;
         if(count!=1)jpUsbSince=0;
         else if(jpUsbSince==0)jpUsbSince=System.currentTimeMillis();
     }
     public static synchronized long jpFirstDelay(long stock,StateMachine machine,TMDeviceControl control){
         long delay=jpConnectingTimeout(stock,control);
-        if(delay!=65000L || machine==null || stock!=14000L)return delay;
+        if(machine==null || stock!=14000L)return delay;
+        if(delay!=65000L){
+            try{
+                jpDone(control);
+                TMDevice original=control.getTmDevice();
+                String node=jp21Node(original);
+                if(node!=null && jp22Target!=null && jp22Target.equals(original.getUniqueID().address)
+                    && jpUsbSince>0 && jpClocks.size()<MAX_ADDRESSES){
+                    jp22Controls.put(control,original);
+                    jpClocks.put(control,new long[]{System.currentTimeMillis(),0,jpUsbSince,node.charAt(3)});
+                    note("JP22 usb stage=1 elapsed=0");
+                }
+            }catch(Throwable unavailable){jpDone(control);}
+            return delay;
+        }
         if(jpClocks.size()>=MAX_ADDRESSES)return delay;
         jpClocks.put(control,new long[]{System.currentTimeMillis(),0});
         return 2500L;
+    }
+    static long jp22Grace(long age,long poll,long original,long discovered,int index,String node){
+        if(age<13500L || age>=25000L || poll>=6 || original<=0 || original!=discovered ||
+           node==null || node.length()!=4 || node.charAt(3)!=index)return 0;
+        return Math.min(2000L,25000L-age);
     }
     static long jpNext(long elapsed,long stable,boolean allowed,int polls){
         if(elapsed<0 || elapsed>=65000L || polls>=26)return 0L;
@@ -170,6 +218,21 @@ def inject(name,src,replace):
             long[] clock=(long[])jpClocks.get(c);
             if(clock==null)return false;
             long now=System.currentTimeMillis(),since=jpUsbSince;
+            if(clock.length==4){
+                long age=now-clock[0];
+                TMDevice current=c.getTmDevice();
+                long grace=jp22Grace(age,clock[1]++,clock[2],since,(int)clock[3],jp21Node(current));
+                if(grace>0 && jp22Controls.get(c)==current && jp22Target!=null
+                    && jp22Target.equals(current.getUniqueID().address) && live.isEmpty() && !awaitingUser(c) && asking.isEmpty()
+                    && !new File(jp18Dir+"jp-request").exists()){
+                    machine.sendMessageDelayed(12,tag,grace);
+                    note("JP22 usb stage=2 elapsed="+age);
+                    return true;
+                }
+                jpDone(c);
+                note("JP22 usb stage=3 elapsed="+age);
+                return false;
+            }
             boolean allowed=since>0 && isWireless(c) && live.isEmpty()
                 && !awaitingUser(c) && asking.isEmpty();
             long next=jpNext(now-clock[0],since>0?now-since:0,allowed,(int)++clock[1]);

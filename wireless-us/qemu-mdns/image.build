@@ -1,0 +1,49 @@
+[linker="(40;1;)qcc -bootstrap -nostdlib -Wl,--no-keep-memory -Vgcc_ntoarmv7%(m!=3,%(m!=6,%(e==0, -EL%)%(e==1, -EB%)%)%)%(h!=0, -Wl,-Ttext -Wl,0x%t%)%(d!=0, -Wl,-Tdata -Wl,0x%d%) -o%o %i %[M -L%^i -Wl,-uinit_%n -lmod_%n%] /w/libstartup.a -L/opt/qnx650/target/qnx6/armle-v7/lib -L/opt/qnx650/target/qnx6/armle-v7/usr/lib -llzo -lucl -ldrvr"]
+[linker="(40;2;)cp %i %o"]
+[image=0x40200000]
+[virtual=armle-v7,raw] .bootstrap = {
+    startup-virt -S
+    PATH=:/proc/boot LD_LIBRARY_PATH=:/proc/boot procnto-smp
+}
+[+script] .script = {
+    procmgr_symlink ../../proc/boot/libc.so.3 /usr/lib/ldqnx.so.2
+    devc-serdebug -e -F -S
+    waitfor /dev/ser1 4
+    reopen /dev/ser1
+    slogger
+    CACHE_NOP=1 io-pkt-v6-hc
+    waitfor /dev/socket 8
+    ifconfig lo0 127.0.0.1 up
+    CACHE_NOP=1 devb-ram ram capacity=8192 blk cache=256k
+    waitfor /dev/hd0t77 8
+    mount -t qnx4 /dev/hd0t77 /var/run
+    display_msg "@@QNXRUN-START@@"
+    test_mdns_runtime run
+    sloginfo
+    display_msg "@@QNXRUN-END@@"
+}
+[type=link] /usr/lib/ldqnx.so.2=/proc/boot/libc.so.3
+[type=link] /tmp=/dev/shmem
+[type=dir] /var/run
+[perms=+r,+x data=copy]
+libc.so.3
+libsocket.so.3
+procnto-smp
+devc-serdebug
+io-pkt-v6-hc
+ifconfig
+waitfor
+slogger
+sloginfo
+devb-ram
+mount
+io-blk.so
+cam-disk.so
+fs-qnx4.so
+libcam.so.2
+libdns_sd.so.1
+pcm4ac-mdnsd
+wireless_runtime
+slowmdns
+test_mdns_runtime
+mdns_probe

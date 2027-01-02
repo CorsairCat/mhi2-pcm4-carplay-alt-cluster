@@ -1,0 +1,414 @@
+
+    // JP18: observe stock constraint notifications. Never mutate a restriction,
+    // resource owner, camera model or device. Accessed from the HMI dispatcher.
+    static Object jp18Manager;
+    static TMDevice jp18Device;
+    static int jp18Phase;
+    static long jp18At;
+    // R22. The receiver publishes an atomic numeric record for the current
+    // 111 owner. A subsequent 110 SETUP, session change or AUX close cancels it.
+    static String jp21Path="/ramdisk/var/run/pcm4-wireless/jp21-main";
+    private String receipt21;
+    private boolean wired21;
+    static boolean jp21USB(TMDevice dev){return jp21Node(dev)!=null;}
+    // Bind the whole interruption to one node even if the DSI object and
+    // the last receiver event both outlive a fast USB switch.
+    private static String jp21Node(TMDevice dev){
+        try{
+            if(dev==null || !dev.isCarplayDevice() || dev.getUniqueID()==null ||
+               isWireless(dev) || !new File(jp18Dir+"active").isFile())return null;
+            int index=-1;
+            for(int i=0;i<4;i++)if(new File(jp18Usb+i).exists()){
+                if(index>=0)return null;
+                index=i;
+            }
+            if(index<0 || !"jp971-public-v2\n".equals(ClusterZoom.read(jp18Dir+"jp15-ready",32)))return null;
+            return "USB"+index;
+        }catch(Throwable unknown){return null;}
+    }
+    static int jp21Evidence(String s,boolean usb,long entry,long release){
+        if(s==null || s.length()>=112 || !s.endsWith("\n") || release<entry || release-entry>183000L)return 0;
+        try{
+            java.util.StringTokenizer st=new java.util.StringTokenizer(s);
+            long[] a=new long[5];
+            for(int i=0;i<5;i++){
+                String t=st.nextToken();
+                if(t.length()>18)return 0;
+                for(int k=0;k<t.length();k++)if(t.charAt(k)<'0'||t.charAt(k)>'9')return 0;
+                a[i]=Long.parseLong(t);
+            }
+            if(st.hasMoreTokens() || a[0]<1 || a[1]<1 || a[2]<(entry-250L) ||
+               a[2]>release+100L || a[3]!=(usb?0:1))return 0;
+            return a[4]==1?1:a[4]==2?2:0;
+        }catch(Throwable bad){return 0;}
+    }
+    // A loss receipt authorizes no connection or audio operation. A camera
+    // cycle may only use it together with fresh, uninterrupted 110/111 proof.
+    static String jp22Lost(TMDevice dev){
+        try{
+            if(!isWireless(dev) || jp18UsbBusy() || !isListed(dev.getUniqueID().address) ||
+                !new File(jp18Dir+"active").isFile() ||
+                !"jp971-public-v2\n".equals(ClusterZoom.read(jp18Dir+"jp15-ready",32)))return null;
+            String[] block={"jp-request","jp191-hold","jp191-gate","jp-state","session.media","session.verified"};
+            for(int i=0;i<block.length;i++)if(new File(jp18Dir+block[i]).exists())return null;
+            String t=jp18Receipt("jp18-control-lost",false);
+            if(t==null || !(t+"\n").equals(ClusterZoom.read(jp18Dir+"jp18-control-lost",64)))return null;
+            long age=System.currentTimeMillis()-Long.parseLong(t.substring(0,t.indexOf('-')));
+            String s=ClusterZoom.read(jp18Dir+"jp191-owner",96);
+            if(age<0 || age>900000L || s==null || !s.startsWith(t+" bt:") ||
+               !s.endsWith("\n") || s.length()!=t.length()+22)return null;
+            String key=macKey(s.substring(t.length()+4,s.length()-1));
+            if(key==null || !key.equals(macKey(dev.getUniqueID().address)))return null;
+            return "lost-"+t;
+        }catch(Throwable unavailable){return null;}
+    }
+    static String jp22Session(TMDevice device){
+        return new File(jp18Dir+"jp18-control-lost").exists()?jp22Lost(device):jp19Media();
+    }
+    private boolean lost22;
+    private int jp21Read(){
+        if(!new File(jp21Path).exists()){
+            if(wired21 || lost22 || receipt21!=null)return 0;
+            return jp19Read(entry19,release19);
+        }
+        String s=ClusterZoom.read(jp21Path,112);
+        int result=jp21Evidence(s,wired21,entry19,release19);
+        if(receipt21!=null && !receipt21.equals(s))return result==2?2:0;
+        if(result==1)receipt21=s;
+        return result;
+    }
+    private boolean jp21StillDown(){
+        if(receipt21==null)return !wired21 && !new File(jp21Path).exists();
+        return receipt21.equals(ClusterZoom.read(jp21Path,112));
+    }
+    static String jp18Dir="/ramdisk/var/run/pcm4-wireless/";
+    static String jp18Usb="/dev/ipod";
+    static boolean jp18UsbBusy() {
+        try {
+            for(int i=0;i<4;i++) if(new File(jp18Usb+i).exists())return true;
+            return false;
+        } catch(Throwable unknown){return true;}
+    }
+    // A short, bounded local receipt. The caller logs only the numeric action.
+    static String jp18Receipt(String file,boolean fresh) {
+        return jp18Receipt(file,fresh,null);
+    }
+    static String jp18Receipt(String file,boolean fresh,TMDevice expected) {
+        java.io.FileInputStream in=null;
+        try {
+            File path=new File(jp18Dir+file);
+            if(!path.isFile() || path.length()>1600)return null;
+            in=new java.io.FileInputStream(path);
+            byte[] buf=new byte[1601];int got=0,n;
+            while(got<buf.length && (n=in.read(buf,got,buf.length-got))>0)got+=n;
+            if(got>=buf.length)return null;
+            java.util.StringTokenizer st=new java.util.StringTokenizer(new String(buf,0,got,"US-ASCII"));
+            String token=st.nextToken();
+            int a=token.indexOf('-'),b=token.indexOf('-',a+1);
+            if(a<1 || b<=a+1 || b==token.length()-1 || token.length()>59)return null;
+            for(int i=0;i<token.length();i++)if(i!=a && i!=b &&
+                (token.charAt(i)<'0'||token.charAt(i)>'9'))return null;
+            if(fresh){
+                String owner=st.nextToken();
+                long age=System.currentTimeMillis()-Long.parseLong(token.substring(0,a));
+                if(!owner.startsWith("bt:") || owner.length()!=20 || age<0 || age>=4000)return null;
+                String key=macKey(owner.substring(3));
+                if(key==null || (expected!=null && !key.equals(macKey(expected.getUniqueID().address))))return null;
+            }
+            return token;
+        } catch(Throwable unavailable){return null;}
+        finally{if(in!=null)try{in.close();}catch(Throwable ignored){}}
+    }
+    public static synchronized void jp18Clear(){
+        jp19Cancel();
+        jp18Manager=null;jp18Device=null;jp18Phase=0;jp18At=0;
+    }
+    public static void jp18Screen(Object manager, de.audi.app.terminalmode.IContext ctx,
+            de.audi.app.terminalmode.dsi.carplay.ICarplayDSIController controller,
+            de.audi.app.terminalmode.statemachine.IStateHandler handler,
+            de.audi.app.terminalmode.statemachine.TMState state,
+            de.audi.app.terminalmode.statemachine.Resource changed, int kind, boolean active) {
+        // kind 1 = constraint set, 0 = released, 2 = stock state committed
+        try {
+            de.audi.app.terminalmode.statemachine.Resource screen=de.audi.app.terminalmode.statemachine.Resource.SCREEN;
+            if(kind!=2 && changed!=screen)return;
+            if(kind==1 || !active || ctx==null || state==null)jp19Cancel();
+            if(jp18Phase==0 && kind==0)return; // duplicate clear must not remove a pending check
+            if(kind==2 && jp18Phase==0 && active && ctx!=null){
+                int current=ctx.getChoiceModel(3200058).getValue();
+                if(jp19Pending!=null && (current!=0 || state==null || state.isAccessRestricted(screen)))jp19Cancel();
+                if(current!=3)return;
+            }
+            if(!active || state==null || ctx==null){jp18Clear();return;}
+            int block=ctx.getChoiceModel(3200058).getValue();
+            boolean restricted=state.isAccessRestricted(screen);
+            boolean phone=state.isResourceOwnerDevice(screen);
+            boolean host=state.isResourceOwnerMainUnit(screen);
+            TMDevice dev=ctx.getDeviceManager().getActiveDevice();
+            boolean wlan=isWireless(dev) && isListed(dev.getUniqueID().address);
+            String node21=wlan?null:jp21Node(dev);
+            boolean usb=node21!=null;
+            long entry=0;int action=0;long now=System.currentTimeMillis();
+            synchronized(Pcm4acWirelessFix.class){
+                if((!wlan && !usb) || manager!=jp18Manager || dev!=jp18Device || now<jp18At ||
+                        now-jp18At>(jp18Phase==2?3000L:180000L))jp18Clear();
+                if(!wlan && !usb)return;
+                if(kind==1 || (kind==2 && restricted && block==3)){
+                    jp19Cancel();
+                    // Model 3 specifically signals an OEM camera interruption of CarPlay.
+                    if(block==3 && (phone || (jp18Phase==1 && jp18Device==dev))){
+                        if(jp18Phase==1 && kind==2)return;
+                        if(jp18Phase!=1){jp19Entered=now;jp19Original=usb?node21:jp22Session(dev);}
+                        jp18Manager=manager;jp18Device=dev;jp18Phase=1;jp18At=now;action=1;
+                    } else {jp18Clear();action=2;}
+                } else if(jp18Phase!=0){
+                    if(kind==0 && jp18Phase==1){
+                        jp18Phase=2;jp18At=now;action=3;
+                    }
+                    if(jp18Phase==2){
+                        if(phone){jp18Clear();action=4;} // OEM already requests UI
+                        else if(restricted || block!=0 || !host){action=5;}
+                        else {
+                            entry=jp19Entered;
+                            jp18Clear(); // consume before calling out, including on failure
+                            action=6;
+                        }
+                    } else if(kind==2)return;
+                } else if(kind==2)return;
+            }
+            if(action==6){
+                String media=usb?jp21Node(dev):jp22Session(dev);
+                boolean lost=!usb && media!=null && media.startsWith("lost-");
+                if(controller==null || (!usb && jp18UsbBusy()) || new File(jp18Dir+"jp-request").exists()
+                   || !new File(jp18Dir+"active").isFile() || (!usb && !lost && new File(jp18Dir+"jp18-control-lost").exists())
+                   || (!usb && !lost && jp18Receipt("jp-state",true,dev)==null) || dev!=ctx.getDeviceManager().getActiveDevice()
+                   || ctx.getChoiceModel(3200058).getValue()!=0 || state.isAccessRestricted(screen)
+                   || !state.isResourceOwnerMainUnit(screen))action=7;
+                else {
+                    // USB and lost-control cycles always leave the first return to OEM.
+                    if(!usb && !lost)controller.requestUI(0);
+                    else if(lost)action=11;
+                    else action=10;
+                    jp19Start(ctx,controller,handler,dev,media,entry,now);
+                }
+            }
+            Pcm4acSmiProbe.fix("JP18 screen kind="+kind+" block="+block+" restricted="+(restricted?1:0)
+                    +" owner="+(phone?1:host?2:0)+" action="+action);
+        } catch(Throwable ignored){jp18Clear();Pcm4acSmiProbe.fix("JP18 screen action=8");}
+    }
+
+    // JP20. Each camera interruption owns at most one release repair and one UI retry. Only read the
+    // stock hook's bounded local tail on a worker. HMI access stays on its
+    // event dispatcher. No writes to resources, display, mode or camera.
+    static String jp19Hook="/tmp/carplay_hook.log";
+    static long jp19Entered;
+    static String jp19Original;
+    static int jp19Index;
+    static volatile Pcm4acWirelessFix jp19Pending;
+    private de.audi.app.terminalmode.IContext context19;
+    private de.audi.app.terminalmode.dsi.carplay.ICarplayDSIController controller19;
+    private de.audi.app.terminalmode.statemachine.IStateHandler handler19;
+    private TMDevice device19;
+    private String media19;
+    private long entry19,release19;
+    private int id19,pass19,result19,owner19,block19,restricted19,mode19;
+    private long released20;
+    private volatile long sampled19;
+    private volatile Thread worker19;
+    static synchronized void jp19Cancel(){
+        Pcm4acWirelessFix old=jp19Pending;
+        jp19Pending=null;
+        if(old!=null)old.jp19Note(5);
+    }
+    static String jp19Media(){
+        try{
+            String s=ClusterZoom.read(jp18Dir+"session.media",160);
+            if(s==null || s.length()>=160 || !s.endsWith("\n"))return null;
+            java.util.StringTokenizer t=new java.util.StringTokenizer(s);
+            for(int i=0;i<6;i++){
+                String n=t.nextToken();
+                if(n.length()>20 || n.charAt(0)=='0')return null;
+                for(int k=0;k<n.length();k++)if(n.charAt(k)<'0'||n.charAt(k)>'9')return null;
+            }
+            return t.hasMoreTokens()?null:s;
+        }catch(Throwable e){return null;}
+    }
+    static synchronized void jp19Start(de.audi.app.terminalmode.IContext ctx,
+            de.audi.app.terminalmode.dsi.carplay.ICarplayDSIController ctl,
+            de.audi.app.terminalmode.statemachine.IStateHandler handler,
+            TMDevice device,String media,long entry,long now){
+        if(jp18Phase!=0 || entry!=jp19Entered || handler==null)return;
+        Pcm4acWirelessFix job=new Pcm4acWirelessFix();
+        job.context19=ctx;job.controller19=ctl;job.handler19=handler;
+        job.device19=device;job.media19=media;job.entry19=entry;job.release19=now;
+        job.id19=++jp19Index;job.wired21=media!=null && media.startsWith("USB");
+        job.lost22=media!=null && media.startsWith("lost-");
+        if(media==null || !media.equals(jp19Original)){job.jp19Note(6);return;}
+        jp19Pending=job;job.jp19Note(1);job.jp19Wait();
+    }
+    private void jp19Note(int action){
+        try{
+            Pcm4acSmiProbe.fix("JP19 screen cycle="+id19+" pass="+pass19+" action="+action
+                +" lost="+(lost22?1:0)+" wired="+(wired21?1:0)+" direct="+(receipt21!=null?1:0)+" signal="+result19+" owner="+owner19+" block="+block19+" restricted="+restricted19
+                +" mode="+mode19+" elapsed="+(System.currentTimeMillis()-release19));
+        }catch(Throwable ignored){}
+    }
+    private void jp19Wait(){
+        try{
+            Thread t=new Thread(this,"JP19-screen");
+            t.setDaemon(true);worker19=t;t.start();
+        }catch(Throwable unavailable){jp19Finish(8);}
+    }
+    private void jp19Finish(int action){
+        synchronized(Pcm4acWirelessFix.class){
+            if(jp19Pending!=this)return;
+            jp19Pending=null;jp19Note(action);
+        }
+    }
+    // The hook and the JP time source both use the local clock. Match only
+    // a complete main-only TEARDOWN from *this* camera interval. Missing,
+    // truncated, stale, rotated or ambiguous history must not trigger a retry.
+    static int jp19Signal(String s,long entry,long release){
+        if(s==null || !s.endsWith("\n") || release<entry || release-entry>183000L)return 0;
+        String down=" [WRN] [IAPCH] phone TEARDOWN: streams=[110]\n";
+        int i=s.lastIndexOf(down);
+        if(i<12 || (i>12 && s.charAt(i-13)!='\n'))return 0;
+        int h=0,m=0,v=0,ms=0;
+        for(int k=0;k<12;k++){
+            char c=s.charAt(i-12+k);
+            if(k==2||k==5||k==8){if(c!=(k==8?'.':':'))return 0;continue;}
+            if(c<'0'||c>'9')return 0;
+            int n=c-'0';
+            if(k<2)h=h*10+n;else if(k<5)m=m*10+n;else if(k<8)v=v*10+n;else ms=ms*10+n;
+        }
+        if(h>=24 || m>=60 || v>=60)return 0;
+        long t=((h*60+m)*60+v)*1000L+ms;
+        long delta=(t-entry%86400000L+86400000L)%86400000L;
+        if(delta>release-entry)return 0;
+        String rest=s.substring(i+down.length());
+        if(rest.indexOf("TEARDOWN: session end")>=0 || rest.indexOf("CarPlay session closed")>=0
+            || rest.indexOf("control connection closed")>=0 || rest.indexOf("TEARDOWN /")>=0)return 0;
+        if(rest.indexOf("110 screen socket fd=")>=0 || rest.indexOf("110 stats:")>=0)return 3;
+        if(rest.indexOf("phone SETUP: features=[none] streams=[110/")>=0)return 2;
+        if(rest.indexOf("110/")>=0 || rest.indexOf("streams=[111")>=0 ||
+            rest.indexOf("TEARDOWN /")>=0 || rest.indexOf("streams=[110")>=0)return 0;
+        return 1;
+    }
+    static int jp19Read(long entry,long release){
+        java.io.RandomAccessFile in=null;
+        try{
+            File file=new File(jp19Hook);
+            if(!file.isFile())return 0;
+            in=new java.io.RandomAccessFile(file,"r");
+            long length=in.length();
+            int size=(int)Math.min(length,32768L);
+            if(size<60)return 0;
+            byte[] buf=new byte[size];
+            in.seek(length-size);in.readFully(buf);
+            if(in.length()!=length || file.length()!=length)return 0;
+            String s=new String(buf,"US-ASCII");
+            if(length>size)s=s.substring(s.indexOf('\n')+1);
+            return jp19Signal(s,entry,release);
+        }catch(Throwable ignored){return 0;}
+        finally{if(in!=null)try{in.close();}catch(Throwable ignored){}}
+    }
+    public void run(){
+        try{
+            if(jp19Pending!=this)return;
+            if(Thread.currentThread()==worker19){
+                Thread.sleep(pass19==0?2800L:pass19==1?450L:1800L);
+                if(jp19Pending!=this)return;
+                result19=jp21Read();
+                sampled19=System.currentTimeMillis();
+                if(jp19Pending==this)
+                    de.esolutions.hmi.widgets.core.controllers.AbstractWidget.hmiService.getEventDispatcher()
+                       .postEvent(new de.audi.atip.hmi.event.RunnableEvent(this));
+                return;
+            }
+            jp19Dispatch();
+        }catch(Throwable ignored){jp19Finish(8);}
+    }
+    private void jp19Dispatch(){
+        if(jp19Pending!=this)return;
+        de.audi.app.terminalmode.statemachine.Resource r=de.audi.app.terminalmode.statemachine.Resource.SCREEN;
+        de.audi.app.terminalmode.statemachine.TMState state=handler19.getCurrentState();
+        if(state==null){jp19Finish(7);return;}
+        block19=context19.getChoiceModel(3200058).getValue();
+        restricted19=state.isAccessRestricted(r)?1:0;
+        owner19=state.isResourceOwnerDevice(r)?1:state.isResourceOwnerMainUnit(r)?2:0;
+        mode19=de.esolutions.hmi.widgets.core.controllers.AbstractWidget.framework.getLastmodeHandler().getLastmode(-1);
+        if(result19>=2){jp19Finish(2);return;}
+        if(result19!=1){jp19Finish(6);return;}
+        if(pass19>=2){jp19Finish(4);return;}
+        // Lastmode 54 is the automatic MyScreen fallback observed on JP.
+        // Respect a different user selection, stock screen takeover and USB.
+        if(block19!=0 || restricted19!=0 || owner19!=2 || (mode19!=54 && mode19!=43)
+                || !jp21StillDown() || new File(jp18Dir+"jp-request").exists()
+                || !new File(jp18Dir+"active").isFile()
+                || (wired21 ? !media19.equals(jp21Node(device19)) : lost22 ? !media19.equals(jp22Lost(device19)) :
+                    (jp18UsbBusy() || new File(jp18Dir+"jp18-control-lost").exists()
+                    || !isWireless(device19) || !isListed(device19.getUniqueID().address)
+                    || jp18Receipt("jp-state",true,device19)==null || !media19.equals(jp19Media())))
+                || context19.getDeviceManager().getActiveDevice()!=device19){jp19Finish(7);return;}
+        long now=System.currentTimeMillis();
+        synchronized(Pcm4acWirelessFix.class){
+            if(jp19Pending!=this || pass19>=2)return;
+            if(!jp21StillDown() || (lost22 && !media19.equals(jp22Lost(device19))) || (wired21 && !media19.equals(jp21Node(device19))) || now<sampled19 || now-sampled19>250 || now-release19<2800 || now-release19>(pass19==0?4000:5250)
+                 || (pass19==1 && (now-released20<425 || now-released20>1250))
+                 || jp18Phase!=0 || context19.getChoiceModel(3200058).getValue()!=0
+                 || state.isAccessRestricted(r) || !state.isResourceOwnerMainUnit(r)){
+                jp19Finish(7);return;
+            }
+            pass19++;
+        }
+        if(pass19==1){
+            // Mirror the JP P1102 factory SCREEN,false resource only. No app states,
+            // audio, new borrow, forced takeover, synthetic camera events or mode writes.
+            de.audi.app.terminalmode.dsi.IDSIResource release=
+                new de.audi.app.terminalmode.dsi.DSIResource.Builder()
+                   .setpOwner(1).setpResourceId(1).setDsiResourceId(2)
+                   .setDsiResourceOwner(0).setDsiTakeType(4)
+                   .setDsiBorrowConstraint(1).setDsiTakeConstraint(0)
+                   .setDsiUnborrowConstraint(1).build();
+            released20=now;
+            controller19.requestModeChange(new de.audi.app.terminalmode.dsi.IDSIAppState[0],
+                new de.audi.app.terminalmode.dsi.IDSIResource[]{release},"requestConstraintsChange");
+            jp19Note(9);
+        }else{
+            // Re-read stream history and OEM restrictions after the release.
+            // Never replay a UI request after a fresh SETUP, cancel or new interruption.
+            controller19.requestUI(0);
+            jp19Note(3);
+        }
+        if(jp19Pending==this)jp19Wait();
+    }
+
+    // Only stock observers participate in this readback. A list entry, a
+    // Bluetooth name or an old controller receipt alone says nothing about SI.
+    private static volatile String jp191Wlan;
+    static TMDeviceControl jp191Phone(){
+        try {
+            String address=jp191Wlan;
+            if(address==null || jpUsbSince!=0 || !Pcm4acSmiProbe.wirelessActive()
+                || !isListed(address) || jp18UsbBusy())return null;
+            TMDeviceControl c=livePhone(address);
+            if(c==null || !new Integer(DSI_STARTED).equals(live.get(c)))return null;
+            TMDevice d=c.getTmDevice();
+            if(!d.isValid() || !d.isActive() || !address.equals(d.getUniqueID().address))return null;
+            return c;
+        }catch(Throwable bad){return null;}
+    }
+    static String jp191Key(TMDeviceControl c){
+        if(c==null)return "";
+        try{
+            String digits=macKey(c.getTmDevice().getUniqueID().address);
+            if(digits==null)return "";
+            StringBuffer key=new StringBuffer("bt");
+            for(int i=0;i<12;i+=2)key.append(':').append(digits.substring(i,i+2));
+            return key.toString();
+        }catch(Throwable bad){return "";}
+    }
+    static void jp191Event(int action,int reason){
+        try{Pcm4acSmiProbe.fix("JP191 phone action="+action+" reason="+reason);}
+        catch(Throwable ignored){}
+    }

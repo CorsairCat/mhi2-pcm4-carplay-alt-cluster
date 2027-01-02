@@ -14,6 +14,11 @@ def page_sources(hmi, here, tmp, pinned):
     shared+=part('    static String where(', '    static Screen decorate(')
     shared+=part('    private static Locale displayLocale()', '    static Label label(')
     shared+=base[base.index('    static final class Flags {'):].rstrip()[:-1]
+    # The pinned JP hotspot tries video bundling by default. Preserve that
+    # default until the keeper publishes its first state. Early startup is opt-in.
+    defaults='static final boolean[] DEFAULTS={true,false,true,true,true,false,false};'
+    if shared.count(defaults)!=1: raise ValueError('Review upstream flag defaults')
+    shared=shared.replace(defaults,'static final boolean[] DEFAULTS={true,false,true,true,true,true,false};')
     shared=shared.replace('Widget.framework','AbstractWidget.framework')
     src=(here/'JPPage.java.in').read_text()
     src=src.replace('    // JP_DEVICES',(here/'JPDevices.java.in').read_text())

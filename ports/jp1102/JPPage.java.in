@@ -30,7 +30,8 @@ public final class Pcm4acPage {
     static final int ENTRY=-1, NO_PICKER=-2, CHOICE=20;
     static final String[] ACTIONS={"cluster-map","cluster-instruction","cluster-card"};
     static final String[] DETAILS={"Range and fuel · after reconnect","Wireless only · after reconnect",
-        "Steadier map · after reconnect","Allow map zoom","Next turn and distance"};
+        "Steadier map · after reconnect","Allow map zoom","Next turn and distance",
+        "Experimental · next hotspot start","Experimental · next PCM start"};
 
     public static Screen decorate(Screen original,int terminal) {
         try {

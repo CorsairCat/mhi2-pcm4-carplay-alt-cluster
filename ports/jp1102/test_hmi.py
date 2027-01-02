@@ -47,6 +47,7 @@ def run_tests():
         cp=f'{tmp}:{jar}:{STOCK}:{OSGI}:{ASM}'
         cases={
             'Pcm4acSmiProbeTest':[jar,STOCK],
+            'Pcm4acNaviGuardTest':[],
             'Pcm4acBluetoothProbeTest':[jar],
             'Pcm4acBootAudioTest':[jar,STOCK],
             'Pcm4acSettingsClusterTest':[],
@@ -97,6 +98,13 @@ def run_tests():
         page=page_sandbox(tmp,jar)
         run(JD/'bin/javac','-nowarn','-proc:none','-encoding','UTF-8','-cp',cp,'-d',tmp,*[f for f in src if f.name!='JPPageTest.java'])
         run(JD/'bin/javac','-nowarn','-proc:none','-encoding','UTF-8','-cp',f'{page}:{cp}','-d',tmp,S/'JPPageTest.java')
+        # Give each replay its own RAM directory and a real dispatcher timer.
+        screen=['JPCameraReturn','JPUserSelection','JPControllerLoss']
+        run(JD/'bin/javac','-nowarn','-proc:none','-encoding','UTF-8','-cp',cp,'-d',tmp,
+            *sorted((S/'screen').glob('*.java')))
+        for name in screen:
+            cases[name]=[]
+            (tmp/name).mkdir()
         sandbox=pair_sandbox(tmp,cp)
         cases['Pcm4acPairWindowTest']=[jar]
         failed=[]
@@ -109,7 +117,7 @@ def run_tests():
             test_cp=f'{sandbox}:{cp}' if pairing else cp
             if name=='JPPageTest':test_cp=f'{page}:{cp}'
             rc=subprocess.run([JD/'bin/java','-Xverify:all',*opts,'-Djava.io.tmpdir='+t,'-cp',test_cp,'local.pcm4.'+name,*args],
-                              cwd=sandbox if pairing else t,timeout=60).returncode
+                              cwd=sandbox if pairing else tmp/name if name in screen else t,timeout=80).returncode
             if rc: failed.append(name)
         if failed: raise SystemExit('Failed: '+', '.join(failed))
         print('Host suites passed:',len(cases),'runs:',len(runs))

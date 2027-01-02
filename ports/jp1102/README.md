@@ -19,11 +19,25 @@ The inputs are from `MHI2_JP_POG24_P1102`, HW 055. The original `lsd.jxe`, the c
 
 Build the JP profile explicitly with `-include native/profiles/jp1102.h` for the renderer and receiver. Use the same profile at both ends. The JP startup protocol waits for an output-ready byte before forwarding video. The wireless zoom worker polls more frequently during a burst while keeping consecutive commands at least 40 ms apart. The advertised 30 fps is a request. Actual delivery depends on the phone and renderer.
 
-The CAR page and radio service communicate through the JP session interface described below. Without that daemon, wireless controls are unavailable. The regional profile does not select firmware at boot or install anything. Do not reuse another region's network configuration. The branch does not provide launcher scripts, owner exports or recovery media.
+The CAR page and radio service communicate through the JP session interface described below. If that daemon goes away, the page can still display the active factory WLAN phone. A fallback disconnect requires the matching supervisor receipt described below. The regional profile does not select firmware at boot or install anything. Do not reuse another region's network configuration. The branch does not provide launcher scripts, owner exports or recovery media.
+
+## Returning from the camera · 退出影像后回到 CarPlay
+
+The JP receiver writes a short numeric record to `jp21-main` in RAM. It ties the main video event (110) to the receiver process, generation, time and transport. The CAR hook watches the stock screen constraint and the active phone. USB and lost-control sessions leave the initial return to PCM. An intact wireless session can request the UI on release.
+
+If the main stream is still down around 2.8 seconds later, the dispatcher checks screen ownership, the selected page, the original device and the evidence again. It can send one screen-only release and, after another check, one UI retry. A new SETUP, a camera re-entry, a changed USB slot or a switch to MEDIA cancels pending work. No MEDIA key is synthesized. The tests under `screen/` use mocked vehicle interfaces and real timers.
+
+日规接收端把主视频流事件、进程、会话代次、时间和连接方式写入 RAM。影像占用期间由原厂控制屏幕。退出后若主屏仍未恢复，程序再次核对页面、设备和屏幕归属，每次最多补发一次屏幕释放和一次界面请求。用户选择 MEDIA、切换 USB 端口或重开影像时取消补救。音源保持由原厂控制。
+
+The JP connecting timer keeps the 14 s stock deadline. A single unchanged USB device can receive up to six short extensions, each at most 2 s, with a 25 s total ceiling. Another device, port, prompt or pending CAR action ends that allowance.
 
 ## JP phone management
 
 The second row in CarPlay settings opens a PGen2 list from the existing DSIBluetooth trusted-device callback. Only a volatile snapshot is used. Name collisions and list reorder do not select another device. Confirmation is required before sending one native requestRemoveAuthentication. A live WLAN TMDeviceControl must match the current receiver before deactivation. Existing USB and telephone controls stay with the factory manager.
+
+When the supervisor reports a lost controller, the page compares its incident token and phone key with a unique, started WLAN session. It takes the same exclusive gate used by the supervisor and records the pause before calling the stock disconnect API. Missing or ambiguous evidence keeps the fallback disabled. No new phone can be connected through this path.
+
+控制服务失联时，设置页只读回原厂活动会话。仅当唯一无线设备与本次失联记录一致，才允许备用切断。切断前先记录本次行程的暂停请求，避免服务重启后自动拨回。
 
 Build the JP daemon with PCM4_JP_DEVICES=1 in its build environment. This selects the RAM mailbox for targeted taps. The only new persistent setting is wireless_policy.jp-priority next to the existing policy. It reorders eligible peers and cannot add a phone. Recheck actual JVM file access, DSI service state, session address order, standby and reconnect on the target. Host tests use a mock Bluetooth service and fake TM control.
 

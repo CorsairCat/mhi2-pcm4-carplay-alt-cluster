@@ -204,10 +204,33 @@ public final class Pcm4acSmiProbe {
         }
     }
 
+    /**
+     * 0.8.5: the HMI's CarPlay app has started (its first device-control state,
+     * NotDiscovered.enter). The wireless daemon starts a session from this point
+     * on, as stock does for a USB iPhone; before 0.8.5 it waited for
+     * /tmp/startupFinishedFlag. Written once per boot, only with the wireless install.
+     */
+    static File appStarted = new File("/tmp/pcm4-carplay-app-started");
+    private static boolean appStartedWritten;
+
+    static void appStarted(String tag) {
+        if (appStartedWritten || !"NotDiscovered.enter".equals(tag)) return;
+        appStartedWritten = true;
+        try {
+            new FileOutputStream(appStarted).close();
+            log("CarPlay app started: " + appStarted.getPath() + " written");
+        } catch (Throwable t) {
+            log("CarPlay app started: flag not written (" + t.getClass().getName() + ")");
+        }
+    }
+
     /** Entry of a TMDeviceControl state method or CarPlayDSIManager.activate. */
     public static void mark(String tag) {
         try {
-            if (enabled()) log("tm " + tag);
+            if (enabled()) {
+                appStarted(tag);
+                log("tm " + tag);
+            }
         } catch (Throwable ignored) {
             // Evidence is optional.
         }

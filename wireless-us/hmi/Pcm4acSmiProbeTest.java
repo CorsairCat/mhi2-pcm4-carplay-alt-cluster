@@ -72,6 +72,18 @@ public final class Pcm4acSmiProbeTest {
         flag.delete();
         require(Pcm4acSmiProbe.STARTUP.getPath().equals("/tmp/startupFinishedFlag") && Pcm4acSmiProbe.STARTUP_FALLBACK_MS == 120000L,
                 "startup flag and fallback");
+        // 0.8.5: the CarPlay app started flag, written once, on NotDiscovered.enter only.
+        require(Pcm4acSmiProbe.appStarted.getPath().equals("/tmp/pcm4-carplay-app-started"), "app started flag path");
+        java.io.File app = java.io.File.createTempFile("pcm4-app", ".flag");
+        require(app.delete(), "app flag cleared");
+        Pcm4acSmiProbe.appStarted = app;
+        Pcm4acSmiProbe.appStarted("Discovered.enter");
+        require(!app.exists(), "other states do not write the app flag");
+        Pcm4acSmiProbe.appStarted("NotDiscovered.enter");
+        require(app.isFile(), "NotDiscovered.enter writes the app flag");
+        require(app.delete(), "app flag removed");
+        Pcm4acSmiProbe.appStarted("NotDiscovered.enter");
+        require(!app.exists(), "the app flag is written once per boot");
         String line = Pcm4acSmiProbe.describe(new Device[] {
             new Device(24, "Phone", 2, "12:34:56:78:90:ab", 2), null,
             new Device(25, "", 1, "", 0x22) }, 1);

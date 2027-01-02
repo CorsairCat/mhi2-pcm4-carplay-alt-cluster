@@ -13,6 +13,11 @@
         boolean confirm;
         String shown="",pending="",message="";
         long until;
+        Object nativeControl;
+        String nativeToken="";
+        int nativeLast;
+        String nativeText(){return t("Connected via PCM","ワイヤレス接続中（PCM）","无线已连接（PCM）","無線已連線（PCM）");}
+        String waiting(){return t("Waiting for control service","制御サービス待機中","等待控制服务恢复","等待控制服務恢復");}
         Devices(Panel p){
             panel=p;
             manage=new Item(p,MANAGE,false);
@@ -35,6 +40,8 @@
         String erase(){return t("Remove pairing","ペアリングを解除","删除配对","刪除配對");}
         String connected(){return t("Wireless connected","ワイヤレス接続中","无线已连接","無線已連線");}
         String busy(String owner){
+            if("native".equals(owner))return nativeText();
+            if("recovering".equals(owner))return waiting();
             if("restart".equals(owner))return t("Session held · restart PCM","解放待ち・PCM を再起動","会话未释放，请重启 PCM","連線未釋放，請重啟 PCM");
             if("starting".equals(owner))return t("Waiting for CarPlay video","映像の受信待ち","等待 CarPlay 画面","等待 CarPlay 畫面");
             if("closing".equals(owner))return t("Disconnecting","切断処理中","正在断开","正在中斷");
@@ -77,6 +84,13 @@
                 (key.substring(3).equalsIgnoreCase(mac) || key.substring(3).equalsIgnoreCase(reverse(mac)));
         }
         static String[] status(){
+            String observed=Pcm4acPairWindow.jpOwner();
+            if("native".equals(observed)){
+                String key=Pcm4acWirelessFix.jp191Key(Pcm4acWirelessFix.jp191Phone());
+                if(key.length()==20)return new String[]{receipt(key),"native",key};
+                return new String[]{"","recovering"};
+            }
+            if("recovering".equals(observed))return new String[]{"",observed};
             String raw=read(RAM+"jp-state",1600);
             java.util.StringTokenizer tok=new java.util.StringTokenizer(raw);
             int count=tok.countTokens();
@@ -90,6 +104,40 @@
                 }
             }catch(NumberFormatException ignored){}
             return new String[]{"","offline"};
+        }
+        // A confirmed exit carries a generation and the exact streaming peer
+        // in volatile RAM. With only a stale heartbeat we allow readback only.
+        static String receipt(String key){
+            if(!"jp971-public-v2".equals(read(RAM+"jp15-ready",32)) || new File(RAM+"jp-state").exists()
+                || new File(RAM+"jp-request").exists() || new File(RAM+"jp191-hold").exists()
+                || Pcm4acBluetoothProbe.jpPending() || Pcm4acPairWindow.windowOpen())return "";
+            String token=Pcm4acWirelessFix.jp18Receipt("jp18-control-lost",false);
+            if(token==null || !token.equals(read(RAM+"jp18-control-lost",64))
+                || !(token+" "+key).equalsIgnoreCase(read(RAM+"jp191-owner",96)))return "";
+            return token;
+        }
+        boolean backup(String key){
+            File gate=new File(RAM+"jp191-gate");
+            try{if(!gate.createNewFile()){Pcm4acWirelessFix.jp191Event(3,1);return false;}}
+            catch(IOException busy){Pcm4acWirelessFix.jp191Event(3,1);return false;}
+            try{
+                String[][] list=Pcm4acBluetoothProbe.roster();
+                de.audi.app.terminalmode.device.TMDeviceControl c=Pcm4acWirelessFix.jp191Phone();
+                if(c==null || c!=nativeControl || !key.equals(Pcm4acWirelessFix.jp191Key(c))
+                    || nativeToken.length()==0 || !nativeToken.equals(receipt(key))
+                    || !"native".equals(Pcm4acPairWindow.jpOwner())
+                    || !present(list,target) || ambiguous(list,target[0],new String[]{"","native",key})
+                    || !matches(target[0],key)){Pcm4acWirelessFix.jp191Event(3,2);return false;}
+                if(!save(RAM+"jp191-hold",key+"\n")){Pcm4acWirelessFix.jp191Event(3,3);return false;}
+                // Never turn an explicit tap into an automatic dial, even if
+                // the native call throws after dispatch. Wait for a DSI change.
+                if(c!=Pcm4acWirelessFix.jp191Phone() || !"native".equals(Pcm4acPairWindow.jpOwner())){
+                    Pcm4acWirelessFix.jp191Event(3,4);return false;
+                }
+                c.deactivateDevice();
+                Pcm4acWirelessFix.jp191Event(2,0);return true;
+            }catch(Throwable failure){Pcm4acWirelessFix.jp191Event(3,5);return false;}
+            finally{gate.delete();}
         }
         // Keys can be in SDK or display byte order. Ambiguity in either
         // direction fails closed. Neither list position nor name is an ID.
@@ -125,6 +173,7 @@
             return false;
         }
         void reset(){
+            nativeControl=null;nativeToken="";
             frozen=null;target=null;confirm=false;offset=0;shown=message=pending="";until=0;
         }
         void start(){
@@ -144,6 +193,7 @@
         }
         String operation(String[] info,String key){
             if(key.length()==0)return "";
+            if("native".equals(info[1]))return info[0].length()>0?"backup":"";
             if(key.equalsIgnoreCase(info[1]))return "pause";
             return "idle".equals(info[1])?"connect":"";
         }
@@ -152,6 +202,11 @@
             String[][] list=Pcm4acBluetoothProbe.roster();
             String[] info=status();
             String owner=info[1],pref=read(PREF,24);
+            boolean stock="native".equals(owner);
+            int observed=stock?(info[0].length()>0?2:1):"recovering".equals(owner)?3:0;
+            if(nativeLast!=observed){
+                Pcm4acWirelessFix.jp191Event(1,observed);nativeLast=observed;
+            }
             if(target==null){
                 if(frozen==null || frozen.length==0 || list==null){
                     frozen=null;offset=0;
@@ -164,7 +219,7 @@
                     String[] d=frozen[i];
                     boolean ok=present(list,d);
                     String k=lookup(list,d[0],info);
-                    String kind=k.length()==0?"Bluetooth":k.equalsIgnoreCase(owner)?connected():"CarPlay";
+                    String kind=k.length()==0?"Bluetooth":stock?nativeText():k.equalsIgnoreCase(owner)?connected():"CarPlay";
                     if(k.length()!=0 && k.equalsIgnoreCase(pref))kind+=" · "+favorite();
                     show(n++,label(d),ok?kind:again(),ok);
                 }
@@ -175,8 +230,9 @@
             }
             boolean exists=present(list,target);
             String key=exists?lookup(list,target[0],info):"";
-            boolean known=key.length()!=0,active=known && key.equalsIgnoreCase(owner);
+            boolean known=key.length()!=0,active=known && (stock || key.equalsIgnoreCase(owner));
             long now=System.currentTimeMillis();
+            if("backup".equals(pending) && !stock){until=0;pending="";Pcm4acWirelessFix.jp191Event(4,observed);}
             if(("connect".equals(pending) && active) || ("pause".equals(pending) && "idle".equals(owner))
                 || ("delete".equals(pending) && list!=null && !exists)){
                 if("delete".equals(pending)){start();render();return;}
@@ -191,15 +247,17 @@
                 show(1,erase()+"  "+target[0].substring(12),target[0]+" · Bluetooth + CarPlay",remove);
                 end(2);return;
             }
-            shown=operation(info,key);
-            String detail=now<until?message:!exists?again():active?connected():!"idle".equals(owner)?busy(owner):
+            nativeControl=stock?Pcm4acWirelessFix.jp191Phone():null;
+            nativeToken=stock?info[0]:"";
+            shown=stock && (collision || nativeControl==null)?"":operation(info,key);
+            String detail=now<until?message:!exists?again():stock?(active?nativeText():waiting()):active?connected():!"idle".equals(owner)?busy(owner):
                 known?"CarPlay":t("Pair for CarPlay first","先に CarPlay を登録","请先完成 CarPlay 配对","請先完成 CarPlay 配對");
             show(0,label(target),detail,false);
-            show(1,active?t("Disconnect","切断","断开连接","中斷連線"):t("Connect","接続","连接","連線"),
-                "Wireless CarPlay",free && shown.length()!=0 && (!active || Pcm4acWirelessFix.livePhone(key)!=null));
+            show(1,stock && active?t("Disconnect via PCM","PCM で切断","通过 PCM 断开","透過 PCM 中斷"):active?t("Disconnect","切断","断开连接","中斷連線"):t("Connect","接続","连接","連線"),
+                stock && shown.length()==0?waiting():"Wireless CarPlay",free && shown.length()!=0 && (!active || Pcm4acWirelessFix.livePhone(key)!=null));
             boolean preferred=known && key.equalsIgnoreCase(pref);
             show(2,preferred?t("Clear preference","優先接続を解除","取消优先连接","取消優先連線"):favorite(),
-                t("Next automatic connection","次回の自動接続","下次自动连接时生效","下次自動連線時生效"),free && known);
+                t("Next automatic connection","次回の自動接続","下次自动连接时生效","下次自動連線時生效"),free && known && !stock);
             show(3,erase(),collision?t("Check device ID","機器 ID を確認","请核对设备地址","請核對裝置位址"):!"idle".equals(owner)?active?t("Disconnect first","先に切断","请先断开","請先中斷"):busy(owner):
                 t("Removes Bluetooth pairing","Bluetooth 登録も削除","同时删除原厂蓝牙配对","同時刪除原廠藍牙配對"),remove);
             end(4);
@@ -232,10 +290,13 @@
                         sent("delete",Pcm4acPairWindow.removeOne(target[0],target[2]));
                 }else if(i==3){
                     confirm="idle".equals(info[1]) && !ambiguous(list,target[0],info) && Pcm4acBluetoothProbe.canForget();
-                }else if(i==2 && key.length()!=0){
+                }else if(i==2 && key.length()!=0 && !"native".equals(info[1])){
                     boolean clear=key.equalsIgnoreCase(read(PREF,24));
                     if(!(clear?new File(PREF).delete():save(PREF,key+"\n")))sent("",false);
                 }else if(i==1 && key.length()!=0 && shown.length()!=0 && shown.equals(operation(info,key))){
+                    if("backup".equals(shown)){
+                        sent(shown,nativeToken.equals(info[0]) && backup(key));return;
+                    }
                     if(new File(RAM+"jp-request").exists()){sent("",false);return;}
                     if("pause".equals(shown) && !Pcm4acWirelessFix.disconnectOne(key)){sent("",false);return;}
                     sent(shown,save(RAM+"jp-request",info[0]+" "+shown+" "+key+"\n"));
