@@ -39,10 +39,11 @@ public final class PatchVehicle implements Opcodes {
         { "local/pcm4/Pcm4acGeneralAdapter", "org/dsi/ifc/generalvehiclestates/DSIGeneralVehicleStatesListener" },
         { "local/pcm4/Pcm4acVehicleStatesAdapter", "org/dsi/ifc/carvehiclestates/DSICarVehicleStatesListener" },
         { "local/pcm4/Pcm4acBluetoothAdapter", "org/dsi/ifc/bluetooth/DSIBluetoothListener" },
+        { "local/pcm4/Pcm4acSoundAdapter", "org/dsi/ifc/audio/DSISoundListener" },
     };
     static final String[] HELPERS = {
-        HELPER, HELPER + "$Kombi", HELPER + "$General", HELPER + "$Dynamic", HELPER + "$Bluetooth",
-        ADAPTERS[0][0], ADAPTERS[1][0], ADAPTERS[2][0], ADAPTERS[3][0],
+        HELPER, HELPER + "$Kombi", HELPER + "$General", HELPER + "$Dynamic", HELPER + "$Bluetooth", HELPER + "$Sound",
+        ADAPTERS[0][0], ADAPTERS[1][0], ADAPTERS[2][0], ADAPTERS[3][0], ADAPTERS[4][0],
         "local/pcm4/Pcm4acVehicleMotion", "local/pcm4/Pcm4acVehicleMotion$Fit",     // A21 motion
     };
 

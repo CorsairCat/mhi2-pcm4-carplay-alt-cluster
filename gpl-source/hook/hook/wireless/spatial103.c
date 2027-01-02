@@ -16,6 +16,9 @@
  *
  * The APAC decoder is not part of this file or repository: an optional
  * library is loaded with dlopen. Without it the offer is AAC-LC stereo only.
+ * 0.8.6: 5.1 (APAC) is offered only when /tmp/pcm4-amplifier names a BOSE
+ * or Burmester surround amplifier (19, 23); any other amplifier, or none
+ * read, gets buffered AAC-LC stereo and the library is not loaded.
  *
  * Realtime audio (type 100/102), calls, Siri and the alternate stream are
  * never touched: the device handle used here is our own, it is opened only
@@ -46,6 +49,7 @@ DEFINE_LOG_MODULE(SPATIAL);
 #define SWITCH_FILE   "/mnt/persist/pcm4-wireless/spatial-audio.enabled"
 #define REGION_FILE   "/mnt/app/root/pcm4-wireless/region.conf"
 #define CODEC_FILE    "/mnt/app/root/pcm4-wireless/libcarplay_apac.so"
+#define AMP_FILE      "/tmp/pcm4-amplifier"  /* HMI add-on, DSISound amplifier type */
 #define DEVICE_NAME   "MPL5"
 #define DATA_PORT     6032               /* open in pcm4ac-firewall.rules */
 #define FRAME_MAX     (256u * 1024u)
@@ -245,6 +249,17 @@ static void profile_check(void)
 }
 static int profile(void) { pthread_once(&profile_once, profile_check); return profile_ok; }
 
+/* Read at every session's /info: -1 when the HMI has not written it. */
+static int amplifier(void)
+{
+    const char *path = getenv("CP_SPATIAL_AMP_FILE");
+    char text[16]; ssize_t n; int fd = open(path ? path : AMP_FILE, O_RDONLY);
+    if (fd < 0) return -1;
+    n = read(fd, text, sizeof(text));
+    close(fd);
+    return n > 0 ? cp103_amplifier_parse(text, (size_t)n) : -1;
+}
+
 static int switch_on(void)
 {
     const char *path = getenv("CP_SPATIAL_SWITCH_FILE");
@@ -368,7 +383,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static struct {
     /* offer decided for the session whose /info was built last */
-    void *offer_session; int offer_valid; cp103_offer offer; char offer_log[96];
+    void *offer_session; int offer_valid; cp103_offer offer; char offer_log[128];
     /* control SETUP negotiated the feature for this session */
     void *contract_session;
     /* media SETUP descriptor accepted before stock ran */
@@ -393,13 +408,19 @@ static spa_media_route_t route;
 static cp103_offer current_offer(void *session)
 {
     cp103_offer o;
-    char text[32], line[96];
-    int sw = switch_on(), pr = profile(), aac = 0, apac = 0;
-    if (sw && pr) { aac = aac_ok(); apac = aac && apac_api() != NULL; }
+    char text[32], amp_text[12], line[128];
+    int sw = switch_on(), pr = profile(), aac = 0, apac = 0, amp = -1, surround = 0;
+    if (sw && pr) {
+        amp = amplifier(); surround = cp103_surround_amplifier(amp);
+        aac = aac_ok(); apac = aac && surround && apac_api() != NULL;
+    }
     o = cp103_make_offer(sw, pr, aac, apac);
-    snprintf(line, sizeof(line), "switch=%s profile=%s decoder=%s aac=%s offer=%s",
-             sw ? "on" : "off", pr ? "ok" : "off",
-             !(sw && pr) ? "-" : apac ? "ok" : "missing", !(sw && pr) ? "-" : aac ? "ok" : "missing",
+    if (amp < 0) snprintf(amp_text, sizeof(amp_text), "%s", (sw && pr) ? "none" : "-");
+    else snprintf(amp_text, sizeof(amp_text), "%d", amp);
+    snprintf(line, sizeof(line), "switch=%s profile=%s amp=%s decoder=%s aac=%s offer=%s",
+             sw ? "on" : "off", pr ? "ok" : "off", amp_text,
+             !(sw && pr) ? "-" : !surround ? "unused" : apac ? "ok" : "missing",
+             !(sw && pr) ? "-" : aac ? "ok" : "missing",
              cp103_offer_text(&o, text, sizeof(text)));
     pthread_mutex_lock(&lock);
     if (g.offer_session != session || !g.offer_valid || strcmp(g.offer_log, line)) {

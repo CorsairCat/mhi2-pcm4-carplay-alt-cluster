@@ -922,11 +922,12 @@ public final class Pcm4acPageTest {
                     if (Pcm4acPage.ORDER[i] == Pcm4acPage.EARLY) e = i;
                 int sp = -1;
                 for (int i = 0; i < Pcm4acPage.ORDER.length; i++) if (Pcm4acPage.ORDER[i] == Pcm4acPage.SPATIAL) sp = i;
-                check(e == w + 1 && sp == e + 1 && sp == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Wireless start wait, then Spatial audio, before Version");
+                check(e == w + 1 && sp == e + 1 && sp == Pcm4acPage.ORDER.length - 2, "CarPlay before navigation after Wireless start wait, then Buffered music, before Version");
             }
             check(panel.rows.length == 16, "no status or hint items");
-            /* Spatial audio: off and not offered until the keeper reports the firmware as enabled. */
-            check(panel.rows[Pcm4acPage.SPATIAL].text.getText().equals("Spatial audio (5.1, BOSE/Burmester)")
+            /* Buffered music: off and not offered until the keeper reports the firmware as enabled. */
+            Pcm4acPage.amplifierPath = new File(dir, "pcm4-amplifier").getPath();
+            check(panel.rows[Pcm4acPage.SPATIAL].text.getText().equals("Buffered music")
                 && panel.rows[Pcm4acPage.SPATIAL].subtitle().equals("Not available on this PCM version")
                 && !panel.rows[Pcm4acPage.SPATIAL].isEnabled() && !panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial row without keeper support");
             // 0.7.7: the Version row, last, from the install record.
@@ -1080,7 +1081,7 @@ public final class Pcm4acPageTest {
             check(panel.rows[6].tick.isChecked() && !panel.rows[7].tick.isChecked() && !panel.rows[8].tick.isChecked()
                 && !panel.rows[9].tick.isChecked() && panel.rows[Pcm4acPage.AGGR].tick.isChecked()
                 && panel.rows[Pcm4acPage.EARLY].tick.isChecked(), "applied state shown");
-            /* Spatial audio: a press does nothing where it is not offered; with
+            /* Buffered music: a press does nothing where it is not offered; with
              * spatialok=1 it queues spatial=1 and shows the applied state. */
             panel.rows[Pcm4acPage.SPATIAL].fireEvent();
             check(!request.exists() && !panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial press ignored when unavailable");
@@ -1088,8 +1089,20 @@ public final class Pcm4acPageTest {
             panel.refresh();
             check(panel.rows[Pcm4acPage.SPATIAL].isEnabled() && !panel.rows[Pcm4acPage.SPATIAL].tick.isChecked()
                 && panel.rows[Pcm4acPage.SPATIAL].subtitle().equals("Experimental · next CarPlay session"), "spatial row offered");
-            check(new Pcm4acPage.Text(java.util.Locale.GERMAN).heading(Pcm4acPage.SPATIAL).equals("Spatial Audio (5.1, BOSE/Burmester)")
-                && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).heading(Pcm4acPage.SPATIAL).equals("空间音频（5.1，BOSE/Burmester）"), "spatial text");
+            check(new Pcm4acPage.Text(java.util.Locale.GERMAN).heading(Pcm4acPage.SPATIAL).equals("Gepufferte Musik")
+                && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).heading(Pcm4acPage.SPATIAL).equals("缓冲音乐"), "buffered music text");
+            /* 0.8.6: BOSE (19) or Burmester (23) amplifier: the row names 5.1 Atmos;
+             * any other amplifier, or none read, plain "Buffered music". */
+            Pcm4acSettings.write(Pcm4acPage.amplifierPath, "19\n");
+            panel.refresh();
+            check(panel.rows[Pcm4acPage.SPATIAL].text.getText().equals("Buffered music (5.1 Atmos)")
+                && new Pcm4acPage.Text(java.util.Locale.SIMPLIFIED_CHINESE).heading(Pcm4acPage.SPATIAL).equals("缓冲音乐（5.1 Atmos）"), "BOSE label");
+            Pcm4acSettings.write(Pcm4acPage.amplifierPath, "23\n");
+            check(Pcm4acPage.surroundAmplifier(), "Burmester label");
+            Pcm4acSettings.write(Pcm4acPage.amplifierPath, "3\n");
+            panel.refresh();
+            check(panel.rows[Pcm4acPage.SPATIAL].text.getText().equals("Buffered music"), "standard sound: plain label");
+            new File(Pcm4acPage.amplifierPath).delete();
             panel.rows[Pcm4acPage.SPATIAL].fireEvent();
             check(read(request).equals("spatial=1\n") && panel.rows[Pcm4acPage.SPATIAL].tick.isChecked(), "spatial tap");
             request.delete();

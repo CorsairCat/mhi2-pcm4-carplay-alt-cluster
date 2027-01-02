@@ -23,6 +23,13 @@ static void test_offer(void)
     assert(o.count == 3 && o.index[0] == 66 && o.index[1] == 65 && o.index[2] == 23);
     assert(cp103_buffer_size(&o) == 21168000);
     assert(!strcmp(cp103_offer_text(&o, text, sizeof(text)), "66,65,23"));
+    /* 0.8.6 amplifier file: 19 BOSE, 23 Burmester surround; others stereo. */
+    assert(cp103_amplifier_parse("19\n", 3) == 19 && cp103_amplifier_parse(" 23\r\n", 5) == 23);
+    assert(cp103_amplifier_parse("3", 1) == 3 && cp103_amplifier_parse("", 0) == -1);
+    assert(cp103_amplifier_parse("19x\n", 4) == -1 && cp103_amplifier_parse("\n", 1) == -1);
+    assert(cp103_amplifier_parse("123456\n", 7) == -1);
+    assert(cp103_surround_amplifier(19) && cp103_surround_amplifier(23));
+    assert(!cp103_surround_amplifier(17) && !cp103_surround_amplifier(3) && !cp103_surround_amplifier(-1));
 }
 
 static cp103_descriptor good(int64_t index)
@@ -250,6 +257,6 @@ int main(void)
 {
     test_offer(); test_validate(); test_verbs(); test_time(); test_render();
     test_route(); test_lifecycle(); test_profile();
-    puts("OK  offer gate, SETUP descriptor, control verbs, timeline, 5.1.2/5.1/stereo output, route priority, flush/rate, profile gate");
+    puts("OK  offer gate, amplifier, SETUP descriptor, control verbs, timeline, 5.1.2/5.1/stereo output, route priority, flush/rate, profile gate");
     return 0;
 }

@@ -292,6 +292,11 @@ public final class Pcm4acVehicleDataTest {
             check(models[i][3].equals(got), "model " + models[i][3] + " got " + got);
             check((got + " 1A2B").length() <= Pcm4acVehicleData.NAME_MAX_CHARS, "name length " + got);
         }
+        check(Pcm4acVehicleData.surroundAmplifier(19) && Pcm4acVehicleData.surroundAmplifier(23)
+            && !Pcm4acVehicleData.surroundAmplifier(17) && !Pcm4acVehicleData.surroundAmplifier(3)
+            && !Pcm4acVehicleData.surroundAmplifier(-1), "surround amplifiers");
+        check(Pcm4acVehicleData.amplifierName(19).equals("Premium BOSE Porsche")
+            && Pcm4acVehicleData.amplifierName(99).equals("unknown"), "amplifier names");
         check(Pcm4acVehicleData.modelName(0, 0, 0, 0) == null && Pcm4acVehicleData.modelName(7, 3, 6, 0) == null
             && Pcm4acVehicleData.modelName(4, 3, 1, 0) == null, "unknown model");
 
@@ -333,7 +338,8 @@ public final class Pcm4acVehicleDataTest {
 
         /* Each listener implements every stock method (the adapters are complete). */
         String[] listeners = { "local.pcm4.Pcm4acVehicleData$Kombi", "local.pcm4.Pcm4acVehicleData$General",
-                               "local.pcm4.Pcm4acVehicleData$Dynamic", "local.pcm4.Pcm4acVehicleData$Bluetooth" };
+                               "local.pcm4.Pcm4acVehicleData$Dynamic", "local.pcm4.Pcm4acVehicleData$Bluetooth",
+                               "local.pcm4.Pcm4acVehicleData$Sound" };
         for (int i = 0; i < listeners.length; i++) {
             Class c = Class.forName(listeners[i]);
             check(!Modifier.isAbstract(c.getModifiers()), listeners[i] + " abstract");
@@ -351,6 +357,7 @@ public final class Pcm4acVehicleDataTest {
             String[] helpers = { "Pcm4acVehicleData", "Pcm4acVehicleData$Kombi", "Pcm4acVehicleData$General",
                                  "Pcm4acVehicleData$Dynamic", "Pcm4acKombiAdapter", "Pcm4acGeneralAdapter",
                                  "Pcm4acVehicleStatesAdapter", "Pcm4acVehicleData$Bluetooth", "Pcm4acBluetoothAdapter",
+                                 "Pcm4acVehicleData$Sound", "Pcm4acSoundAdapter",
                                  "Pcm4acVehicleMotion", "Pcm4acVehicleMotion$Fit" };
             for (int i = 0; i < helpers.length; i++) {
                 check(entry(jar, "local/pcm4/" + helpers[i] + ".class")[7] == 48, helpers[i] + " version");
