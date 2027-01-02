@@ -8,7 +8,7 @@
 #include "voice_rates.h"
 #include "pairing.h"
 #include "audio_stream.h"
-#include "../audio/buffered_wireless.h"
+#include "spatial103.h"
 DEFINE_LOG_MODULE(WADVERT);
 #include <stdio.h>
 #include <unistd.h>
@@ -117,7 +117,6 @@ HOOK_EXPORT int TXTRecordSetValue(void *record,const char *name,uint8_t length,c
 
 static int64_t reported_media_output_latency_us(void)
 {
-    if(spa_audio_reported_output_latency_us) return spa_audio_reported_output_latency_us();
     const char *v=getenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY");
     if(v && atoi(v)!=0) return 0;
     const char *amp=getenv("AUDIO_EXTERNAL_AMP");
@@ -202,15 +201,13 @@ void cp_advertisement_info(void *session,void *info)
         if(!(codecs&CP_AUDIO_AAC))
             advert_note("AAC decoder unavailable; voice-only audio, no wireless media type 102",codecs);
     }
-    /* Preserve the audio module's negotiated buffered descriptor verbatim:
-     * extended indices, APAC/AAC selection and PCM6 are shared with wired. */
+    /* A type-103 entry from an earlier pass is dropped with every other
+     * unknown type; cp_spatial103_info() below adds the current one. */
     for(i=cf.count(audio);i-- > 0;) {
         void *entry=cf.at(audio,i);
         uint64_t input=0, output=0;
         if(!entry || cf.type(entry)!=cf.dict_type()){reason="info failed: audio entry not a dictionary";goto failed;}
         int64_t type=cf.integer(entry,cf.type_key,&err);
-        if(!err && type==103 && spa_buffered_wireless_offer &&
-           spa_buffered_wireless_offer(session)) { has_103=1; continue; }
         if(err || (type!=100 && type!=101)) { cf.remove_at(audio,i);continue; }
         /* /info may reuse its mutable capability objects. Preserve our own
          * already-normalized Opus masks on a repeated final pass. */
@@ -249,6 +246,9 @@ void cp_advertisement_info(void *session,void *info)
         cf.remove(media,cf.input);
         cf.append(audio,media);cf.release(media);
         has_102=1;
+        /* Buffered media (type 103): only with the settings switch on and a
+         * verified profile; otherwise nothing is added (spatial103.c). */
+        has_103=cp_spatial103_info?cp_spatial103_info(session,info):0;
     }
     if(!cf.count(audio)){reason="info failed: no audio formats left";goto failed;}
     if(cf.set_string(info,cf.pi,id,strlen(id))){reason="info failed: pi";goto failed;}

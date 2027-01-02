@@ -47,6 +47,18 @@ cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/media_route_test.c -lpthread -o "$OUT/media_route"
 "$OUT/media_route"
 
+# Buffered media (type 103) on PCM4: the rules without I/O, then the receiver
+# glue itself against test doubles (32-bit, like the unit).
+printf '%-32s ' spatial103_core_test
+cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
+    tests/spatial103_core_test.c hook/audio/spatial_downmix.c hook/audio/apap_lifecycle.c \
+    -lpthread -o "$OUT/spatial103_core"
+"$OUT/spatial103_core"
+
+printf '%-32s ' spatial103_glue_test
+mkdir -p "$OUT/s103glue"
+sh tests/spatial103_glue/run.sh "$ROOT" "$OUT/s103glue"
+
 printf '%-32s ' pcm_io_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/pcm_io_test.c -o "$OUT/pcm_io"

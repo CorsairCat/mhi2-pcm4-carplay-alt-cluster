@@ -172,6 +172,10 @@ carplay_build_hook() {
         HOOK_CFLAGS="$HOOK_CFLAGS -I/src/build/wireless-codecs/opus-1.5.2/include"
         WIRELESS_LIB="/src/build/wireless-sdk/libwireless_pairing.a /src/build/wireless-codecs/opus-qnx/.libs/libopus.a -lbacktrace"
         [ "$HOOK_AUDIO" = "1" ] || SRCS="$SRCS audio/aac_bridge.c"
+        # Buffered media (type 103) for PCM4: our receiver glue plus the
+        # portable upstream pieces it uses. The APAC decoder is NOT linked:
+        # spatial103.c loads an optional library at run time.
+        [ "$HOOK_AUDIO" = "1" ] || SRCS="$SRCS wireless/spatial103.c audio/apap_crypto.c audio/apap_lifecycle.c audio/spatial_downmix.c"
     fi
     if [ "$HOOK_AUDIO" = "1" ]; then
         SRCS="$SRCS $AUDIO_SRCS"
@@ -246,7 +250,11 @@ carplay_build_hook() {
     if [ "$HOOK_AUDIO" = "0" ]; then
         # Every interposer audio_hook.c owns: the QSA bridge, the AirPlay audio
         # format/stream seams, the /info property rail and the CQNXSoundIF seams.
-        grep -vE "^(snd_pcm_.*|AudioSessionGetSupported(Input|Output)Formats|AudioStreamPrepare|AudioStreamStop|AirTunesServer_EnsureCreated|AirPlayReceiverServerPlatformCopyProperty|_ZN3dio11CQNXSoundIF.*createMetadata.*)$" \
+        # A wireless build keeps AudioStreamPrepare/Stop: spatial103.c tracks
+        # stock main streams through them (pass-through on unverified profiles).
+        KEEP_STREAM="AudioStreamPrepare|AudioStreamStop|"
+        [ "$HOOK_WIRELESS" = "1" ] && KEEP_STREAM=""
+        grep -vE "^(snd_pcm_.*|AudioSessionGetSupported(Input|Output)Formats|${KEEP_STREAM}AirTunesServer_EnsureCreated|AirPlayReceiverServerPlatformCopyProperty|_ZN3dio11CQNXSoundIF.*createMetadata.*)$" \
             /tmp/hook_exports_expected > /tmp/hook_exports_expected_noaudio
         mv /tmp/hook_exports_expected_noaudio /tmp/hook_exports_expected
     fi
